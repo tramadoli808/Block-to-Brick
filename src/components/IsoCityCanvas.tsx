@@ -1,16 +1,34 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LocateFixed, Minus, Plus } from 'lucide-react';
-import { GRID_SIZE, ZONE_META } from '../game/data';
-import type { GameSettings, Gang, GangId, MemorialRecord, PendingAmbush, PlayerState, Tile } from '../game/types';
+import { getAsset, getLoadedAssetImage } from '../game/assetRegistry';
+import { getTile } from '../game/cityGenerator';
+import { GRID_SIZE } from '../game/data';
+import type {
+  District,
+  GameSettings,
+  Gang,
+  GangId,
+  MemorialRecord,
+  PendingAmbush,
+  PlayerState,
+  RoadRecord,
+  Tile,
+} from '../game/types';
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
 
-interface AmbientCar {
+interface RoadRun {
   axis: 'col' | 'row';
-  lane: number; // 3 or 7
-  pos: number; // 0..GRID_SIZE
+  fixed: number;
+  start: number;
+  end: number;
+}
+
+interface AmbientCar {
+  runIndex: number;
+  pos: number;
   dir: 1 | -1;
   speed: number;
   color: string;
@@ -18,6 +36,8 @@ interface AmbientCar {
 
 interface IsoCityCanvasProps {
   tiles: Tile[];
+  districts?: District[];
+  roads?: RoadRecord[];
   gangs: Gang[];
   player: PlayerState;
   memorials: MemorialRecord[];
@@ -30,8 +50,46 @@ interface IsoCityCanvasProps {
   onSelectTile: (tileId: string) => void;
 }
 
+const CAR_PALETTE = ['#d8d4c8', '#c8963e', '#4a7ba7', '#b23a3a', '#7c5cbf', '#8c94a0'];
+
+function buildRoadRuns(tiles: Tile[], gridSize: number): RoadRun[] {
+  const runs: RoadRun[] = [];
+  // Row runs (constant row, varying col)
+  for (let r = 0; r < gridSize; r++) {
+    let start = -1;
+    for (let c = 0; c <= gridSize; c++) {
+      const t = c < gridSize ? getTile(tiles, c, r, gridSize) : undefined;
+      const drivable = Boolean(
+        t && (t.roadType === 'arterial' || t.roadType === 'street' || t.roadType === 'bridge')
+      );
+      if (drivable && start === -1) start = c;
+      else if (!drivable && start !== -1) {
+        if (c - start >= 4) runs.push({ axis: 'row', fixed: r, start, end: c - 1 });
+        start = -1;
+      }
+    }
+  }
+  // Col runs (constant col, varying row)
+  for (let c = 0; c < gridSize; c++) {
+    let start = -1;
+    for (let r = 0; r <= gridSize; r++) {
+      const t = r < gridSize ? getTile(tiles, c, r, gridSize) : undefined;
+      const drivable = Boolean(
+        t && (t.roadType === 'arterial' || t.roadType === 'street' || t.roadType === 'bridge')
+      );
+      if (drivable && start === -1) start = r;
+      else if (!drivable && start !== -1) {
+        if (r - start >= 4) runs.push({ axis: 'col', fixed: c, start, end: r - 1 });
+        start = -1;
+      }
+    }
+  }
+  return runs;
+}
+
 export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
   tiles,
+  districts = [],
   gangs,
   player,
   memorials,
@@ -46,23 +104,55 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  const camRef = useRef({ x: 0, y: 0, zoom: 1, targetX: 0, targetY: 0, easing: false, initialized: false });
+  const gridSize = useMemo(
+    () => Math.max(1, Math.round(Math.sqrt(tiles.length)) || GRID_SIZE),
+    [tiles.length]
+  );
+
+  const roadRuns = useMemo(() => buildRoadRuns(tiles, gridSize), [tiles, gridSize]);
+
+  const camRef = useRef({
+    x: 0,
+    y: 0,
+    zoom: 0.72,
+    targetX: 0,
+    targetY: 0,
+    easing: false,
+    initialized: false,
+  });
   const dragRef = useRef({ active: false, moved: false, startX: 0, startY: 0, origX: 0, origY: 0 });
   const hoverTileRef = useRef<string | null>(null);
-  const [zoomPct, setZoomPct] = useState(100);
+  const [zoomPct, setZoomPct] = useState(72);
 
-  const carsRef = useRef<AmbientCar[]>([
-    { axis: 'row', lane: 3, pos: 0.4, dir: 1, speed: 0.0014, color: '#d8d4c8' },
-    { axis: 'row', lane: 7, pos: 8.8, dir: -1, speed: 0.0011, color: '#c8963e' },
-    { axis: 'col', lane: 3, pos: 2.2, dir: 1, speed: 0.0012, color: '#4a7ba7' },
-    { axis: 'col', lane: 7, pos: 9.5, dir: -1, speed: 0.0015, color: '#d8d4c8' },
-    { axis: 'row', lane: 3, pos: 6.1, dir: -1, speed: 0.001, color: '#b23a3a' },
-    { axis: 'col', lane: 7, pos: 1.5, dir: 1, speed: 0.0013, color: '#7c5cbf' },
-  ]);
+  const carsRef = useRef<AmbientCar[]>([]);
+
+  // Rebuild ambient traffic whenever road layout changes
+  useEffect(() => {
+    if (roadRuns.length === 0) {
+      carsRef.current = [];
+      return;
+    }
+    const desiredCount = clamp(Math.round(roadRuns.length * 1.15), 8, 16);
+    const nextCars: AmbientCar[] = [];
+    for (let i = 0; i < desiredCount; i++) {
+      const runIndex = Math.floor((i * roadRuns.length) / desiredCount) % roadRuns.length;
+      const run = roadRuns[runIndex];
+      const span = Math.max(1, run.end - run.start);
+      const frac = ((i * 0.37) % 0.85) + 0.08;
+      nextCars.push({
+        runIndex,
+        pos: run.start + span * frac,
+        dir: i % 2 === 0 ? 1 : -1,
+        speed: 0.0011 + (i % 4) * 0.00025,
+        color: CAR_PALETTE[i % CAR_PALETTE.length],
+      });
+    }
+    carsRef.current = nextCars;
+  }, [roadRuns]);
 
   const getTileGeom = useCallback(() => {
     const z = camRef.current.zoom;
-    return { tileW: 66 * z, tileH: 33 * z };
+    return { tileW: 62 * z, tileH: 31 * z };
   }, []);
 
   const focusTile = useCallback(
@@ -74,7 +164,7 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
       const isoX = (col - row) * (tileW / 2);
       const isoY = (col + row) * (tileH / 2);
       const tx = rect.width / 2 - isoX;
-      const ty = rect.height / 2 - isoY + 8;
+      const ty = rect.height / 2 - isoY + 12;
       if (smooth) {
         camRef.current.targetX = tx;
         camRef.current.targetY = ty;
@@ -92,34 +182,36 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
     const el = containerRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    const fitZoom = clamp(Math.min(rect.width / 820, rect.height / 470), 0.56, 1.25);
+    const fitZoom = clamp(
+      Math.min(rect.width / (gridSize * 64), rect.height / (gridSize * 34)),
+      0.38,
+      1.1
+    );
     camRef.current.zoom = fitZoom;
     setZoomPct(Math.round(fitZoom * 100));
-    const tileH = 33 * fitZoom;
+    const tileH = 31 * fitZoom;
     camRef.current.x = rect.width / 2;
-    camRef.current.y = rect.height / 2 - (GRID_SIZE - 1) * (tileH / 2) + 8;
+    camRef.current.y = rect.height / 2 - (gridSize - 1) * (tileH / 2) + 8;
     camRef.current.easing = false;
     camRef.current.initialized = true;
-  }, []);
+  }, [gridSize]);
 
   useEffect(() => {
     if (!focusRequest) return;
     focusTile(focusRequest.col, focusRequest.row, true);
   }, [focusRequest, focusTile]);
 
-  // Snap camera straight to ambush corner when triggered
   useEffect(() => {
     if (!pendingAmbush) return;
     focusTile(pendingAmbush.col, pendingAmbush.row, true);
   }, [pendingAmbush, focusTile]);
 
-  // Optional auto-follow camera during transit
   useEffect(() => {
     if (!settings.autoFollowCamera || !camRef.current.initialized) return;
     focusTile(player.tileCol, player.tileRow, true);
   }, [player.tileCol, player.tileRow, settings.autoFollowCamera, focusTile]);
 
-  // Exact 2:1 dimetric inverse hit testing
+  // O(1) inverse 2:1 dimetric hit testing
   const hitTestTile = useCallback(
     (clientX: number, clientY: number): Tile | null => {
       const canvas = canvasRef.current;
@@ -132,13 +224,11 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
       const dy = (my - camRef.current.y) / (tileH / 2);
       const col = Math.floor((dx + dy) / 2);
       const row = Math.floor((dy - dx) / 2);
-      if (col < 0 || col >= GRID_SIZE || row < 0 || row >= GRID_SIZE) return null;
-      return tiles.find((t) => t.col === col && t.row === row) ?? null;
+      return getTile(tiles, col, row, gridSize) ?? null;
     },
-    [getTileGeom, tiles]
+    [getTileGeom, tiles, gridSize]
   );
 
-  // Main render loop
   useEffect(() => {
     let rafId = 0;
     let lastTime = performance.now();
@@ -156,7 +246,7 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
       strokeColor: string,
       strokeW = 0.8
     ) => {
-      // Left
+      // Left wall
       ctx.beginPath();
       ctx.moveTo(cx - bw, cy);
       ctx.lineTo(cx, cy + bh);
@@ -165,11 +255,11 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
       ctx.closePath();
       ctx.fillStyle = leftColor;
       ctx.fill();
-      ctx.strokeStyle = '#131318';
-      ctx.lineWidth = 0.6;
+      ctx.strokeStyle = '#111216';
+      ctx.lineWidth = 0.55;
       ctx.stroke();
 
-      // Right
+      // Right wall
       ctx.beginPath();
       ctx.moveTo(cx + bw, cy);
       ctx.lineTo(cx, cy + bh);
@@ -233,16 +323,8 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
       if (!ctx) return;
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.fillStyle = timeOfDay === 'day' ? '#0f1014' : timeOfDay === 'dusk' ? '#0d0c10' : '#0a0a0c';
+      ctx.fillStyle = timeOfDay === 'day' ? '#0e1014' : timeOfDay === 'dusk' ? '#0c0b10' : '#09090b';
       ctx.fillRect(0, 0, rect.width, rect.height);
-
-      // Faint sky-grid dots
-      ctx.fillStyle = '#15151a';
-      for (let gx = 14; gx < rect.width; gx += 32) {
-        for (let gy = 14; gy < rect.height; gy += 32) {
-          ctx.fillRect(gx, gy, 1, 1);
-        }
-      }
 
       const { tileW, tileH } = getTileGeom();
       const halfW = tileW / 2;
@@ -258,19 +340,46 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
       const memorialMap = new Map<string, MemorialRecord>();
       for (const m of memorials) memorialMap.set(m.tileId, m);
 
-      const sorted = [...tiles].sort((a, b) => a.col + a.row - (b.col + b.row) || a.col - b.col);
+      // O(N) diagonal painter's order helper (avoid per-frame sort of 576+ tiles)
+      const visitDiagonal = (fn: (tile: Tile) => void) => {
+        const maxDiag = 2 * (gridSize - 1);
+        for (let sum = 0; sum <= maxDiag; sum++) {
+          const cMin = Math.max(0, sum - (gridSize - 1));
+          const cMax = Math.min(gridSize - 1, sum);
+          for (let c = cMin; c <= cMax; c++) {
+            const r = sum - c;
+            const t = getTile(tiles, c, r, gridSize);
+            if (!t) continue;
+            // Viewport frustum cull with generous margin
+            const sx = (c - r) * halfW + camX;
+            const sy = (c + r) * halfH + camY;
+            if (
+              sx + tileW < -60 ||
+              sx - tileW > rect.width + 60 ||
+              sy + tileH + 80 < -60 ||
+              sy - 110 > rect.height + 60
+            ) {
+              continue;
+            }
+            fn(t);
+          }
+        }
+      };
 
-      // First pass: road asphalt, sidewalks, curbs, turf tints, streetlamps
-      for (const tile of sorted) {
+      // PASS A: Ground, water, bridges, roads, lot beds, turf overlays
+      visitDiagonal((tile) => {
         const sx = (tile.col - tile.row) * halfW + camX;
         const sy = (tile.col + tile.row) * halfH + camY;
-        const zm = ZONE_META[tile.zone];
+        const asset = getAsset(tile.assetKey, tile.zoneType ?? tile.zone, tile.poiType ?? tile.landmark);
+        const proc = asset.procedural;
         const isSelected = selectedTileId === tile.id;
         const isHovered = hoverTileRef.current === tile.id;
         const isAmbushHere = pendingAmbush?.tileId === tile.id;
-        const gang = tile.gangId ? gangMap.get(tile.gangId) : undefined;
+        const ownerGangId = tile.turfOwnerId ?? tile.gangId;
+        const gang = ownerGangId ? gangMap.get(ownerGangId) : undefined;
 
-        // Diamond path
+        const customImg = getLoadedAssetImage(asset.imageSrc);
+
         ctx.beginPath();
         ctx.moveTo(sx, sy);
         ctx.lineTo(sx + halfW, sy + halfH);
@@ -278,75 +387,203 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
         ctx.lineTo(sx - halfW, sy + halfH);
         ctx.closePath();
 
-        if (tile.isRoad) {
-          ctx.fillStyle = '#121216';
+        if (tile.isWater && !tile.bridgeOverWater) {
+          ctx.fillStyle = proc.topColor;
           ctx.fill();
-          ctx.strokeStyle = '#1d1d24';
-          ctx.lineWidth = 0.8;
+          ctx.strokeStyle = proc.strokeColor;
+          ctx.lineWidth = 0.7;
           ctx.stroke();
 
-          const isIntersection = (tile.col === 3 || tile.col === 7) && (tile.row === 3 || tile.row === 7);
-          if (isIntersection) {
-            // Subtle crosswalk stripes
-            ctx.strokeStyle = 'rgba(216, 212, 200, 0.25)';
-            ctx.lineWidth = Math.max(1, 1.3 * zoom);
+          // Subtle animated water shimmer wave
+          const wave = Math.sin(now * 0.0022 + tile.col * 0.8 + tile.row * 0.65);
+          if (zoom >= 0.44) {
+            ctx.strokeStyle = `rgba(128, 186, 232, ${0.14 + 0.08 * wave})`;
+            ctx.lineWidth = Math.max(0.8, zoom * 1.0);
+            ctx.beginPath();
+            ctx.moveTo(sx - 9 * zoom, sy + halfH - 2 * zoom);
+            ctx.lineTo(sx + 2 * zoom, sy + halfH + 3 * zoom);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(sx - 2 * zoom, sy + halfH + 4 * zoom);
+            ctx.lineTo(sx + 9 * zoom, sy + halfH - 1 * zoom);
+            ctx.stroke();
+          }
+
+          if (isSelected || isHovered) {
+            ctx.beginPath();
+            ctx.moveTo(sx, sy);
+            ctx.lineTo(sx + halfW, sy + halfH);
+            ctx.lineTo(sx, sy + tileH);
+            ctx.lineTo(sx - halfW, sy + halfH);
+            ctx.closePath();
+            ctx.strokeStyle = isSelected ? '#ecebe4' : '#6fa2d4';
+            ctx.lineWidth = isSelected ? 1.6 : 1.0;
+            ctx.stroke();
+          }
+        } else if (tile.bridgeOverWater) {
+          // Underlying water first
+          ctx.fillStyle = '#0d2130';
+          ctx.fill();
+
+          // Elevated bridge deck
+          const lift = 3 * zoom;
+          ctx.beginPath();
+          ctx.moveTo(sx, sy - lift);
+          ctx.lineTo(sx + halfW, sy + halfH - lift);
+          ctx.lineTo(sx, sy + tileH - lift);
+          ctx.lineTo(sx - halfW, sy + halfH - lift);
+          ctx.closePath();
+          ctx.fillStyle = proc.topColor;
+          ctx.fill();
+          ctx.strokeStyle = isSelected ? '#ecebe4' : proc.strokeColor;
+          ctx.lineWidth = isSelected ? 1.6 : 1.0;
+          ctx.stroke();
+
+          // Bridge deck yellow center stripe along connected road axis
+          const nRow =
+            getTile(tiles, tile.col - 1, tile.row, gridSize)?.isRoad ||
+            getTile(tiles, tile.col + 1, tile.row, gridSize)?.isRoad;
+          ctx.strokeStyle = 'rgba(200, 150, 62, 0.72)';
+          ctx.lineWidth = Math.max(1, 1.3 * zoom);
+          ctx.setLineDash([3 * zoom, 3 * zoom]);
+          ctx.beginPath();
+          if (nRow) {
+            ctx.moveTo(sx - halfW * 0.48, sy + halfH * 0.52 - lift);
+            ctx.lineTo(sx + halfW * 0.48, sy + halfH * 1.48 - lift);
+          } else {
+            ctx.moveTo(sx + halfW * 0.48, sy + halfH * 0.52 - lift);
+            ctx.lineTo(sx - halfW * 0.48, sy + halfH * 1.48 - lift);
+          }
+          ctx.stroke();
+          ctx.setLineDash([]);
+        } else if (tile.isRoad) {
+          ctx.fillStyle = proc.groundColor;
+          ctx.fill();
+          ctx.strokeStyle = proc.strokeColor;
+          ctx.lineWidth = tile.roadType === 'arterial' ? 0.9 : 0.65;
+          ctx.stroke();
+
+          const leftR = getTile(tiles, tile.col - 1, tile.row, gridSize)?.isRoad ?? false;
+          const rightR = getTile(tiles, tile.col + 1, tile.row, gridSize)?.isRoad ?? false;
+          const upR = getTile(tiles, tile.col, tile.row - 1, gridSize)?.isRoad ?? false;
+          const downR = getTile(tiles, tile.col, tile.row + 1, gridSize)?.isRoad ?? false;
+          const hasColAxis = leftR || rightR;
+          const hasRowAxis = upR || downR;
+
+          if (tile.roadType === 'footpath') {
+            ctx.fillStyle = 'rgba(140, 160, 142, 0.35)';
+            ctx.beginPath();
+            ctx.arc(sx, sy + halfH, 1.5 * zoom, 0, Math.PI * 2);
+            ctx.arc(sx - 5 * zoom, sy + halfH - 2 * zoom, 1.1 * zoom, 0, Math.PI * 2);
+            ctx.arc(sx + 5 * zoom, sy + halfH + 2 * zoom, 1.1 * zoom, 0, Math.PI * 2);
+            ctx.fill();
+          } else if (hasColAxis && hasRowAxis) {
+            // Intersection crosswalk accents
+            ctx.strokeStyle =
+              tile.roadType === 'arterial'
+                ? 'rgba(232, 226, 210, 0.35)'
+                : 'rgba(216, 212, 200, 0.2)';
+            ctx.lineWidth = Math.max(0.8, 1.1 * zoom);
             for (let i = -1; i <= 1; i++) {
-              const off = i * 5 * zoom;
+              const off = i * 4.2 * zoom;
               ctx.beginPath();
-              ctx.moveTo(sx - 8 * zoom + off, sy + halfH - 4 * zoom);
+              ctx.moveTo(sx - 6 * zoom + off, sy + halfH - 3 * zoom);
               ctx.lineTo(sx - 2 * zoom + off, sy + halfH - 1 * zoom);
               ctx.stroke();
-              ctx.beginPath();
-              ctx.moveTo(sx + 2 * zoom + off, sy + halfH + 1 * zoom);
-              ctx.lineTo(sx + 8 * zoom + off, sy + halfH + 4 * zoom);
-              ctx.stroke();
             }
-          } else if (tile.col === 3 || tile.col === 7) {
-            // Dashed centerline along row direction
-            ctx.strokeStyle = 'rgba(200, 150, 62, 0.42)';
-            ctx.lineWidth = Math.max(1, 1.2 * zoom);
-            ctx.setLineDash([4 * zoom, 4 * zoom]);
-            ctx.beginPath();
-            ctx.moveTo(sx - halfW * 0.5, sy + halfH * 0.5);
-            ctx.lineTo(sx + halfW * 0.5, sy + halfH * 1.5);
-            ctx.stroke();
-            ctx.setLineDash([]);
           } else {
-            // Dashed centerline along col direction
-            ctx.strokeStyle = 'rgba(200, 150, 62, 0.42)';
-            ctx.lineWidth = Math.max(1, 1.2 * zoom);
-            ctx.setLineDash([4 * zoom, 4 * zoom]);
+            ctx.strokeStyle =
+              tile.roadType === 'arterial'
+                ? 'rgba(200, 150, 62, 0.58)'
+                : tile.roadType === 'alley'
+                  ? 'rgba(92, 88, 102, 0.42)'
+                  : 'rgba(160, 156, 168, 0.35)';
+            ctx.lineWidth = Math.max(0.8, (tile.roadType === 'arterial' ? 1.4 : 1.0) * zoom);
+            ctx.setLineDash(
+              tile.roadType === 'arterial' ? [4 * zoom, 3 * zoom] : [3 * zoom, 4 * zoom]
+            );
             ctx.beginPath();
-            ctx.moveTo(sx + halfW * 0.5, sy + halfH * 0.5);
-            ctx.lineTo(sx - halfW * 0.5, sy + halfH * 1.5);
+            if (hasColAxis) {
+              ctx.moveTo(sx - halfW * 0.48, sy + halfH * 0.52);
+              ctx.lineTo(sx + halfW * 0.48, sy + halfH * 1.48);
+            } else {
+              ctx.moveTo(sx + halfW * 0.48, sy + halfH * 0.52);
+              ctx.lineTo(sx - halfW * 0.48, sy + halfH * 1.48);
+            }
             ctx.stroke();
             ctx.setLineDash([]);
           }
 
-          // Streetlamp soft pool at dusk/night
-          if (settings.ambientTraffic === 'on' && timeOfDay !== 'day' && (tile.col + tile.row) % 2 === 0) {
-            const grad = ctx.createRadialGradient(sx, sy + halfH, 1, sx, sy + halfH, 22 * zoom);
-            grad.addColorStop(0, timeOfDay === 'dusk' ? 'rgba(216, 174, 108, 0.14)' : 'rgba(216, 198, 148, 0.16)');
+          // Streetlamp soft night glow
+          if (
+            settings.ambientTraffic === 'on' &&
+            timeOfDay !== 'day' &&
+            tile.roadType === 'arterial' &&
+            (tile.col + tile.row) % 3 === 0
+          ) {
+            const grad = ctx.createRadialGradient(sx, sy + halfH, 1, sx, sy + halfH, 20 * zoom);
+            grad.addColorStop(
+              0,
+              timeOfDay === 'dusk' ? 'rgba(216, 174, 108, 0.14)' : 'rgba(216, 198, 148, 0.18)'
+            );
             grad.addColorStop(1, 'rgba(0,0,0,0)');
             ctx.fillStyle = grad;
-            ctx.fillRect(sx - 24 * zoom, sy + halfH - 24 * zoom, 48 * zoom, 48 * zoom);
+            ctx.fillRect(sx - 22 * zoom, sy + halfH - 22 * zoom, 44 * zoom, 44 * zoom);
+          }
+
+          if (isSelected || isHovered) {
+            ctx.beginPath();
+            ctx.moveTo(sx, sy);
+            ctx.lineTo(sx + halfW, sy + halfH);
+            ctx.lineTo(sx, sy + tileH);
+            ctx.lineTo(sx - halfW, sy + halfH);
+            ctx.closePath();
+            ctx.strokeStyle = isSelected ? '#ecebe4' : '#5a5a6e';
+            ctx.lineWidth = isSelected ? 1.5 : 0.9;
+            ctx.stroke();
           }
         } else {
-          // Raised sidewalk / ground block
-          ctx.fillStyle = tile.zone === 'suburbs' ? '#17251d' : zm.sidewalk;
+          // Non-road land / lot tile
+          ctx.fillStyle = proc.baseColor;
           ctx.fill();
 
-          // Inner recessed lot
+          // Inner recessed parcel pad (merged visually if sharing lotId)
+          const sameLotLeft = Boolean(
+            tile.lotId && getTile(tiles, tile.col - 1, tile.row, gridSize)?.lotId === tile.lotId
+          );
+          const sameLotRight = Boolean(
+            tile.lotId && getTile(tiles, tile.col + 1, tile.row, gridSize)?.lotId === tile.lotId
+          );
+          const sameLotUp = Boolean(
+            tile.lotId && getTile(tiles, tile.col, tile.row - 1, gridSize)?.lotId === tile.lotId
+          );
+          const sameLotDown = Boolean(
+            tile.lotId && getTile(tiles, tile.col, tile.row + 1, gridSize)?.lotId === tile.lotId
+          );
+
+          const padX = sameLotLeft || sameLotRight ? 1.5 * zoom : 4 * zoom;
+          const padY = sameLotUp || sameLotDown ? 0.8 * zoom : 2 * zoom;
           ctx.beginPath();
-          ctx.moveTo(sx, sy + 2.5 * zoom);
-          ctx.lineTo(sx + halfW - 5 * zoom, sy + halfH);
-          ctx.lineTo(sx, sy + tileH - 2.5 * zoom);
-          ctx.lineTo(sx - halfW + 5 * zoom, sy + halfH);
+          ctx.moveTo(sx, sy + padY);
+          ctx.lineTo(sx + halfW - padX, sy + halfH);
+          ctx.lineTo(sx, sy + tileH - padY);
+          ctx.lineTo(sx - halfW + padX, sy + halfH);
           ctx.closePath();
-          ctx.fillStyle = zm.ground;
+          ctx.fillStyle = proc.groundColor;
           ctx.fill();
 
-          // Gang turf curb tint + optional color-blind pattern hatches
+          // Custom ground sprite override if asset pack defines an env/floor image
+          if (customImg && asset.category === 'env') {
+            ctx.drawImage(
+              customImg,
+              sx - halfW,
+              sy,
+              tileW,
+              tileH
+            );
+          }
+
+          // Gang turf tint & pattern overlay
           if (gang) {
             ctx.save();
             ctx.beginPath();
@@ -355,19 +592,19 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
             ctx.lineTo(sx, sy + tileH);
             ctx.lineTo(sx - halfW, sy + halfH);
             ctx.closePath();
-            ctx.globalAlpha = 0.18;
+            ctx.globalAlpha = 0.16;
             ctx.fillStyle = gang.color;
             ctx.fill();
-            ctx.globalAlpha = 0.55;
+            ctx.globalAlpha = 0.5;
             ctx.strokeStyle = gang.color;
-            ctx.lineWidth = 1.4;
+            ctx.lineWidth = 1.2;
             ctx.stroke();
 
             if (settings.colorBlindPatterns) {
               ctx.clip();
               ctx.strokeStyle = gang.color;
-              ctx.globalAlpha = 0.35;
-              ctx.lineWidth = 1;
+              ctx.globalAlpha = 0.34;
+              ctx.lineWidth = 0.9;
               if (gang.pattern === 'diag' || gang.pattern === 'slash') {
                 for (let k = -halfW; k < halfW; k += 6 * zoom) {
                   ctx.beginPath();
@@ -376,10 +613,10 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
                   ctx.stroke();
                 }
               } else {
-                for (let dx = -halfW * 0.6; dx <= halfW * 0.6; dx += 7 * zoom) {
+                for (let dx = -halfW * 0.55; dx <= halfW * 0.55; dx += 7 * zoom) {
                   for (let dy = 4 * zoom; dy <= tileH - 4 * zoom; dy += 6 * zoom) {
                     ctx.fillStyle = gang.color;
-                    ctx.fillRect(sx + dx, sy + dy, 1.8 * zoom, 1.8 * zoom);
+                    ctx.fillRect(sx + dx, sy + dy, 1.6 * zoom, 1.6 * zoom);
                   }
                 }
               }
@@ -387,7 +624,7 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
             ctx.restore();
           }
 
-          // Block curb stroke / selection highlight
+          // Parcel border / selection / owned ring
           ctx.beginPath();
           ctx.moveTo(sx, sy);
           ctx.lineTo(sx + halfW, sy + halfH);
@@ -402,84 +639,119 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
                 ? '#5a5a6e'
                 : tile.owner === 'player'
                   ? '#4fb477'
-                  : '#262632';
-          ctx.lineWidth = isSelected || isAmbushHere ? 1.8 : tile.owner === 'player' ? 1.2 : 0.8;
+                  : '#22222c';
+          ctx.lineWidth = isSelected || isAmbushHere ? 1.8 : tile.owner === 'player' ? 1.2 : 0.7;
           ctx.stroke();
         }
 
-        // Outer map base slab
-        if (tile.col === GRID_SIZE - 1 || tile.row === GRID_SIZE - 1) {
+        // Outer map base slab on edge tiles
+        if (tile.col === gridSize - 1 || tile.row === gridSize - 1) {
           const slab = 6 * zoom;
-          if (tile.row === GRID_SIZE - 1) {
+          if (tile.row === gridSize - 1) {
             ctx.beginPath();
             ctx.moveTo(sx - halfW, sy + halfH);
             ctx.lineTo(sx, sy + tileH);
             ctx.lineTo(sx, sy + tileH + slab);
             ctx.lineTo(sx - halfW, sy + halfH + slab);
             ctx.closePath();
-            ctx.fillStyle = '#141418';
+            ctx.fillStyle = tile.isWater ? '#08151f' : '#141418';
             ctx.fill();
           }
-          if (tile.col === GRID_SIZE - 1) {
+          if (tile.col === gridSize - 1) {
             ctx.beginPath();
             ctx.moveTo(sx + halfW, sy + halfH);
             ctx.lineTo(sx, sy + tileH);
             ctx.lineTo(sx, sy + tileH + slab);
             ctx.lineTo(sx + halfW, sy + halfH + slab);
             ctx.closePath();
-            ctx.fillStyle = '#0e0e12';
+            ctx.fillStyle = tile.isWater ? '#061018' : '#0e0e12';
             ctx.fill();
           }
         }
-      }
+      });
 
-      // Ambient cars moving smoothly along road grid
-      if (settings.ambientTraffic === 'on') {
+      // Ambient vehicles gliding smoothly on dynamic road runs
+      if (settings.ambientTraffic === 'on' && roadRuns.length > 0) {
         for (const car of carsRef.current) {
+          const run = roadRuns[car.runIndex];
+          if (!run) continue;
           car.pos += car.dir * car.speed * dt;
-          if (car.pos > GRID_SIZE - 0.1) car.pos = 0.1;
-          if (car.pos < 0.1) car.pos = GRID_SIZE - 0.1;
-          const col = car.axis === 'col' ? car.lane + (car.dir === 1 ? 0.15 : -0.15) : car.pos;
-          const row = car.axis === 'row' ? car.lane + (car.dir === 1 ? -0.15 : 0.15) : car.pos;
+          if (car.pos > run.end + 0.15) car.pos = run.start - 0.1;
+          if (car.pos < run.start - 0.15) car.pos = run.end + 0.1;
+
+          const col = run.axis === 'col' ? run.fixed + (car.dir === 1 ? 0.14 : -0.14) : car.pos;
+          const row = run.axis === 'row' ? run.fixed + (car.dir === 1 ? -0.14 : 0.14) : car.pos;
           const cx = (col - row) * halfW + camX;
           const cy = (col + row) * halfH + camY + halfH;
+          if (cx < -30 || cx > rect.width + 30 || cy < -30 || cy > rect.height + 30) continue;
+
           ctx.fillStyle = car.color;
-          ctx.fillRect(cx - 2.2 * zoom, cy - 1.5 * zoom, 4.4 * zoom, 3 * zoom);
-          // Tiny warm headlight glow
-          ctx.fillStyle = 'rgba(255,244,210,0.45)';
-          ctx.fillRect(cx + car.dir * 2.5 * zoom, cy - 1 * zoom, 2 * zoom, 2 * zoom);
+          ctx.fillRect(cx - 2.1 * zoom, cy - 1.4 * zoom, 4.2 * zoom, 2.8 * zoom);
+          ctx.fillStyle = timeOfDay === 'day' ? 'rgba(255,250,230,0.28)' : 'rgba(255,244,200,0.58)';
+          ctx.fillRect(cx + car.dir * 2.3 * zoom, cy - 1 * zoom, 1.9 * zoom, 1.9 * zoom);
         }
       }
 
-      // Second pass: buildings, landmarks, turf details, upgrades, murals, player dot
-      for (const tile of sorted) {
-        if (tile.isRoad) continue;
+      // PASS B: Structures, POIs, props, upgrades, murals, ambush & player beacons
+      visitDiagonal((tile) => {
         const sx = (tile.col - tile.row) * halfW + camX;
         const sy = (tile.col + tile.row) * halfH + camY;
-        const zm = ZONE_META[tile.zone];
-        const gang = tile.gangId ? gangMap.get(tile.gangId) : undefined;
-        const bw = tileW * 0.34;
-        const bh = tileH * 0.34;
+
+        if (tile.isRoad || (tile.isWater && !tile.bridgeOverWater)) {
+          // Still render player beacon if walking through road/bridge
+          if (player.tileCol === tile.col && player.tileRow === tile.row) {
+            const py = sy + halfH - (tile.bridgeOverWater ? 8 : 5) * zoom;
+            ctx.beginPath();
+            ctx.arc(sx, py, (7 + pulse * 3) * zoom, 0, Math.PI * 2);
+            ctx.fillStyle = 'rgba(236, 235, 228, 0.2)';
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(sx, py, 4.3 * zoom, 0, Math.PI * 2);
+            ctx.fillStyle = player.prisonMonths > 0 ? '#c86a2b' : '#ecebe4';
+            ctx.fill();
+            ctx.strokeStyle = '#0a0a0c';
+            ctx.lineWidth = 1.4;
+            ctx.stroke();
+          }
+          return;
+        }
+
+        const asset = getAsset(tile.assetKey, tile.zoneType ?? tile.zone, tile.poiType ?? tile.landmark);
+        const proc = asset.procedural;
+        const ownerGangId = tile.turfOwnerId ?? tile.gangId;
+        const gang = ownerGangId ? gangMap.get(ownerGangId) : undefined;
+        const poi = tile.poiType ?? tile.landmark;
+
+        const lotScale = (tile.lotWidth ?? 1) > 1 || (tile.lotHeight ?? 1) > 1 ? 1.08 : 1.0;
+        const wingHeightScale = tile.isLotAnchor === false ? 0.72 : 1.0;
+        const bw = tileW * 0.32 * lotScale;
+        const bh = tileH * 0.32 * lotScale;
         const cy = sy + halfH + 2 * zoom;
-        const h = tile.height * zoom * 0.92;
+        const h = Math.max(
+          2,
+          tile.height * zoom * 0.88 * (proc.heightScale ?? 1) * wingHeightScale
+        );
+
+        const topCol = tile.owner === 'player' ? '#244a34' : proc.topColor;
+        const leftCol = tile.owner === 'player' ? '#193324' : proc.leftColor;
+        const rightCol = tile.owner === 'player' ? '#13261b' : proc.rightColor;
         const roofStroke =
           tile.owner === 'player'
             ? '#58c083'
-            : tile.landmark === 'barber'
-              ? '#7c5cbf'
-              : tile.landmark === 'diner'
-                ? '#d8d4c8'
-                : tile.landmark === 'clinic'
-                  ? '#d96363'
-                  : tile.landmark === 'precinct'
-                    ? '#4a7ba7'
-                    : gang
-                      ? gang.color
-                      : '#2d2d3a';
+            : gang
+              ? gang.color
+              : proc.strokeColor;
 
-        if (tile.landmark === 'court') {
-          // Fenced basketball court
-          ctx.fillStyle = '#25313a';
+        const customImg = getLoadedAssetImage(asset.imageSrc);
+
+        if (customImg && asset.category !== 'env') {
+          const sprW = tileW * 0.95;
+          const sprH = sprW * (customImg.naturalHeight / Math.max(1, customImg.naturalWidth));
+          const anchorX = asset.spriteAnchor?.x ?? 0.5;
+          const anchorY = asset.spriteAnchor?.y ?? 0.82;
+          ctx.drawImage(customImg, sx - sprW * anchorX, cy - sprH * anchorY, sprW, sprH);
+        } else if (proc.shape === 'court') {
+          ctx.fillStyle = proc.topColor;
           ctx.beginPath();
           ctx.moveTo(sx, sy + 5 * zoom);
           ctx.lineTo(sx + halfW * 0.72, sy + halfH);
@@ -488,193 +760,215 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
           ctx.closePath();
           ctx.fill();
           ctx.strokeStyle = '#d8d4c8';
-          ctx.lineWidth = 0.8;
+          ctx.lineWidth = 0.85;
           ctx.stroke();
-          // Tiny hoops
-          ctx.fillStyle = '#c8963e';
-          ctx.fillRect(sx - 10 * zoom, sy + halfH - 5 * zoom, 2 * zoom, 5 * zoom);
-          ctx.fillRect(sx + 8 * zoom, sy + halfH - 1 * zoom, 2 * zoom, 5 * zoom);
-        } else if (tile.landmark === 'park') {
-          // Quiet park trees
-          ctx.fillStyle = '#1f3e2b';
-          ctx.fillRect(sx - 9 * zoom, sy + halfH - 5 * zoom, 6 * zoom, 6 * zoom);
-          ctx.fillRect(sx + 5 * zoom, sy + halfH - 2 * zoom, 5 * zoom, 5 * zoom);
-          ctx.fillStyle = '#2e5c40';
-          ctx.fillRect(sx - 8 * zoom, sy + halfH - 6 * zoom, 4 * zoom, 3 * zoom);
-        } else if (tile.zone === 'suburbs' && tile.landmark !== 'mansion') {
-          // Pitched-roof suburban house with yard & tree
-          drawBox(ctx, sx, cy, bw * 0.82, bh * 0.82, h * 0.65, zm.bldgTop, zm.bldgLeft, zm.bldgRight, roofStroke, 1);
-          // Roof ridge triangle
+          ctx.fillStyle = proc.accentColor ?? '#c8963e';
+          ctx.fillRect(sx - 9 * zoom, sy + halfH - 5 * zoom, 2 * zoom, 5 * zoom);
+          ctx.fillRect(sx + 7 * zoom, sy + halfH - 1 * zoom, 2 * zoom, 5 * zoom);
+        } else if (proc.shape === 'park' || proc.shape === 'hill') {
+          if (proc.shape === 'hill') {
+            drawBox(ctx, sx, cy, bw * 0.95, bh * 0.95, Math.max(3, h * 0.38), proc.topColor, proc.leftColor, proc.rightColor, proc.strokeColor, 0.7);
+          } else {
+            ctx.fillStyle = '#1f422d';
+            ctx.fillRect(sx - 8 * zoom, sy + halfH - 5 * zoom, 5.5 * zoom, 5.5 * zoom);
+            ctx.fillRect(sx + 4 * zoom, sy + halfH - 2 * zoom, 4.5 * zoom, 4.5 * zoom);
+            ctx.fillStyle = '#2e6141';
+            ctx.fillRect(sx - 7 * zoom, sy + halfH - 6 * zoom, 4 * zoom, 3 * zoom);
+          }
+        } else if (proc.shape === 'dock') {
+          drawBox(ctx, sx, cy, bw * 1.02, bh * 1.02, 3.5 * zoom, proc.topColor, proc.leftColor, proc.rightColor, proc.strokeColor, 0.85);
+          // Mooring bollards
+          ctx.fillStyle = proc.accentColor ?? '#c8963e';
+          ctx.fillRect(sx - bw * 0.7, cy - 4 * zoom, 2 * zoom, 2 * zoom);
+          ctx.fillRect(sx + bw * 0.6, cy - 4 * zoom, 2 * zoom, 2 * zoom);
+        } else if (proc.shape === 'gable') {
+          drawBox(ctx, sx, cy, bw * 0.86, bh * 0.86, h * 0.68, topCol, leftCol, rightCol, roofStroke, 0.9);
           ctx.beginPath();
-          ctx.moveTo(sx, cy - h * 0.65 - bh * 1.15);
-          ctx.lineTo(sx + bw * 0.85, cy - h * 0.65);
-          ctx.lineTo(sx - bw * 0.85, cy - h * 0.65);
+          ctx.moveTo(sx, cy - h * 0.68 - bh * 1.05);
+          ctx.lineTo(sx + bw * 0.88, cy - h * 0.68);
+          ctx.lineTo(sx - bw * 0.88, cy - h * 0.68);
           ctx.closePath();
-          ctx.fillStyle = tile.owner === 'player' ? '#2e8b57' : '#26342c';
+          ctx.fillStyle = tile.owner === 'player' ? '#2e8b57' : proc.leftColor;
           ctx.fill();
-          ctx.strokeStyle = '#18211c';
+          ctx.strokeStyle = proc.strokeColor;
+          ctx.lineWidth = 0.75;
           ctx.stroke();
-          // Tiny tree
-          ctx.fillStyle = '#244732';
-          ctx.fillRect(sx - bw * 1.05, cy - 4 * zoom, 4 * zoom, 4 * zoom);
-        } else if (tile.landmark === 'mansion') {
-          drawBox(ctx, sx, cy, bw * 1.05, bh * 1.05, h * 0.82, '#2d3a33', '#212b26', '#171f1b', '#c8963e', 1.3);
-          // Aqua pool pixel tile
-          ctx.fillStyle = '#3b8fb8';
-          ctx.fillRect(sx - 6 * zoom, cy + 1 * zoom, 12 * zoom, 4 * zoom);
-        } else {
+          if (poi === 'mansion') {
+            ctx.fillStyle = '#3b8fb8';
+            ctx.fillRect(sx - 5.5 * zoom, cy + 1 * zoom, 11 * zoom, 3.5 * zoom);
+          }
+        } else if (proc.shape === 'courtyard') {
+          drawBox(ctx, sx, cy, bw * 0.98, bh * 0.98, h * 0.8, topCol, leftCol, rightCol, roofStroke, 0.9);
+          // Open concrete interior courtyard cutout
+          ctx.beginPath();
+          ctx.moveTo(sx, cy - h * 0.8 - bh * 0.45);
+          ctx.lineTo(sx + bw * 0.45, cy - h * 0.8);
+          ctx.lineTo(sx, cy - h * 0.8 + bh * 0.45);
+          ctx.lineTo(sx - bw * 0.45, cy - h * 0.8);
+          ctx.closePath();
+          ctx.fillStyle = '#18181f';
+          ctx.fill();
+        } else if (proc.shape === 'plaza') {
+          drawBox(ctx, sx, cy, bw * 1.04, bh * 1.04, Math.max(4, h * 0.45), topCol, leftCol, rightCol, roofStroke, 0.9);
+          if (poi === 'gas_station' || poi === 'transit_hub') {
+            // Canopy stripe / rail deck band
+            ctx.fillStyle = proc.accentColor ?? '#6fa2d4';
+            ctx.fillRect(sx - bw * 0.65, cy - h * 0.45 - 1.5 * zoom, bw * 1.3, 2 * zoom);
+          }
+        } else if (proc.shape === 'tower') {
+          drawBox(ctx, sx, cy, bw * 0.94, bh * 0.94, h, topCol, leftCol, rightCol, roofStroke, 0.9);
+          // Stepped penthouse crown
           drawBox(
             ctx,
             sx,
-            cy,
-            bw,
-            bh,
-            h,
-            tile.owner === 'player' ? '#244a34' : zm.bldgTop,
-            tile.owner === 'player' ? '#193324' : zm.bldgLeft,
-            tile.owner === 'player' ? '#13261b' : zm.bldgRight,
-            roofStroke,
-            tile.owner === 'player' || tile.landmark ? 1.25 : 0.75
+            cy - h,
+            bw * 0.56,
+            bh * 0.56,
+            Math.max(4, h * 0.22),
+            topCol,
+            leftCol,
+            rightCol,
+            proc.accentColor ?? roofStroke,
+            0.7
           );
-        }
-
-        // Building zone details & windows
-        if (tile.landmark !== 'court' && tile.landmark !== 'park' && zoom >= 0.62) {
-          if (tile.zone === 'hood') {
-            // AC unit on roof
-            ctx.fillStyle = '#3d373a';
-            ctx.fillRect(sx - 4 * zoom, cy - h - 2 * zoom, 5 * zoom, 3 * zoom);
-            // Graffiti accent on turf wall
-            if (tile.hasGraffiti && gang) {
-              ctx.fillStyle = gang.color;
-              ctx.fillRect(sx - bw * 0.7, cy - 5 * zoom, 4 * zoom, 2 * zoom);
-              ctx.fillRect(sx - bw * 0.5, cy - 4 * zoom, 2 * zoom, 1.5 * zoom);
-            }
-            // Tiny idling stoop pixel person
-            if (gang) {
-              ctx.fillStyle = gang.color;
-              ctx.fillRect(sx + bw * 0.4, cy + 2 * zoom, 2 * zoom, 3.5 * zoom);
-            }
-          }
-
-          if (tile.zone === 'downtown') {
-            // Reflective blue-grey skyscraper windows
+          if (zoom >= 0.52) {
             const rows = Math.max(2, Math.floor(h / (6 * zoom)));
             for (let wy = 0; wy < rows; wy++) {
-              const py = cy - h + (4 + wy * 5.5) * zoom;
+              const py = cy - h + (4 + wy * 5.2) * zoom;
               if (py < cy - 2) {
-                ctx.fillStyle = wy % 2 === 0 ? 'rgba(138, 178, 218, 0.38)' : 'rgba(216, 212, 200, 0.28)';
-                ctx.fillRect(sx - bw * 0.66, py, 2.5 * zoom, 2 * zoom);
-                ctx.fillRect(sx + bw * 0.28, py + 1, 2.5 * zoom, 2 * zoom);
+                ctx.fillStyle =
+                  wy % 2 === 0 ? 'rgba(138, 178, 218, 0.42)' : 'rgba(216, 212, 200, 0.28)';
+                ctx.fillRect(sx - bw * 0.64, py, 2.2 * zoom, 1.8 * zoom);
+                ctx.fillRect(sx + bw * 0.28, py + 0.8 * zoom, 2.2 * zoom, 1.8 * zoom);
               }
             }
           }
+        } else if (proc.shape === 'warehouse') {
+          drawBox(ctx, sx, cy, bw * 1.05, bh * 1.05, h * 0.85, topCol, leftCol, rightCol, roofStroke, 0.85);
+          if (zoom >= 0.55) {
+            // Loading bay door
+            ctx.fillStyle = proc.accentColor ?? '#c8723e';
+            ctx.fillRect(sx - bw * 0.5, cy - 3.5 * zoom, 5 * zoom, 3.5 * zoom);
+          }
+        } else {
+          drawBox(ctx, sx, cy, bw, bh, h, topCol, leftCol, rightCol, roofStroke, tile.owner === 'player' || poi ? 1.15 : 0.75);
+        }
 
-          // Specific landmark glowing pixel accents
-          if (tile.landmark === 'barber') {
+        // Urban props & detail sprites
+        if (zoom >= 0.54 && tile.propKeys) {
+          for (const pk of tile.propKeys) {
+            if (pk === 'prop_tree') {
+              ctx.fillStyle = '#244f34';
+              ctx.fillRect(sx - bw * 1.05, cy - 3.5 * zoom, 3.6 * zoom, 3.6 * zoom);
+              ctx.fillStyle = '#336e49';
+              ctx.fillRect(sx - bw * 1.0, cy - 4.8 * zoom, 2.6 * zoom, 2.2 * zoom);
+            } else if (pk === 'prop_smokestack') {
+              const stackX = sx + bw * 0.4;
+              const stackTop = cy - h - 9 * zoom;
+              ctx.fillStyle = '#3c3636';
+              ctx.fillRect(stackX, stackTop, 2.8 * zoom, 9 * zoom);
+              ctx.fillStyle = 'rgba(180, 180, 190, 0.25)';
+              ctx.beginPath();
+              ctx.arc(stackX + 1.5 * zoom, stackTop - (2 + (now * 0.008) % 6) * zoom, 2.4 * zoom, 0, Math.PI * 2);
+              ctx.fill();
+            } else if (pk === 'prop_shipping_container') {
+              ctx.fillStyle = '#2e5778';
+              ctx.fillRect(sx - bw * 0.8, cy + 0.5 * zoom, 7 * zoom, 3.2 * zoom);
+            }
+          }
+        }
+
+        // District & landmark visual accents
+        if (zoom >= 0.58 && proc.shape !== 'court' && proc.shape !== 'park') {
+          if (tile.hasGraffiti && gang) {
+            ctx.fillStyle = gang.color;
+            ctx.fillRect(sx - bw * 0.68, cy - 4.5 * zoom, 3.6 * zoom, 1.8 * zoom);
+          }
+
+          if (poi === 'barber') {
             const stripe = Math.floor(now * 0.008) % 3;
             ctx.fillStyle = stripe === 0 ? '#d9534f' : stripe === 1 ? '#ecebe4' : '#4a7ba7';
-            ctx.fillRect(sx - bw * 0.8, cy - h * 0.55, 2.5 * zoom, 7 * zoom);
-          } else if (tile.landmark === 'diner') {
-            ctx.fillStyle = 'rgba(240, 198, 116, 0.75)';
-            ctx.fillRect(sx - bw * 0.65, cy - 5 * zoom, 6 * zoom, 2.5 * zoom);
-          } else if (tile.landmark === 'clinic') {
-            ctx.fillStyle = '#d96363';
-            ctx.fillRect(sx - 1 * zoom, cy - h - 4 * zoom, 2 * zoom, 5 * zoom);
-            ctx.fillRect(sx - 2.5 * zoom, cy - h - 2.5 * zoom, 5 * zoom, 2 * zoom);
-          } else if (tile.landmark === 'precinct' || (policeSweepActive && tile.zone === 'downtown' && tile.variant === 0)) {
+            ctx.fillRect(sx - bw * 0.78, cy - h * 0.55, 2.2 * zoom, 6.2 * zoom);
+          } else if (poi === 'clinic') {
+            ctx.fillStyle = '#e05a5a';
+            ctx.fillRect(sx - 1 * zoom, cy - h - 4 * zoom, 2 * zoom, 4.5 * zoom);
+            ctx.fillRect(sx - 2.3 * zoom, cy - h - 2.8 * zoom, 4.6 * zoom, 2 * zoom);
+          } else if (poi === 'precinct' || (policeSweepActive && tile.zone === 'downtown' && tile.variant === 0)) {
             ctx.fillStyle = policeFlash ? '#d9534f' : '#4a7ba7';
             ctx.beginPath();
-            ctx.arc(sx, cy - h - 4 * zoom, 2.8 * zoom, 0, Math.PI * 2);
+            ctx.arc(sx, cy - h * 1.2 - 3 * zoom, 2.6 * zoom, 0, Math.PI * 2);
             ctx.fill();
           }
 
-          // Owned property upgrade visuals (Lvl 1 steel door, Lvl 2 blinking cam, Lvl 3 fence lights, Business Front sign)
+          // Owned property upgrades
           if (tile.owner === 'player') {
             if (tile.upgradeLevel >= 1) {
               ctx.fillStyle = '#9aa1ad';
-              ctx.fillRect(sx - 2 * zoom, cy - 4 * zoom, 3 * zoom, 4 * zoom);
+              ctx.fillRect(sx - 2 * zoom, cy - 4 * zoom, 2.8 * zoom, 3.8 * zoom);
             }
             if (tile.upgradeLevel >= 2 && pulse > 0.45) {
               ctx.fillStyle = '#ff5a5a';
-              ctx.fillRect(sx + bw * 0.55, cy - h + 2 * zoom, 2 * zoom, 2 * zoom);
+              ctx.fillRect(sx + bw * 0.5, cy - h + 2 * zoom, 2 * zoom, 2 * zoom);
             }
             if (tile.upgradeLevel >= 3) {
               ctx.strokeStyle = '#d8d4c8';
-              ctx.lineWidth = 1;
-              ctx.strokeRect(sx - bw * 0.9, cy - 2 * zoom, bw * 1.8, 3 * zoom);
+              ctx.lineWidth = 0.9;
+              ctx.strokeRect(sx - bw * 0.85, cy - 2 * zoom, bw * 1.7, 2.8 * zoom);
             }
             if (tile.isFront) {
               ctx.fillStyle = '#6fa2d4';
-              ctx.fillRect(sx - bw * 0.45, cy - h - 2.5 * zoom, bw * 0.9, 2.2 * zoom);
+              ctx.fillRect(sx - bw * 0.42, cy - h - 2.2 * zoom, bw * 0.84, 2 * zoom);
             }
           }
 
           if (gang?.cavalryActive && pulse > 0.4) {
             ctx.fillStyle = '#d96363';
             ctx.beginPath();
-            ctx.arc(sx - bw * 0.55, cy - h - 2 * zoom, 2.2 * zoom, 0, Math.PI * 2);
+            ctx.arc(sx - bw * 0.55, cy - h - 2 * zoom, 2 * zoom, 0, Math.PI * 2);
             ctx.fill();
-          }
-
-          // Short crisp landmark label on roof
-          const shortTag =
-            tile.landmark === 'barber'
-              ? 'BRB'
-              : tile.landmark === 'diner'
-                ? 'DNR'
-                : tile.landmark === 'clinic'
-                  ? 'DNA'
-                  : tile.landmark === 'bank'
-                    ? 'BNK'
-                    : tile.landmark === 'precinct'
-                      ? 'PD'
-                      : tile.landmark === 'gym'
-                        ? 'GYM'
-                        : tile.landmark === 'pawn'
-                          ? 'PWN'
-                          : tile.landmark === 'autoshop'
-                            ? 'AUTO'
-                            : tile.landmark === 'laundromat'
-                              ? 'WSH'
-                              : tile.landmark === 'studio'
-                                ? 'REC'
-                                : tile.landmark === 'courthouse'
-                                  ? 'CRT'
-                                  : tile.isHome
-                                    ? 'HOME'
-                                    : null;
-          if (shortTag) {
-            ctx.font = `bold ${Math.max(8, Math.round(8.5 * zoom))}px "JetBrains Mono", monospace`;
-            ctx.textAlign = 'center';
-            ctx.fillStyle = tile.isHome ? '#75b890' : '#ecebe4';
-            ctx.fillText(shortTag, sx, cy - h - (tile.landmark === 'clinic' ? 6 : 3.5) * zoom);
           }
         }
 
-        // Memorial mural glowing candle marker for past fallen players
+        // Crisp roof tag for POIs & Home
+        const shortTag = tile.isHome ? 'HOME' : proc.tag ?? null;
+        if (shortTag && zoom >= 0.45) {
+          ctx.font = `bold ${Math.max(7.5, Math.round(8.2 * zoom))}px "JetBrains Mono", monospace`;
+          ctx.textAlign = 'center';
+          ctx.fillStyle = tile.isHome ? '#75b890' : proc.accentColor ?? '#ecebe4';
+          const tagY =
+            proc.shape === 'court' || proc.shape === 'park' || proc.shape === 'dock'
+              ? sy + halfH - 7 * zoom
+              : cy - h * (proc.shape === 'tower' ? 1.24 : 1.0) - 4 * zoom;
+          ctx.fillText(shortTag, sx, tagY);
+        }
+
+        // Memorial mural glowing candle marker
         if (memorialMap.has(tile.id)) {
-          ctx.fillStyle = `rgba(200, 150, 62, ${0.4 + pulse * 0.5})`;
+          ctx.fillStyle = `rgba(200, 150, 62, ${0.42 + pulse * 0.48})`;
           ctx.beginPath();
-          ctx.arc(sx + bw * 0.7, cy - 3 * zoom, 3 * zoom, 0, Math.PI * 2);
+          ctx.arc(sx + bw * 0.65, cy - 2.5 * zoom, 2.8 * zoom, 0, Math.PI * 2);
           ctx.fill();
         }
 
-        // Ambush marker pulse
+        // Pending ambush ring
         if (pendingAmbush?.tileId === tile.id) {
           ctx.beginPath();
-          ctx.arc(sx, cy - h - 10 * zoom, (7 + pulse * 4) * zoom, 0, Math.PI * 2);
+          ctx.arc(sx, cy - h - 9 * zoom, (6.5 + pulse * 3.5) * zoom, 0, Math.PI * 2);
           ctx.strokeStyle = '#d96363';
           ctx.lineWidth = 1.8;
           ctx.stroke();
         }
 
-        // Player sprite beacon
+        // Player beacon
         if (player.tileCol === tile.col && player.tileRow === tile.row) {
-          const py = cy - (tile.landmark === 'park' || tile.landmark === 'court' ? 6 : h + 11);
+          const baseLift =
+            proc.shape === 'court' || proc.shape === 'park' || proc.shape === 'dock'
+              ? 7 * zoom
+              : h * (proc.shape === 'tower' ? 1.22 : 1.0) + 10 * zoom;
+          const py = cy - baseLift;
           ctx.beginPath();
           ctx.arc(sx, py, (7 + pulse * 3) * zoom, 0, Math.PI * 2);
-          ctx.fillStyle = 'rgba(236, 235, 228, 0.18)';
+          ctx.fillStyle = 'rgba(236, 235, 228, 0.22)';
           ctx.fill();
           ctx.beginPath();
           ctx.arc(sx, py, 4.4 * zoom, 0, Math.PI * 2);
@@ -684,25 +978,52 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
           ctx.lineWidth = 1.4;
           ctx.stroke();
         }
-      }
+      });
 
-      // Edge zone orientation markers
-      ctx.font = `${Math.max(9, Math.round(9.5 * zoom))}px "JetBrains Mono", monospace`;
-      ctx.fillStyle = 'rgba(152,150,163,0.52)';
-      ctx.textAlign = 'center';
-      ctx.fillText('HOOD', camX, camY - 10 * zoom);
-      ctx.fillText('SUBURBS', camX, camY + GRID_SIZE * tileH + 14 * zoom);
-      ctx.textAlign = 'right';
-      ctx.fillText('COMM', camX - GRID_SIZE * halfW + 10 * zoom, camY + GRID_SIZE * halfH + 3);
-      ctx.textAlign = 'left';
-      ctx.fillText('DTWN', camX + GRID_SIZE * halfW - 10 * zoom, camY + GRID_SIZE * halfH + 3);
+      // Macro District Floating Labels when zoomed out or comfortably framed
+      if (districts.length > 0 && zoom <= 0.92) {
+        ctx.font = `600 ${clamp(Math.round(9.5 * zoom + 2), 8, 12)}px "JetBrains Mono", monospace`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        for (const d of districts) {
+          if (d.tileCount < 8) continue;
+          const cc = (d.bounds.minCol + d.bounds.maxCol) / 2;
+          const rr = (d.bounds.minRow + d.bounds.maxRow) / 2;
+          const dx = (cc - rr) * halfW + camX;
+          const dy = (cc + rr) * halfH + camY - 10 * zoom;
+          if (dx < -40 || dx > rect.width + 40 || dy < -20 || dy > rect.height + 20) continue;
+          const txt = d.name.toUpperCase();
+          const metrics = ctx.measureText(txt);
+          const pw = metrics.width + 10;
+          ctx.fillStyle = 'rgba(10, 10, 12, 0.72)';
+          ctx.fillRect(dx - pw / 2, dy - 7, pw, 14);
+          ctx.fillStyle = 'rgba(236, 235, 228, 0.78)';
+          ctx.fillText(txt, dx, dy);
+        }
+        ctx.textBaseline = 'alphabetic';
+      }
 
       rafId = requestAnimationFrame(draw);
     };
 
     rafId = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(rafId);
-  }, [tiles, gangs, memorials, player, selectedTileId, pendingAmbush, settings, timeOfDay, policeSweepActive, getTileGeom, centerWholeCity]);
+  }, [
+    tiles,
+    gridSize,
+    districts,
+    roadRuns,
+    gangs,
+    memorials,
+    player,
+    selectedTileId,
+    pendingAmbush,
+    settings,
+    timeOfDay,
+    policeSweepActive,
+    getTileGeom,
+    centerWholeCity,
+  ]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     camRef.current.easing = false;
@@ -754,7 +1075,7 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
     const mx = e.clientX - rect.left;
     const my = e.clientY - rect.top;
     const prevZ = camRef.current.zoom;
-    const nextZ = clamp(prevZ * (e.deltaY > 0 ? 0.9 : 1.1), 0.5, 1.9);
+    const nextZ = clamp(prevZ * (e.deltaY > 0 ? 0.9 : 1.1), 0.34, 2.0);
     const ratio = nextZ / prevZ;
     camRef.current.x = mx - (mx - camRef.current.x) * ratio;
     camRef.current.y = my - (my - camRef.current.y) * ratio;
@@ -769,7 +1090,7 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
     const cx = rect.width / 2;
     const cy = rect.height / 2;
     const prevZ = camRef.current.zoom;
-    const nextZ = clamp(prevZ * factor, 0.5, 1.9);
+    const nextZ = clamp(prevZ * factor, 0.34, 2.0);
     const ratio = nextZ / prevZ;
     camRef.current.x = cx - (cx - camRef.current.x) * ratio;
     camRef.current.y = cy - (cy - camRef.current.y) * ratio;
@@ -792,8 +1113,8 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
         onWheel={handleWheel}
       />
 
-      {/* Gang legend */}
-      <div className="pointer-events-none absolute top-2.5 left-2.5 flex max-w-[78%] flex-wrap items-center gap-x-2.5 gap-y-1 border border-[#262632] bg-[#0a0a0c]/85 px-2.5 py-1.5 text-[10px] text-[#9896a3]">
+      {/* Gang & grid legend */}
+      <div className="pointer-events-none absolute top-2.5 left-2.5 flex max-w-[78%] flex-wrap items-center gap-x-2.5 gap-y-1 border border-[#262632] bg-[#0a0a0c]/88 px-2.5 py-1.5 text-[10px] text-[#9896a3]">
         {gangs.map((g) => (
           <span key={g.id} className="inline-flex items-center gap-1 whitespace-nowrap">
             <span className="inline-block h-2 w-2" style={{ backgroundColor: g.color }} />
@@ -804,10 +1125,11 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
           <span className="inline-block h-2 w-2 border border-[#58c083] bg-[#2e8b57]" />
           You
         </span>
+        <span className="text-[#6fa2d4] tabular-nums">{gridSize}×{gridSize}</span>
         <span className="capitalize text-[#c8963e]">{timeOfDay}</span>
       </div>
 
-      {/* Subtle ambush red/blue edge tint */}
+      {/* Ambush perimeter warning */}
       {pendingAmbush && (
         <div className="pointer-events-none absolute inset-0 border-2 border-[#b23a3a]/70 shadow-[inset_0_0_60px_rgba(178,58,58,0.22)]" />
       )}

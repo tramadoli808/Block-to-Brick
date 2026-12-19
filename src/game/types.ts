@@ -1,4 +1,14 @@
-export type ZoneType = 'hood' | 'commercial' | 'downtown' | 'suburbs';
+export type ZoneType =
+  | 'downtown'
+  | 'commercial'
+  | 'projects'
+  | 'hood'
+  | 'suburbs'
+  | 'industrial'
+  | 'waterfront'
+  | 'park';
+
+export type RoadType = 'arterial' | 'street' | 'alley' | 'footpath' | 'bridge';
 
 export type LandmarkType =
   | 'barber'
@@ -18,7 +28,17 @@ export type LandmarkType =
   | 'mansion'
   | 'park'
   | 'home'
+  | 'liquor'
+  | 'bar'
+  | 'gas_station'
+  | 'stash_house'
+  | 'factory'
+  | 'dock'
+  | 'strip_mall'
+  | 'transit_hub'
   | null;
+
+export type PoiType = Exclude<LandmarkType, null>;
 
 export type Gender = 'man' | 'woman' | 'non-binary';
 export type HairStyle =
@@ -315,13 +335,68 @@ export interface ReminderItem {
   targetTile?: { col: number; row: number };
 }
 
+export interface District {
+  id: string;
+  name: string;
+  zoneType: ZoneType;
+  seedCol: number;
+  seedRow: number;
+  tileCount: number;
+  avgHeat: number;
+  avgFootTraffic: number;
+  dominantGangId: GangId | null;
+  bounds: { minCol: number; maxCol: number; minRow: number; maxRow: number };
+}
+
+export interface PoiRecord {
+  id: string;
+  tileId: string;
+  col: number;
+  row: number;
+  poiType: PoiType;
+  label: string;
+  districtId: string;
+  zoneType: ZoneType;
+  assetKey: string;
+}
+
+export interface RoadRecord {
+  tileId: string;
+  col: number;
+  row: number;
+  roadType: RoadType;
+  districtId: string;
+  bridgeOverWater: boolean;
+}
+
 export interface Tile {
   id: string;
   col: number;
   row: number;
   zone: ZoneType;
+  zoneType: ZoneType;
+  districtId: string;
   isRoad: boolean;
+  roadType: RoadType | null;
+  bridgeOverWater?: boolean;
+  isWater: boolean;
+  isWalkable: boolean;
+  isIndoor: boolean;
+  footTraffic: number;
+  visibility: number;
+  heatLevel: number;
+  turfOwnerId: GangId | null;
+  poiType: PoiType | null;
   landmark: LandmarkType;
+  assetKey: string;
+  propKeys?: string[];
+  rotation?: 0 | 1 | 2 | 3;
+  tint?: string;
+  lotId?: string;
+  lotWidth?: number;
+  lotHeight?: number;
+  isLotAnchor?: boolean;
+  elevation?: number;
   label: string;
   owner: 'player' | 'city' | GangId | null;
   gangId: GangId | null;
@@ -630,6 +705,7 @@ export interface GameSettings {
 export interface CityMeta {
   name: string;
   seed: number;
+  gridSize: number;
   economy: number;
   heatLevel: number;
   bankApyPct: number; // monthly % basis scaled from news
@@ -643,6 +719,9 @@ export interface GameState {
   version: number;
   city: CityMeta;
   tiles: Tile[];
+  districts: District[];
+  pois: PoiRecord[];
+  roads: RoadRecord[];
   gangs: Gang[];
   npcs: Npc[];
   properties: PropertyRecord[];

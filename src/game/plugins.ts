@@ -1,4 +1,5 @@
 import { createInjury } from './bodyAndEncounters';
+import { getPoiTile } from './cityGenerator';
 import { JOBS, PRISON_JOBS, STREET_RANKS, WORLD_NEWS_POOL } from './data';
 import { getGangTreatyStatus, rollAutoProgressionEvent } from './worldDrama';
 import type { GamePlugin, GameState, PendingAmbush, PendingEvent, PluginContext, ReminderItem, Tile } from './types';
@@ -651,7 +652,7 @@ export const eventsPlugin: GamePlugin = {
       });
     }
 
-    if (tile?.zone === 'hood') {
+    if (tile?.zone === 'hood' || tile?.zone === 'projects') {
       push(1.4, {
         id: `evt_bad_batch_${state.turn}`,
         templateId: 'evt_bad_batch',
@@ -1081,13 +1082,14 @@ export function computeReminders(state: GameState): ReminderItem[] {
     });
   }
   if (p.food <= 24) {
+    const diner = getPoiTile(state, 'diner') ?? getPoiTile(state, 'corner');
     items.push({
       id: 'rem_food',
       label: `Food low (${Math.round(p.food)})`,
       detail: 'Grab a plate before HP drains',
       severity: 'urgent',
       targetTab: 'map',
-      targetTile: { col: 2, row: 5 },
+      targetTile: diner ? { col: diner.col, row: diner.row } : { col: p.tileCol, row: p.tileRow },
     });
   }
   if (p.hp <= 45) {

@@ -929,6 +929,14 @@ export function meetPersonAtVenue(
     pawn: { role: 'Pawn Broker Contact', group: 'coworker' },
     bank: { role: 'Bank Teller', group: 'coworker' },
     mansion: { role: 'Suburbs Neighbor', group: 'homie' },
+    liquor: { role: 'Night Counter Regular', group: 'homie' },
+    bar: { role: 'Midnight Bartender', group: 'homie' },
+    gas_station: { role: 'Night Attendant', group: 'coworker' },
+    stash_house: { role: 'Back-Alley Plug', group: 'homie' },
+    factory: { role: 'Plant Shift Foreman', group: 'coworker' },
+    dock: { role: 'Harbor Dockhand', group: 'homie' },
+    strip_mall: { role: 'Strip Mall Regular', group: 'homie' },
+    transit_hub: { role: 'Metro Commuter', group: 'homie' },
   };
   let meta = tile?.landmark ? roleMap[tile.landmark] : undefined;
   if (!meta) {
@@ -937,7 +945,9 @@ export function meetPersonAtVenue(
         ? { role: 'Suburbs Neighbor', group: 'homie' }
         : tile?.zone === 'downtown'
           ? { role: 'Downtown Professional', group: 'coworker' }
-          : { role: 'Block Regular', group: 'homie' };
+          : tile?.zone === 'industrial' || tile?.zone === 'waterfront'
+            ? { role: 'Dock & Yard Worker', group: 'coworker' }
+            : { role: 'Block Regular', group: 'homie' };
   }
 
   const g: Gender = meta.role.includes('Waitress') ? (rng() < 0.85 ? 'woman' : 'man') : rng() < 0.48 ? 'man' : rng() < 0.96 ? 'woman' : 'non-binary';

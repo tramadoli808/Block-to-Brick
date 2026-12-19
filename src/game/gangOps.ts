@@ -233,12 +233,15 @@ export function runGangOperation(
       const rivalTiles = next.tiles.filter(
         (t) =>
           !t.isRoad &&
+          !t.isWater &&
           t.gangId &&
           t.gangId !== gId &&
           t.zone !== 'suburbs' &&
+          t.zone !== 'park' &&
           t.landmark !== 'precinct' &&
           t.landmark !== 'courthouse' &&
-          t.landmark !== 'bank'
+          t.landmark !== 'bank' &&
+          t.landmark !== 'transit_hub'
       );
       const target = rivalTiles.length > 0 ? pick(rivalTiles, rng) : null;
       if (!target) return { state: prev, ok: false, msg: 'No rival blocks left to hit!' };
@@ -247,6 +250,7 @@ export function runGangOperation(
       const pointMan = pick(freeCrew, rng);
       if (rng() < winChance) {
         target.gangId = gId;
+        target.turfOwnerId = gId;
         target.hasGraffiti = true;
         gang.treasury = (gang.treasury ?? 1500) + 200;
         gang.strength = clamp(gang.strength + 4, 10, 100);
@@ -407,6 +411,7 @@ export function runGangOperation(
         const t = next.tiles.find((x) => x.id === m.targetTileId);
         if (t && t.gangId !== gId) {
           t.gangId = gId;
+          t.turfOwnerId = gId;
           t.hasGraffiti = true;
           flippedNote = ` Flipped ${t.label} to ${gang.tag}!`;
         }
@@ -448,7 +453,17 @@ export function runGangOperation(
 
   if (op === 'hit_turf') {
     const rivals = next.tiles.filter(
-      (t) => !t.isRoad && t.gangId && t.gangId !== gId && t.zone !== 'suburbs' && t.landmark !== 'precinct' && t.landmark !== 'courthouse' && t.landmark !== 'bank'
+      (t) =>
+        !t.isRoad &&
+        !t.isWater &&
+        t.gangId &&
+        t.gangId !== gId &&
+        t.zone !== 'suburbs' &&
+        t.zone !== 'park' &&
+        t.landmark !== 'precinct' &&
+        t.landmark !== 'courthouse' &&
+        t.landmark !== 'bank' &&
+        t.landmark !== 'transit_hub'
     );
     const target = rivals.length > 0 ? pick(rivals, rng) : null;
     if (!target) return { state: prev, ok: false, msg: 'No rival blocks left to flip!' };
@@ -456,6 +471,7 @@ export function runGangOperation(
     const winChance = clamp(0.42 + perc.fightBonus + wepBoost + streetBonus + allies * 0.06 + (p.streetRankIndex * 0.04), 0.28, 0.9);
     if (rng() < winChance) {
       target.gangId = gId;
+      target.turfOwnerId = gId;
       target.hasGraffiti = true;
       gang.strength = clamp(gang.strength + 4, 10, 100);
       gang.treasury = (gang.treasury ?? 1500) + 180;

@@ -97,8 +97,8 @@ export function seedAllGangNpcs(state: GameState, createNpcFn: CreateNpcFn, minP
   }
 
   for (const g of activeGangs) {
-    const gangTiles = state.tiles.filter((t) => !t.isRoad && t.gangId === g.id);
-    const turfId = gangTiles[0]?.id ?? '1,5';
+    const gangTiles = state.tiles.filter((t) => !t.isRoad && !t.isWater && t.gangId === g.id);
+    const turfId = gangTiles[0]?.id ?? state.player.homeTileId;
     const isPlayerGang = state.player.gangId === g.id;
     const isHostile = !isPlayerGang && (g.grudge === 'beef' || g.grudge === 'blood' || g.relation < -10);
     const defaultGroup: Npc['group'] = isPlayerGang ? 'crew' : isHostile ? 'rival' : 'homie';
@@ -363,13 +363,17 @@ export function tickLivingGangWars(
   const candidateAdj = state.tiles.filter(
     (t) =>
       !t.isRoad &&
+      !t.isWater &&
       t.gangId !== actor.id &&
       t.zone !== 'suburbs' &&
+      t.zone !== 'park' &&
       t.landmark !== 'home' &&
       t.landmark !== 'precinct' &&
       t.landmark !== 'courthouse' &&
       t.landmark !== 'bank' &&
       t.landmark !== 'park' &&
+      t.landmark !== 'court' &&
+      t.landmark !== 'transit_hub' &&
       actorTiles.some((o) => Math.abs(t.col - o.col) + Math.abs(t.row - o.row) <= 2)
   );
 
@@ -395,12 +399,14 @@ export function tickLivingGangWars(
         actor.treasury = Math.max(0, actor.treasury - 280);
         setGangTreaty(actor, prevGang, 'war', state.turn);
         target.gangId = actor.id;
+        target.turfOwnerId = actor.id;
         target.hasGraffiti = true;
 
         // Try taking a second adjacent block owned by same enemy
         const secondBlock = candidateAdj.find((t) => t.id !== target.id && t.gangId === prevGang.id);
         if (secondBlock && rng() < 0.55) {
           secondBlock.gangId = actor.id;
+          secondBlock.turfOwnerId = actor.id;
           secondBlock.hasGraffiti = true;
         }
 
@@ -463,6 +469,7 @@ export function tickLivingGangWars(
 
       if ((rel < -40 && (actor.treasury ?? 0) > 1200 && actor.heat < 75) || rng() < 0.34) {
         target.gangId = actor.id;
+        target.turfOwnerId = actor.id;
         target.hasGraffiti = true;
         actor.strength = clamp(actor.strength + 3, 10, 100);
         actor.heat = clamp(actor.heat + 8, 0, 100);
@@ -487,6 +494,7 @@ export function tickLivingGangWars(
       }
     } else if (rng() < 0.45) {
       target.gangId = actor.id;
+      target.turfOwnerId = actor.id;
       target.hasGraffiti = true;
       actor.lastMove = `Claimed open block ${target.label}.`;
       return;

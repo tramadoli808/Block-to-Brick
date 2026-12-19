@@ -1,3 +1,4 @@
+import { getFallbackHomeTileId } from './cityGenerator';
 import { EDUCATION_ORDER, EDUCATION_PROGRAMS, SKILL_META, ZONE_LIVING_COST } from './data';
 import type {
   EducationLevel,
@@ -76,8 +77,9 @@ export function computeMonthlyBills(state: GameState): {
   const zone = homeTile?.zone ?? 'hood';
   const base = ZONE_LIVING_COST[zone];
   const ownsHome = Boolean(homeTile && homeTile.owner === 'player');
+  const defaultHomeId = getFallbackHomeTileId(state);
   const leasedAddon =
-    !ownsHome && p.rentedTileId && homeTile && homeTile.id === p.rentedTileId && homeTile.id !== '1,1'
+    !ownsHome && p.rentedTileId && homeTile && homeTile.id === p.rentedTileId && homeTile.id !== defaultHomeId
       ? Math.round(homeTile.rent * 0.45)
       : 0;
   const housing = (ownsHome ? base.propTax : base.rent) + leasedAddon;
@@ -467,10 +469,11 @@ export function tickAgingBillsAndHealth(
         deltas: [{ label: `+$${shortfall + 15} debt`, tone: 'neg' }, { label: `strike ${p.evictionStrikes}/3`, tone: 'heat' }],
       });
       if (p.evictionStrikes >= 3) {
-        p.homeTileId = '1,1';
+        const fbId = getFallbackHomeTileId(state);
+        p.homeTileId = fbId;
         p.rentedTileId = null;
         for (const t of state.tiles) {
-          t.isHome = t.id === '1,1';
+          t.isHome = t.id === fbId;
         }
         p.evictionStrikes = 0;
         p.clout = Math.max(0, p.clout - 10);
@@ -732,9 +735,10 @@ export function sellProperty(prev: GameState, tileId: string): { state: GameStat
     tile.upgradeLevel = 0;
     if (tile.isHome) {
       tile.isHome = false;
-      p.homeTileId = '1,1';
+      const fbId = getFallbackHomeTileId(next);
+      p.homeTileId = fbId;
       p.rentedTileId = null;
-      const oak = next.tiles.find((t) => t.id === '1,1');
+      const oak = next.tiles.find((t) => t.id === fbId);
       if (oak) oak.isHome = true;
     }
   }
@@ -757,13 +761,13 @@ export function sellProperty(prev: GameState, tileId: string): { state: GameStat
 export function rentResidentialProperty(prev: GameState, tileId: string): { state: GameState; ok: boolean; msg: string } {
   if (prev.prison) return { state: prev, ok: false, msg: 'Locked in county.' };
   const tile = prev.tiles.find((t) => t.id === tileId);
-  if (!tile || tile.isRoad || tile.owner === 'player') {
+  if (!tile || tile.isRoad || tile.isWater || !tile.isWalkable || tile.owner === 'player') {
     return { state: prev, ok: false, msg: 'Cannot lease this tile.' };
   }
   if (tile.id === prev.player.homeTileId) {
     return { state: prev, ok: false, msg: 'Already living here.' };
   }
-  if (tile.landmark === 'precinct' || tile.landmark === 'courthouse' || tile.landmark === 'bank' || tile.landmark === 'clinic') {
+  if (tile.landmark === 'precinct' || tile.landmark === 'courthouse' || tile.landmark === 'bank' || tile.landmark === 'clinic' || tile.landmark === 'transit_hub') {
     return { state: prev, ok: false, msg: 'Civic buildings are not residential leases.' };
   }
   const zoneBase = ZONE_LIVING_COST[tile.zone].rent;

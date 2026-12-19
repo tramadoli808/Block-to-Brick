@@ -33,9 +33,20 @@ import {
   tickBodyRecovery,
 } from './bodyAndEncounters';
 import { ensureGangRoster } from './gangOps';
+import {
+  generateProceduralCity,
+  getBorderTiles,
+  getDistrict,
+  getFallbackHomeTileId,
+  getNeighbors,
+  getPoiTile,
+  getTile,
+} from './cityGenerator';
 import { addHealthCondition, defaultSkills, ensureLifeFields, getPrimaryCommittedPartner, tickAgingBillsAndHealth } from './lifeSim';
 import { ALL_PLUGINS, isPluginActive, runTurnPlugins } from './plugins';
 import { resolveWorldDramaChoice, seedAllGangNpcs, tickLivingGangWars } from './worldDrama';
+
+export { getTile, getNeighbors, getDistrict, getBorderTiles, getPoiTile, getFallbackHomeTileId };
 import type {
   FacialHair,
   FeedCategory,
@@ -260,152 +271,12 @@ export function getDisplayRank(state: GameState): string {
 }
 
 /* ============================================================================
-   12x12 CITY & WORLD GENERATOR
+   MODULAR PROCEDURAL CITY ADAPTER
    ============================================================================ */
 
-export function isRoadCoord(col: number, row: number): boolean {
-  return col === 3 || col === 7 || row === 3 || row === 7;
-}
-
-function zoneForCoord(col: number, row: number): ZoneType {
-  if (col < 7 && row < 4) return 'hood';
-  if (col >= 7 && row < 7) return 'downtown';
-  if (col < 7 && row >= 4 && row < 8) return 'commercial';
-  if (col < 4 && row >= 8) return 'hood';
-  if (col >= 4 && col < 8 && row >= 8) return 'commercial';
-  return 'suburbs';
-}
-
-export function buildCityTiles(rng: () => number): Tile[] {
-  const tiles: Tile[] = [];
-  const hoodNames = ['Oak Ct Projects', 'Brick Row Flats', 'Ash Walk', 'Lowline Ct', 'Marrow St', '4th Ave Stoops'];
-  const commNames = ['Market Strip', 'Canal Plaza', 'Main Ave Shop', 'West Depot', 'Strip Mall'];
-  const dtNames = ['Steel Tower', 'Glass Exchange', 'Civic Plaza', 'Metro Center', 'Harbor Spire'];
-  const subNames = ['Elm Dr House', 'Maple Duplex', 'Cedar Lawn', 'Birch Cul-de-Sac', 'Quiet Oak'];
-
-  const landmarks = new Map<string, { landmark: Tile['landmark']; label: string; price: number; rent: number; height: number; owner: Tile['owner'] }>([
-    ['1,1', { landmark: 'home', label: 'Oak Ct Apt 2B', price: 0, rent: 0, height: 18, owner: 'city' }],
-    ['2,1', { landmark: 'corner', label: '24/7 Corner Store', price: 240, rent: 42, height: 13, owner: null }],
-    ['1,2', { landmark: 'court', label: 'East Elm Court', price: 0, rent: 0, height: 3, owner: 'city' }],
-    ['5,1', { landmark: 'warehouse', label: 'Old Freight Warehouse', price: 320, rent: 56, height: 15, owner: null }],
-    ['1,5', { landmark: 'barber', label: 'Fade Lab Barbershop', price: 360, rent: 64, height: 16, owner: 'city' }],
-    ['2,5', { landmark: 'diner', label: '4th St Diner', price: 420, rent: 76, height: 15, owner: 'city' }],
-    ['4,5', { landmark: 'laundromat', label: 'Spin Cycle Laundromat', price: 310, rent: 54, height: 14, owner: null }],
-    ['5,5', { landmark: 'autoshop', label: 'Main St Auto Shop', price: 440, rent: 82, height: 16, owner: null }],
-    ['5,6', { landmark: 'pawn', label: 'Goldline Pawn Shop', price: 380, rent: 70, height: 15, owner: null }],
-    ['4,9', { landmark: 'clinic', label: 'Mercy Clinic & DNA Lab', price: 0, rent: 0, height: 19, owner: 'city' }],
-    ['5,9', { landmark: 'gym', label: 'Ironhouse Boxing Gym', price: 350, rent: 58, height: 17, owner: null }],
-    ['8,1', { landmark: 'precinct', label: 'Central Precinct', price: 0, rent: 0, height: 26, owner: 'city' }],
-    ['9,2', { landmark: 'bank', label: 'First Civic Bank', price: 0, rent: 0, height: 36, owner: 'city' }],
-    ['10,4', { landmark: 'studio', label: 'Midnight Sound Studio', price: 680, rent: 132, height: 28, owner: null }],
-    ['8,5', { landmark: 'courthouse', label: 'County Courthouse', price: 0, rent: 0, height: 32, owner: 'city' }],
-    ['9,9', { landmark: 'mansion', label: 'Ridgecrest Mansion', price: 1450, rent: 245, height: 20, owner: null }],
-    ['10,8', { landmark: 'park', label: 'Willow Park', price: 0, rent: 0, height: 3, owner: 'city' }],
-  ]);
-
-  for (let row = 0; row < GRID_SIZE; row++) {
-    for (let col = 0; col < GRID_SIZE; col++) {
-      const id = `${col},${row}`;
-      const road = isRoadCoord(col, row);
-      const zone = zoneForCoord(col, row);
-      const preset = landmarks.get(id);
-
-      if (road) {
-        tiles.push({
-          id,
-          col,
-          row,
-          zone,
-          isRoad: true,
-          landmark: null,
-          label: col === row ? `Intersection ${col},${row}` : col === 3 || col === 7 ? 'North-South Ave' : 'Cross Street',
-          owner: 'city',
-          gangId: null,
-          price: 0,
-          rent: 0,
-          heat: 10,
-          rep: 0,
-          height: 0,
-          upgradeLevel: 0,
-          isFront: false,
-          hasGraffiti: false,
-          isHome: false,
-          variant: 0,
-        });
-        continue;
-      }
-
-      let label = '';
-      let price = 260;
-      let rent = 44;
-      let height = 14;
-      let heat = 12;
-      let rep = 10;
-
-      if (zone === 'hood') {
-        label = `${pick(hoodNames, rng)}`;
-        price = 180 + Math.floor(rng() * 140);
-        rent = 34 + Math.floor(rng() * 24);
-        height = 12 + Math.floor(rng() * 10);
-        heat = 28 + Math.floor(rng() * 26);
-        rep = 20 + Math.floor(rng() * 20);
-      } else if (zone === 'commercial') {
-        label = `${pick(commNames, rng)}`;
-        price = 340 + Math.floor(rng() * 180);
-        rent = 62 + Math.floor(rng() * 34);
-        height = 14 + Math.floor(rng() * 12);
-        heat = 16 + Math.floor(rng() * 16);
-        rep = 14 + Math.floor(rng() * 16);
-      } else if (zone === 'downtown') {
-        label = `${pick(dtNames, rng)}`;
-        price = 620 + Math.floor(rng() * 340);
-        rent = 115 + Math.floor(rng() * 58);
-        height = 30 + Math.floor(rng() * 30);
-        heat = 16 + Math.floor(rng() * 20);
-        rep = 18 + Math.floor(rng() * 16);
-      } else {
-        label = `${pick(subNames, rng)}`;
-        price = 500 + Math.floor(rng() * 260);
-        rent = 84 + Math.floor(rng() * 42);
-        height = 10 + Math.floor(rng() * 8);
-        heat = 4 + Math.floor(rng() * 8);
-        rep = 6 + Math.floor(rng() * 10);
-      }
-
-      let gangId: GangId | null = null;
-      if (!preset || (preset.owner !== 'city' && preset.landmark !== 'home')) {
-        if (col <= 2 && row <= 2 && id !== '1,1') gangId = 'g4';
-        else if (col >= 4 && col <= 6 && row <= 2) gangId = 'g1';
-        else if (col <= 2 && row >= 4 && row <= 6) gangId = 'g3';
-        else if (col >= 4 && col <= 6 && row >= 4 && row <= 6) gangId = 'g2';
-        else if (col >= 8 && col <= 11 && row >= 4 && row <= 6) gangId = 'g5';
-        else if (col >= 4 && col <= 6 && row >= 8 && row <= 10) gangId = 'g6';
-      }
-
-      tiles.push({
-        id,
-        col,
-        row,
-        zone,
-        isRoad: false,
-        landmark: preset?.landmark ?? null,
-        label: preset?.label ?? `${label} ${col}${row}`,
-        owner: preset?.owner ?? (gangId ?? null),
-        gangId,
-        price: preset ? preset.price : price,
-        rent: preset ? preset.rent : rent,
-        heat,
-        rep,
-        height: preset ? preset.height : height,
-        upgradeLevel: 0,
-        isFront: false,
-        hasGraffiti: Boolean(gangId && rng() < 0.65),
-        isHome: id === '1,1',
-        variant: Math.floor(rng() * 4),
-      });
-    }
-  }
-  return tiles;
+export function buildCityTiles(rng: () => number, seed?: number): Tile[] {
+  const s = seed ?? Math.floor(rng() * 900000 + 100000);
+  return generateProceduralCity(s, GRID_SIZE).tiles;
 }
 
 export function createNpc(
@@ -493,12 +364,28 @@ export function generateInitialNpcs(
   origin: OriginType,
   gangs: Gang[],
   rng: () => number,
-  playerSurname?: string
+  playerSurname?: string,
+  cityTiles?: Tile[],
+  homeTileFallback = '1,1'
 ): Npc[] {
   const originDef = ORIGINS.find((o) => o.id === origin) ?? ORIGINS[0];
   const npcs: Npc[] = [];
   const shareFamilySurname = origin !== 'adopted/foster' && Boolean(playerSurname?.trim());
   const famSurname = shareFamilySurname ? playerSurname!.trim() : undefined;
+
+  const findPoi = (poi: string, fallback: string) =>
+    cityTiles?.find((t) => t.poiType === poi || t.landmark === poi)?.id ?? fallback;
+  const findGangTile = (gid: GangId, fallback: string) =>
+    cityTiles?.find((t) => !t.isRoad && !t.isWater && (t.turfOwnerId ?? t.gangId) === gid)?.id ?? fallback;
+
+  const homeId = findPoi('home', homeTileFallback);
+  const dinerId = findPoi('diner', homeId);
+  const barberId = findPoi('barber', homeId);
+  const laundryId = findPoi('laundromat', homeId);
+  const autoId = findPoi('autoshop', homeId);
+  const studioId = findPoi('studio', homeId);
+  const g4Tile = findGangTile(gangs[3]?.id ?? 'g4', homeId);
+  const g1Tile = findGangTile(gangs[0]?.id ?? 'g1', homeId);
 
   originDef.familyRoles.forEach((role, i) => {
     const famGender = inferGenderFromRole(role, rng);
@@ -508,7 +395,7 @@ export function generateInitialNpcs(
         role,
         'family',
         origin === 'older sibling only' && i === 0 ? gangs[2]?.id ?? null : null,
-        '1,1',
+        homeId,
         role === 'Grandma' ? 66 : role === 'Younger Sibling' ? 16 : role === 'Older Sister' || role === 'Older Brother' ? 23 : 42 - i * 2,
         clamp(originDef.bond - i * 5, 20, 90),
         rng,
@@ -518,20 +405,20 @@ export function generateInitialNpcs(
     );
   });
 
-  npcs.push(createNpc('npc_homie_1', 'Day-One Homie', 'homie', null, '2,5', 19, 34, rng));
-  npcs.push(createNpc('npc_homie_2', 'Barber Regular', 'homie', gangs[2]?.id ?? null, '1,5', 22, 28, rng));
-  npcs.push(createNpc('npc_crew_contact', 'Bone Crew Scout', 'homie', gangs[1]?.id ?? null, '4,5', 24, 24, rng));
-  npcs.push(createNpc('npc_coworker_1', 'Shop Contact', 'coworker', null, '5,5', 28, 16, rng, { glasses: true }));
-  npcs.push(createNpc('npc_partner_pot', 'Local Singer', 'homie', null, '10,4', 20, 28, rng));
+  npcs.push(createNpc('npc_homie_1', 'Day-One Homie', 'homie', null, dinerId, 19, 34, rng));
+  npcs.push(createNpc('npc_homie_2', 'Barber Regular', 'homie', gangs[2]?.id ?? null, barberId, 22, 28, rng));
+  npcs.push(createNpc('npc_crew_contact', 'Bone Crew Scout', 'homie', gangs[1]?.id ?? null, laundryId, 24, 24, rng));
+  npcs.push(createNpc('npc_coworker_1', 'Shop Contact', 'coworker', null, autoId, 28, 16, rng, { glasses: true }));
+  npcs.push(createNpc('npc_partner_pot', 'Local Singer', 'homie', null, studioId, 20, 28, rng));
   npcs.push(
-    createNpc('npc_rival_1', `${gangs[3]?.name ?? 'Brick Row'} Enforcer`, 'rival', gangs[3]?.id ?? 'g4', '0,2', 23, -34, rng, {
+    createNpc('npc_rival_1', `${gangs[3]?.name ?? 'Brick Row'} Enforcer`, 'rival', gangs[3]?.id ?? 'g4', g4Tile, 23, -34, rng, {
       grudge: 'beef',
       grudgeScore: 48,
       scars: 1,
     })
   );
   npcs.push(
-    createNpc('npc_rival_2', `${gangs[0]?.name ?? 'Violet Nine'} Lookout`, 'rival', gangs[0]?.id ?? 'g1', '4,1', 21, -20, rng, {
+    createNpc('npc_rival_2', `${gangs[0]?.name ?? 'Violet Nine'} Lookout`, 'rival', gangs[0]?.id ?? 'g1', g1Tile, 21, -20, rng, {
       grudge: 'tension',
       grudgeScore: 26,
     })
@@ -568,19 +455,22 @@ export function createNewGameState(seed?: number, customCityName?: string, custo
         isActive: true,
       }));
 
-  const tiles = buildCityTiles(rng);
+  const generated = generateProceduralCity(worldSeed, GRID_SIZE);
+  const { tiles, districts, pois, roads, homeTileId } = generated;
+  const homeTile = tiles.find((t) => t.id === homeTileId) ?? tiles[0];
   const heritage = generateHeritage(rng);
   const startGender: Gender = 'man';
   const look = nameFromHeritage(heritage, rng, startGender);
   const playerSurname = look.name.split(/\s+/).slice(-1)[0];
-  const npcs = generateInitialNpcs('two-parent', gangs, rng, playerSurname);
+  const npcs = generateInitialNpcs('two-parent', gangs, rng, playerSurname, tiles, homeTileId);
   const openerNews = pick(WORLD_NEWS_POOL, rng);
 
   const initial: GameState = {
-    version: 3,
+    version: 4,
     city: {
       name: customCityName?.trim() || pick(CITY_NAME_PRESETS, rng),
       seed: worldSeed,
+      gridSize: generated.gridSize,
       economy: 58,
       heatLevel: 20,
       bankApyPct: openerNews.modifier === 'rate_hike' ? 3 : 1,
@@ -590,6 +480,9 @@ export function createNewGameState(seed?: number, customCityName?: string, custo
       activeModifierLabel: `${openerNews.headline} (${openerNews.effectTag})`,
     },
     tiles,
+    districts,
+    pois,
+    roads,
     gangs,
     npcs,
     properties: [],
@@ -641,9 +534,9 @@ export function createNewGameState(seed?: number, customCityName?: string, custo
       weapons: [],
       vehicles: [],
       activeVehicleId: null,
-      tileCol: 1,
-      tileRow: 1,
-      homeTileId: '1,1',
+      tileCol: homeTile?.col ?? 1,
+      tileRow: homeTile?.row ?? 1,
+      homeTileId,
       hasStarted: false,
       dead: false,
       causeOfDeath: '',
@@ -2114,9 +2007,12 @@ export function computeStreetPath(
   endRow: number
 ): Array<{ col: number; row: number }> {
   if (startCol === endCol && startRow === endRow) return [];
+  const gridSize = Math.max(1, Math.round(Math.sqrt(tiles.length)) || GRID_SIZE);
+  const targetTile = getTile(tiles, endCol, endRow, gridSize);
+  if (!targetTile || !targetTile.isWalkable) return [];
+
   const startKey = `${startCol},${startRow}`;
   const endKey = `${endCol},${endRow}`;
-  const tileMap = new Map(tiles.map((t) => [t.id, t]));
   const dist = new Map<string, number>([[startKey, 0]]);
   const prev = new Map<string, string>();
   const queue: Array<{ col: number; row: number; cost: number }> = [{ col: startCol, row: startRow, cost: 0 }];
@@ -2134,11 +2030,21 @@ export function computeStreetPath(
     for (const [dc, dr] of dirs) {
       const nc = cur.col + dc;
       const nr = cur.row + dr;
-      if (nc < 0 || nc >= GRID_SIZE || nr < 0 || nr >= GRID_SIZE) continue;
+      if (nc < 0 || nc >= gridSize || nr < 0 || nr >= gridSize) continue;
       const nKey = `${nc},${nr}`;
       if (visited.has(nKey)) continue;
-      const nTile = tileMap.get(nKey);
-      const stepCost = nKey === endKey ? 1 : nTile?.isRoad ? 1 : 2.3;
+      const nTile = getTile(tiles, nc, nr, gridSize);
+      if (!nTile || !nTile.isWalkable) continue;
+      const stepCost =
+        nKey === endKey
+          ? 1
+          : nTile.roadType === 'arterial' || nTile.roadType === 'bridge'
+            ? 0.85
+            : nTile.roadType === 'street'
+              ? 1
+              : nTile.roadType === 'alley' || nTile.roadType === 'footpath'
+                ? 1.2
+                : 2.3;
       const alt = cur.cost + stepCost;
       if (alt < (dist.get(nKey) ?? Infinity)) {
         dist.set(nKey, alt);
@@ -3443,7 +3349,8 @@ export function resolveEventChoiceState(prev: GameState, choiceId: string): Game
         p.dnaTestDone = true;
         p.heritageRevealed = true;
         const bioGender: Gender = rng() < 0.5 ? 'woman' : 'man';
-        const bio = createNpc(uid('bio'), 'Secret Bio-Sibling', 'family', null, '4,9', p.ageYears + 2, 48, rng, {
+        const clinicTileId = getPoiTile(next, 'clinic')?.id ?? getFallbackHomeTileId(next);
+        const bio = createNpc(uid('bio'), 'Secret Bio-Sibling', 'family', null, clinicTileId, p.ageYears + 2, 48, rng, {
           gender: bioGender,
           heritage: p.heritage,
           skinTone: p.skinTone,
@@ -3746,14 +3653,17 @@ export function continueAsHeir(prev: GameState, heirNpcId: string): GameState {
     rentedTileId: null,
     cheatingCount: 0,
     activeMission: null,
-    tileCol: 1,
-    tileRow: 1,
-    homeTileId: '1,1',
+    tileCol: getTile(next.tiles, Number(getFallbackHomeTileId(next).split(',')[0]), Number(getFallbackHomeTileId(next).split(',')[1]))?.col ?? 1,
+    tileRow: getTile(next.tiles, Number(getFallbackHomeTileId(next).split(',')[0]), Number(getFallbackHomeTileId(next).split(',')[1]))?.row ?? 1,
+    homeTileId: getFallbackHomeTileId(next),
     hasStarted: true,
     dead: false,
     causeOfDeath: '',
     timelineGen: prev.player.timelineGen + 1,
   };
+  next.tiles.forEach((t) => {
+    t.isHome = t.id === next.player.homeTileId;
+  });
   next.npcs = next.npcs
     .filter((n) => n.id !== heir.id)
     .map((n) => {
@@ -3848,12 +3758,18 @@ export function sameTimelineNewRun(prev: GameState): GameState {
     .filter((n) => n.age < 74);
 
   // Fresh family + fresh local homies/rivals for this brand new character (no bleed from old character!)
-  const freshPersonalNpcs = generateInitialNpcs(newOrigin, next.gangs, rng, playerSurname).map((n) => ({
+  const tlHomeId = getFallbackHomeTileId(next);
+  const freshPersonalNpcs = generateInitialNpcs(newOrigin, next.gangs, rng, playerSurname, next.tiles, tlHomeId).map((n) => ({
     ...n,
     id: `tl${newGen}_${n.id}`,
   }));
 
   next.npcs = [...freshPersonalNpcs, ...agedGangNpcs];
+
+  const [tlHomeCol, tlHomeRow] = tlHomeId.split(',').map(Number);
+  next.tiles.forEach((t) => {
+    t.isHome = t.id === tlHomeId;
+  });
 
   next.player = {
     name: look.name,
@@ -3904,9 +3820,9 @@ export function sameTimelineNewRun(prev: GameState): GameState {
     weapons: [],
     vehicles: [],
     activeVehicleId: null,
-    tileCol: 1,
-    tileRow: 1,
-    homeTileId: '1,1',
+    tileCol: Number.isFinite(tlHomeCol) ? tlHomeCol : 1,
+    tileRow: Number.isFinite(tlHomeRow) ? tlHomeRow : 1,
+    homeTileId: tlHomeId,
     hasStarted: true,
     dead: false,
     causeOfDeath: '',
@@ -4000,6 +3916,21 @@ export function loadSavedGame(): GameState {
     }
     const base = createNewGameState(parsed.city?.seed);
     const seed = parsed.city?.seed ?? base.city.seed;
+    const hydratedTiles: Tile[] = (parsed.tiles ?? base.tiles).map((t, i) => ({
+      ...base.tiles[i],
+      ...t,
+      zoneType: t.zoneType ?? t.zone,
+      turfOwnerId: t.turfOwnerId ?? t.gangId ?? null,
+      heatLevel: t.heatLevel ?? t.heat ?? 12,
+      poiType: t.poiType ?? t.landmark ?? null,
+      isWater: t.isWater ?? false,
+      isWalkable: t.isWalkable ?? !(t.isWater ?? false),
+      isIndoor: t.isIndoor ?? (!t.isRoad && !(t.isWater ?? false)),
+      footTraffic: t.footTraffic ?? 45,
+      visibility: t.visibility ?? 60,
+      roadType: t.roadType ?? (t.isRoad ? 'street' : null),
+      assetKey: t.assetKey ?? base.tiles[i]?.assetKey ?? 'bldg_hood_rowhouse_01',
+    }));
     const pGender: Gender = parsed.player.gender ?? 'man';
     const pValidHairs = hairPoolForGender(pGender);
     const pHair: HairStyle = pValidHairs.includes(parsed.player.hairStyle)
@@ -4030,7 +3961,11 @@ export function loadSavedGame(): GameState {
     const assembled: GameState = {
       ...base,
       ...parsed,
-      city: { ...base.city, ...(parsed.city ?? {}) },
+      tiles: hydratedTiles,
+      districts: Array.isArray(parsed.districts) && parsed.districts.length > 0 ? parsed.districts : base.districts,
+      pois: Array.isArray(parsed.pois) && parsed.pois.length > 0 ? parsed.pois : base.pois,
+      roads: Array.isArray(parsed.roads) && parsed.roads.length > 0 ? parsed.roads : base.roads,
+      city: { ...base.city, ...(parsed.city ?? {}), gridSize: parsed.city?.gridSize ?? GRID_SIZE },
       settings: { ...defaultSettings(), ...(parsed.settings ?? {}) },
       gangs: (parsed.gangs ?? base.gangs).map((g, i) => ({
         ...DEFAULT_GANGS[i % DEFAULT_GANGS.length],

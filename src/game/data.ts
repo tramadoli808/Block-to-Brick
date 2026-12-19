@@ -17,8 +17,8 @@ import type {
   ZoneType,
 } from './types';
 
-export const GRID_SIZE = 12;
-export const STORAGE_KEY = 'block_to_brick_full_v2';
+export const GRID_SIZE = 24;
+export const STORAGE_KEY = 'block_to_brick_full_v3';
 
 export const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -346,8 +346,12 @@ export const SKILL_META: Array<{ key: 'tech' | 'business' | 'music' | 'law' | 's
 ];
 
 export const ZONE_LIVING_COST: Record<ZoneType, { rent: number; utils: number; propTax: number }> = {
-  hood: { rent: 85, utils: 25, propTax: 22 },
-  commercial: { rent: 150, utils: 40, propTax: 40 },
+  projects: { rent: 72, utils: 22, propTax: 18 },
+  hood: { rent: 88, utils: 26, propTax: 24 },
+  industrial: { rent: 110, utils: 34, propTax: 30 },
+  waterfront: { rent: 135, utils: 38, propTax: 36 },
+  commercial: { rent: 155, utils: 42, propTax: 42 },
+  park: { rent: 140, utils: 30, propTax: 32 },
   downtown: { rent: 245, utils: 60, propTax: 68 },
   suburbs: { rent: 360, utils: 85, propTax: 95 },
 };
@@ -395,10 +399,14 @@ export const ZONE_META: Record<
   ZoneType,
   { label: string; ground: string; sidewalk: string; bldgTop: string; bldgLeft: string; bldgRight: string }
 > = {
-  hood: { label: 'Hood', ground: '#1d181a', sidewalk: '#292326', bldgTop: '#332629', bldgLeft: '#241b1e', bldgRight: '#181214' },
-  commercial: { label: 'Commercial', ground: '#1c1b18', sidewalk: '#2a2822', bldgTop: '#353129', bldgLeft: '#26231d', bldgRight: '#191714' },
-  downtown: { label: 'Downtown', ground: '#171c24', sidewalk: '#232b36', bldgTop: '#2c3544', bldgLeft: '#1e2530', bldgRight: '#141922' },
+  downtown: { label: 'Downtown Core', ground: '#171c24', sidewalk: '#232b36', bldgTop: '#2c3544', bldgLeft: '#1e2530', bldgRight: '#141922' },
+  commercial: { label: 'Commercial Strip', ground: '#1c1b18', sidewalk: '#2a2822', bldgTop: '#353129', bldgLeft: '#26231d', bldgRight: '#191714' },
+  projects: { label: 'Housing Projects', ground: '#191618', sidewalk: '#262124', bldgTop: '#3c292d', bldgLeft: '#2b1c1f', bldgRight: '#1c1215' },
+  hood: { label: 'Hood Blocks', ground: '#1d181a', sidewalk: '#292326', bldgTop: '#332629', bldgLeft: '#241b1e', bldgRight: '#181214' },
   suburbs: { label: 'Suburbs', ground: '#15211a', sidewalk: '#222f27', bldgTop: '#28362e', bldgLeft: '#1c2620', bldgRight: '#131a16' },
+  industrial: { label: 'Industrial', ground: '#18181a', sidewalk: '#232221', bldgTop: '#363432', bldgLeft: '#262422', bldgRight: '#191817' },
+  waterfront: { label: 'Waterfront Docks', ground: '#131e26', sidewalk: '#1d2b36', bldgTop: '#2d3f4d', bldgLeft: '#1f2d38', bldgRight: '#151e26' },
+  park: { label: 'Parks & Open Space', ground: '#142319', sidewalk: '#1d3324', bldgTop: '#26422f', bldgLeft: '#1b2f21', bldgRight: '#122016' },
 };
 
 export const NPC_TRAITS: NpcTrait[] = ['hothead', 'loyal', 'paranoid', 'greedy', 'straight-edge'];

@@ -1,5 +1,6 @@
-import React, { useRef, useState } from 'react';
-import { Download, RotateCcw, Save, Upload, X } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import { Download, FileJson, RotateCcw, Save, Terminal, Upload, X } from 'lucide-react';
+import { exportAssetManifest, logAssetManifestToConsole } from '../game/assetRegistry';
 import { ALL_PLUGINS } from '../game/plugins';
 import type { GameSettings, GameState } from '../game/types';
 
@@ -27,10 +28,36 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [confirmWipe, setConfirmWipe] = useState(false);
+  const [showManifestKeys, setShowManifestKeys] = useState(false);
+
+  const manifest = useMemo(() => exportAssetManifest(state.tiles, false), [state.tiles]);
 
   if (!open) return null;
 
   const s = state.settings;
+
+  const handleExportManifest = () => {
+    try {
+      const fullManifest = exportAssetManifest(state.tiles, true);
+      const blob = new Blob([JSON.stringify(fullManifest, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `asset-manifest-seed-${state.city.seed}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      setStatusMsg(`Exported asset manifest (${fullManifest.uniqueKeysUsed} active keys).`);
+    } catch {
+      setStatusMsg('Manifest export failed.');
+    }
+  };
+
+  const handleLogManifest = () => {
+    const logged = logAssetManifestToConsole(state.tiles);
+    setStatusMsg(`Logged ${logged.uniqueKeysUsed} unique assetKeys to browser console.`);
+  };
 
   const handleExport = () => {
     try {
@@ -244,6 +271,63 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 );
               })}
             </div>
+          </section>
+
+          {/* Decoupled Asset Registry & Manifest Exporter */}
+          <section className="space-y-2.5 border-t border-[#262632] pt-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-semibold text-[#d8d4c8]">Decoupled Asset Manifest</h3>
+                <p className="text-[11px] text-[#9896a3]">
+                  {manifest.uniqueKeysUsed} unique assetKeys used across {manifest.totalTiles} tiles (seed #{state.city.seed}).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowManifestKeys((v) => !v)}
+                className="h-8 border border-[#262632] bg-[#0a0a0c] px-2.5 text-[10px] text-[#d8d4c8] hover:border-[#d8d4c8]"
+              >
+                {showManifestKeys ? 'Hide Keys' : 'Inspect Keys'}
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={handleExportManifest}
+                className="flex h-9 items-center gap-1.5 border border-[#4a7ba7] bg-[#141d26] px-3 text-[11px] text-[#ecebe4] hover:border-[#6fa2d4]"
+              >
+                <FileJson className="h-3.5 w-3.5 text-[#6fa2d4]" />
+                Export Manifest JSON
+              </button>
+              <button
+                type="button"
+                onClick={handleLogManifest}
+                className="flex h-9 items-center gap-1.5 border border-[#262632] bg-[#18181f] px-3 text-[11px] text-[#ecebe4] hover:border-[#d8d4c8]"
+              >
+                <Terminal className="h-3.5 w-3.5 text-[#c8963e]" />
+                Dump to Console
+              </button>
+            </div>
+            {showManifestKeys && (
+              <div className="max-h-48 divide-y divide-[#262632] overflow-y-auto border border-[#262632] bg-[#0a0a0c] text-[10px]">
+                {manifest.entries.map((entry) => (
+                  <div key={entry.assetKey} className="flex items-center justify-between gap-2 px-2.5 py-1.5">
+                    <div className="min-w-0">
+                      <div className="truncate font-mono text-[#ecebe4]">{entry.assetKey}</div>
+                      <div className="truncate text-[#6c6a76]">
+                        {entry.category} · {entry.label}
+                      </div>
+                    </div>
+                    <div className="shrink-0 text-right tabular-nums">
+                      <div className="text-[#4fb477]">{entry.count}×</div>
+                      <div className="text-[9px] text-[#9896a3]">
+                        {entry.hasCustomOverride ? 'custom' : 'procedural'}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </section>
 
           {/* Save Management */}

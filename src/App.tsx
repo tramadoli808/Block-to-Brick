@@ -97,7 +97,10 @@ import {
   generateInitialNpcs,
   getCarryWeapon,
   getDisplayRank,
+  getDistrict,
+  getFallbackHomeTileId,
   getKarmaPrice,
+  getPoiTile,
   getRelationshipActionRule,
   loadSavedGame,
   nameFromHeritage,
@@ -121,6 +124,7 @@ import {
   tuneVehicle,
   uid,
 } from './game/engine';
+import { logAssetManifestToConsole } from './game/assetRegistry';
 import type { LifeActivityId, PrisonActionId } from './game/engine';
 import { ensureGangRoster, meetNewGangMember, runGangOperation, type GangOpId } from './game/gangOps';
 import {
@@ -228,7 +232,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<TabId>('map');
   const [feedSubTab, setFeedSubTab] = useState<FeedSubTab>('life');
   const [selfSubTab, setSelfSubTab] = useState<SelfSubTab>('profile');
-  const [selectedTileId, setSelectedTileId] = useState<string | null>(state.player.homeTileId || '1,1');
+  const [selectedTileId, setSelectedTileId] = useState<string | null>(() => state.player.homeTileId || getFallbackHomeTileId(state));
   const [selectedNpcId, setSelectedNpcId] = useState<string | null>(null);
   const [feedFilter, setFeedFilter] = useState<'all' | FeedCategory>('all');
   const [peopleFilter, setPeopleFilter] = useState<'all' | NpcGroup | 'prison'>('all');
@@ -354,7 +358,9 @@ export default function App() {
     const gangs = setupGangs.map((g) => ({ ...g }));
     const nameParts = cleanName.split(/\s+/);
     const playerSurname = nameParts.length >= 2 ? nameParts[nameParts.length - 1] : undefined;
-    const npcs = generateInitialNpcs(setupOrigin, gangs, rng, playerSurname);
+    const homeId = state.player.homeTileId || getFallbackHomeTileId(state);
+    const homeTile = state.tiles.find((t) => t.id === homeId) ?? state.tiles[0];
+    const npcs = generateInitialNpcs(setupOrigin, gangs, rng, playerSurname, state.tiles, homeId);
     const startGang = originDef.allowsStartCrew ? setupStartGang : null;
     const startGangDef = startGang ? gangs.find((g) => g.id === startGang) : null;
     const validHairs = hairPoolForGender(setupGender);
@@ -398,9 +404,9 @@ export default function App() {
         heat: startGang ? 16 : 6,
         stress: originDef.stress,
         fresh: 82,
-        tileCol: 1,
-        tileRow: 1,
-        homeTileId: '1,1',
+        tileCol: homeTile?.col ?? 1,
+        tileRow: homeTile?.row ?? 1,
+        homeTileId: homeId,
         hasStarted: true,
         dead: false,
       },
@@ -413,8 +419,8 @@ export default function App() {
           year: prev.timeline_year,
           category: 'milestone',
           title: `Day One in ${cleanCity}`,
-          location: 'Oak Ct Apt 2B',
-          body: `${cleanName} (${setupGender}) stepped out the front door on Oak Ct (${originDef.label}).${startGangDef ? ` Already tied in with ${startGangDef.name} as a Runner.` : ' Unaffiliated and charting a path block by block.'}`,
+          location: homeTile?.label ?? 'Home Block',
+          body: `${cleanName} (${setupGender}) stepped out the front door at ${homeTile?.label ?? 'home'} (${originDef.label}).${startGangDef ? ` Already tied in with ${startGangDef.name} as a Runner.` : ' Unaffiliated and charting a path block by block.'}`,
           quote:
             setupOrigin === 'adopted/foster'
               ? 'Never really knew where my roots came from—clinic does ancestry tests.'
@@ -430,13 +436,15 @@ export default function App() {
       lastSavedAt: new Date().toISOString(),
     }));
     setActiveTab('map');
-    setSelectedTileId('1,1');
-    setFocusRequest({ col: 1, row: 1, nonce: Date.now() });
+    setSelectedTileId(homeId);
+    setFocusRequest({ col: homeTile?.col ?? 1, row: homeTile?.row ?? 1, nonce: Date.now() });
   };
 
   const handleWipeNewCity = () => {
     stopTransit();
     const fresh = createNewGameState();
+    const freshHome = fresh.player.homeTileId || getFallbackHomeTileId(fresh);
+    const freshTile = fresh.tiles.find((t) => t.id === freshHome);
     setState(fresh);
     setSetupCityName(fresh.city.name);
     setSetupName(fresh.player.name);
@@ -452,7 +460,8 @@ export default function App() {
     setSetupFacial(fresh.player.facialHair);
     setSetupSkin(fresh.player.skinTone);
     setSetupGangs(fresh.gangs.map((g) => ({ ...g })));
-    setSelectedTileId('1,1');
+    setSelectedTileId(freshHome);
+    if (freshTile) setFocusRequest({ col: freshTile.col, row: freshTile.row, nonce: Date.now() });
     setSelectedNpcId(null);
     setActiveTab('map');
     playSfx('click', state.settings.muted);
@@ -571,12 +580,20 @@ export default function App() {
       return;
     }
     if (state.pendingAmbush || state.player.dead) return;
+    if (!tile.isWalkable) {
+      setToast('Waterway — cross via a bridge or pick walkable land.');
+      return;
+    }
     if (tile.col === state.player.tileCol && tile.row === state.player.tileRow) {
       setToast('Already on this block.');
       return;
     }
     stopTransit();
     const path = computeStreetPath(state.tiles, state.player.tileCol, state.player.tileRow, tile.col, tile.row);
+    if (path.length === 0) {
+      setToast('No walkable route to that tile.');
+      return;
+    }
     walkAlongPath(path);
   };
 
@@ -745,7 +762,7 @@ export default function App() {
   const handleBuyProperty = (tile: Tile) => {
     if (state.prison) return setToast('Locked in county.');
     const totalFunds = state.player.cash + state.player.bank;
-    if (tile.owner === 'player' || tile.price <= 0 || tile.isRoad) return;
+    if (tile.owner === 'player' || tile.price <= 0 || tile.isRoad || tile.isWater || !tile.isWalkable) return;
     if (totalFunds < tile.price) {
       setToast(`Need $${tile.price - totalFunds} more total funds.`);
       return;
@@ -927,12 +944,13 @@ export default function App() {
       next.player.heritageRevealed = true;
       const rng = createRng(next.city.seed + 909);
       const bioGender: Gender = rng() < 0.5 ? 'woman' : 'man';
+      const clinicTileId = getPoiTile(next, 'clinic')?.id ?? getFallbackHomeTileId(next);
       const bio = createNpc(
         uid('bio'),
         'Secret Bio-Sibling',
         'family',
         null,
-        '4,9',
+        clinicTileId,
         next.player.ageYears + 2,
         48,
         rng,
@@ -1810,9 +1828,13 @@ export default function App() {
                     key={h.id}
                     type="button"
                     onClick={() => {
-                      setState((prev) => continueAsHeir(prev, h.id));
+                      const nextState = continueAsHeir(state, h.id);
+                      const nextHome = nextState.player.homeTileId || getFallbackHomeTileId(nextState);
+                      const homeTile = nextState.tiles.find((t) => t.id === nextHome);
+                      setState(nextState);
                       setSelectedNpcId(null);
-                      setSelectedTileId('1,1');
+                      setSelectedTileId(nextHome);
+                      if (homeTile) setFocusRequest({ col: homeTile.col, row: homeTile.row, nonce: Date.now() });
                       setSelfSubTab('profile');
                       setFeedFilter('all');
                       setActiveTab('map');
@@ -1832,9 +1854,13 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
-                setState((prev) => sameTimelineNewRun(prev));
+                const nextState = sameTimelineNewRun(state);
+                const nextHome = nextState.player.homeTileId || getFallbackHomeTileId(nextState);
+                const homeTile = nextState.tiles.find((t) => t.id === nextHome);
+                setState(nextState);
                 setSelectedNpcId(null);
-                setSelectedTileId('1,1');
+                setSelectedTileId(nextHome);
+                if (homeTile) setFocusRequest({ col: homeTile.col, row: homeTile.row, nonce: Date.now() });
                 setSelfSubTab('profile');
                 setFeedFilter('all');
                 setActiveTab('map');
@@ -1869,11 +1895,20 @@ export default function App() {
 
   const renderTileInspector = (floating: boolean) => {
     if (!selectedTile) return null;
-    const tGang = selectedTile.gangId ? state.gangs.find((g) => g.id === selectedTile.gangId) : null;
+    const tGangId = selectedTile.turfOwnerId ?? selectedTile.gangId;
+    const tGang = tGangId ? state.gangs.find((g) => g.id === tGangId) : null;
+    const district = getDistrict(state, selectedTile.districtId);
+    const activePoi = selectedTile.poiType ?? selectedTile.landmark;
     const isHere = selectedTile.col === state.player.tileCol && selectedTile.row === state.player.tileRow;
     const isOwned = selectedTile.owner === 'player';
     const prop = state.properties.find((p) => p.tileId === selectedTile.id);
-    const canBuy = !selectedTile.isRoad && !isOwned && selectedTile.price > 0 && selectedTile.owner !== 'city';
+    const canBuy =
+      !selectedTile.isRoad &&
+      !selectedTile.isWater &&
+      selectedTile.isWalkable &&
+      !isOwned &&
+      selectedTile.price > 0 &&
+      selectedTile.owner !== 'city';
 
     return (
       <div
@@ -1887,8 +1922,22 @@ export default function App() {
           <div className="min-w-0">
             <h3 className="truncate text-sm font-semibold text-[#ecebe4]">{selectedTile.label}</h3>
             <p className="mt-0.5 text-[10px] text-[#9896a3] tabular-nums">
-              {selectedTile.isRoad ? 'Asphalt Street' : ZONE_META[selectedTile.zone].label} · ({selectedTile.col},{selectedTile.row}) · heat {selectedTile.heat}
+              {selectedTile.bridgeOverWater
+                ? 'River Bridge'
+                : selectedTile.isWater
+                  ? 'Waterway'
+                  : selectedTile.isRoad
+                    ? `${selectedTile.roadType ?? 'street'} road`
+                    : ZONE_META[selectedTile.zone].label}
+              {district ? ` · ${district.name}` : ''} · ({selectedTile.col},{selectedTile.row})
             </p>
+            <p className="mt-0.5 text-[9px] text-[#6c6a76] tabular-nums">
+              heat {selectedTile.heatLevel ?? selectedTile.heat} · traffic {selectedTile.footTraffic ?? 0} · vis {selectedTile.visibility ?? 50}
+              {selectedTile.lotWidth && selectedTile.lotHeight && (selectedTile.lotWidth > 1 || selectedTile.lotHeight > 1)
+                ? ` · ${selectedTile.lotWidth}×${selectedTile.lotHeight} lot`
+                : ''}
+            </p>
+            <p className="mt-0.5 truncate font-mono text-[9px] text-[#5c5a66]">{selectedTile.assetKey}</p>
           </div>
           {tGang ? (
             <span className="shrink-0 text-[10px] font-semibold" style={{ color: tGang.color }}>
@@ -1914,13 +1963,15 @@ export default function App() {
             <>
               <button
                 type="button"
-                disabled={isHere || isMoving || Boolean(state.pendingAmbush)}
+                disabled={isHere || isMoving || !selectedTile.isWalkable || Boolean(state.pendingAmbush)}
                 onClick={() => handleTravelTo(selectedTile)}
                 className={`h-9 border px-2 text-[11px] font-medium whitespace-nowrap ${
-                  isHere ? 'border-[#262632] bg-[#0a0a0c] text-[#6c6a76]' : 'border-[#d8d4c8] bg-[#d8d4c8] text-[#0a0a0c] hover:bg-[#ecebe4] disabled:opacity-50'
+                  isHere || !selectedTile.isWalkable
+                    ? 'border-[#262632] bg-[#0a0a0c] text-[#6c6a76]'
+                    : 'border-[#d8d4c8] bg-[#d8d4c8] text-[#0a0a0c] hover:bg-[#ecebe4] disabled:opacity-50'
                 }`}
               >
-                {isHere ? 'Current Block' : isMoving ? 'Traveling…' : 'Travel Here'}
+                {!selectedTile.isWalkable ? 'Waterway' : isHere ? 'Current Block' : isMoving ? 'Traveling…' : 'Travel Here'}
               </button>
 
               {canBuy ? (
@@ -1941,16 +1992,18 @@ export default function App() {
                 </button>
               ) : (
                 <button type="button" disabled className="h-9 border border-[#262632] bg-[#0a0a0c] px-2 text-[11px] text-[#6c6a76]">
-                  {isOwned ? 'Maxed L3' : 'City Tile'}
+                  {isOwned ? 'Maxed L3' : selectedTile.isWater ? 'Water' : 'City Tile'}
                 </button>
               )}
 
               {!isOwned &&
                 !selectedTile.isRoad &&
+                !selectedTile.isWater &&
+                selectedTile.isWalkable &&
                 selectedTile.rent > 0 &&
                 selectedTile.id !== state.player.homeTileId &&
                 selectedTile.id !== state.player.rentedTileId &&
-                !['precinct', 'courthouse', 'bank', 'clinic', 'park', 'court'].includes(selectedTile.landmark ?? '') && (
+                !['precinct', 'courthouse', 'bank', 'clinic', 'park', 'court', 'transit_hub', 'dock'].includes(activePoi ?? '') && (
                   <button
                     type="button"
                     onClick={() => handleRentTile(selectedTile)}
@@ -2258,7 +2311,201 @@ export default function App() {
                 </button>
               )}
 
-              {!selectedTile.isRoad && (
+              {activePoi === 'liquor' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (state.player.cash < 14) return setToast('Need $14.');
+                    const lotto = Math.random() < 0.2 ? 35 : 0;
+                    playSfx('coin', state.settings.muted);
+                    setState((prev) => ({
+                      ...prev,
+                      player: {
+                        ...prev.player,
+                        cash: prev.player.cash - 14 + lotto,
+                        stress: clamp(prev.player.stress - 12, 0, 100),
+                        food: clamp(prev.player.food + 8, 0, 100),
+                      },
+                    }));
+                    setToast(lotto > 0 ? `Scratch-off hit +$${lotto}! (-12 stress)` : 'Bottle & snack (-12 stress)');
+                  }}
+                  className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#7c5cbf] bg-[#1e182b] text-[11px] text-[#ecebe4]"
+                >
+                  <Sparkles className="h-3.5 w-3.5 text-[#a385e0]" /> Liquor &amp; Scratch-Off ($14)
+                </button>
+              )}
+
+              {activePoi === 'bar' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (state.player.cash < 18) return setToast('Need $18.');
+                    playSfx('coin', state.settings.muted);
+                    setState((prev) => ({
+                      ...prev,
+                      player: {
+                        ...prev.player,
+                        cash: prev.player.cash - 18,
+                        stress: clamp(prev.player.stress - 16, 0, 100),
+                        clout: prev.player.clout + 3,
+                      },
+                    }));
+                    setToast('Lounge pour (-16 stress, +3 clout)');
+                  }}
+                  className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#7c5cbf] bg-[#1e182b] text-[11px] text-[#ecebe4]"
+                >
+                  <Flame className="h-3.5 w-3.5 text-[#a385e0]" /> Midnight Lounge Pour ($18)
+                </button>
+              )}
+
+              {activePoi === 'gas_station' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (state.player.cash < 12) return setToast('Need $12.');
+                    playSfx('coin', state.settings.muted);
+                    setState((prev) => {
+                      const next = structuredClone(prev);
+                      next.player.cash -= 12;
+                      next.player.food = clamp(next.player.food + 20, 0, 100);
+                      const v = next.player.vehicles.find((x) => x.id === next.player.activeVehicleId && !x.impounded);
+                      if (v) v.condition = clamp(v.condition + 8, 0, 100);
+                      return next;
+                    });
+                    setToast('Fuel & corner snacks (+20 food)');
+                  }}
+                  className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#4fb477] bg-[#132018] text-[11px] text-[#ecebe4]"
+                >
+                  <Car className="h-3.5 w-3.5 text-[#4fb477]" /> Quick Gas &amp; Snacks ($12)
+                </button>
+              )}
+
+              {activePoi === 'stash_house' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (state.player.cash < 85) return setToast('Need $85.');
+                      playSfx('coin', state.settings.muted);
+                      setState((prev) => ({
+                        ...prev,
+                        player: {
+                          ...prev.player,
+                          cash: prev.player.cash - 85,
+                          heat: clamp(prev.player.heat - 18, 0, 100),
+                        },
+                      }));
+                      setToast('Stashed heat cleanly (-18 heat)');
+                    }}
+                    className="h-8 border border-[#b23a3a] bg-[#1f1313] text-[10px] text-[#e08282]"
+                  >
+                    Cool Heat ($85)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTab('self');
+                      setSelfSubTab('armory');
+                    }}
+                    className="h-8 border border-[#c8963e] bg-[#211a10] text-[10px] text-[#d6a754]"
+                  >
+                    Stash Plug Armory
+                  </button>
+                </>
+              )}
+
+              {(activePoi === 'factory' || activePoi === 'dock') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    playSfx('coin', state.settings.muted);
+                    const pay = activePoi === 'dock' ? 96 : 82;
+                    const heatGain = activePoi === 'dock' ? 9 : 2;
+                    setState((prev) => {
+                      const next = structuredClone(prev);
+                      next.player.cash += pay;
+                      next.player.peakCash = Math.max(next.player.peakCash, next.player.cash + next.player.bank);
+                      next.player.food = clamp(next.player.food - 10, 0, 100);
+                      next.player.stress = clamp(next.player.stress + 6, 0, 100);
+                      next.player.heat = clamp(next.player.heat + heatGain, 0, 100);
+                      next.feed.unshift({
+                        id: uid('f'),
+                        turn: next.turn,
+                        month: next.month,
+                        year: next.timeline_year,
+                        category: 'money',
+                        title: activePoi === 'dock' ? 'Harbor Cargo Shift' : 'Foundry Floor Shift',
+                        location: selectedTile.label,
+                        body:
+                          activePoi === 'dock'
+                            ? 'Unloaded unmarked shipping crates down at the pier before dawn patrol rolled past.'
+                            : 'Worked double pallets along the steel line and walked out with cash.',
+                        deltas: [{ label: `+$${pay}`, tone: 'pos' }, ...(heatGain > 4 ? [{ label: `+${heatGain} heat`, tone: 'heat' as const }] : [])],
+                      });
+                      return next;
+                    });
+                    setToast(`${activePoi === 'dock' ? 'Pier gig' : 'Factory shift'} +$${pay}`);
+                  }}
+                  className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#c8963e] bg-[#211a10] text-[11px] text-[#ecebe4]"
+                >
+                  <Briefcase className="h-3.5 w-3.5 text-[#c8963e]" />
+                  {activePoi === 'dock' ? 'Unload Harbor Cargo (+$96)' : 'Work Foundry Shift (+$82)'}
+                </button>
+              )}
+
+              {activePoi === 'strip_mall' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (state.player.cash < 40) return setToast('Need $40.');
+                    playSfx('coin', state.settings.muted);
+                    setState((prev) => ({
+                      ...prev,
+                      player: {
+                        ...prev.player,
+                        cash: prev.player.cash - 40,
+                        fresh: clamp(prev.player.fresh + 16, 0, 100),
+                        stress: clamp(prev.player.stress - 8, 0, 100),
+                      },
+                    }));
+                    setToast('Fresh strip mall fit (+16 fresh)');
+                  }}
+                  className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#4a7ba7] bg-[#141d26] text-[11px] text-[#ecebe4]"
+                >
+                  <Sparkles className="h-3.5 w-3.5 text-[#6fa2d4]" /> Shop Avenue Gear ($40)
+                </button>
+              )}
+
+              {activePoi === 'transit_hub' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (state.player.cash < 5) return setToast('Metro fare is $5.');
+                    const otherHub =
+                      state.pois.find((p) => (p.poiType === 'transit_hub' || p.poiType === 'bank') && p.tileId !== selectedTile.id) ??
+                      state.pois[0];
+                    if (!otherHub) return;
+                    playSfx('milestone', state.settings.muted);
+                    setState((prev) => ({
+                      ...prev,
+                      player: {
+                        ...prev.player,
+                        cash: prev.player.cash - 5,
+                        tileCol: otherHub.col,
+                        tileRow: otherHub.row,
+                      },
+                    }));
+                    setSelectedTileId(otherHub.tileId);
+                    setFocusRequest({ col: otherHub.col, row: otherHub.row, nonce: Date.now() });
+                    setToast(`Metro express to ${otherHub.label} ($5)`);
+                  }}
+                  className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#6fa2d4] bg-[#141d26] text-[11px] text-[#ecebe4]"
+                >
+                  <Crosshair className="h-3.5 w-3.5 text-[#6fa2d4]" /> Express Rail Transfer ($5)
+                </button>
+              )}
+
+              {!selectedTile.isRoad && !selectedTile.isWater && selectedTile.isWalkable && (
                 <button
                   type="button"
                   onClick={() => handleMeetAtTile(selectedTile)}
@@ -2551,6 +2798,8 @@ export default function App() {
             <div className="relative h-full min-h-0">
               <IsoCityCanvas
                 tiles={state.tiles}
+                districts={state.districts}
+                roads={state.roads}
                 gangs={state.gangs}
                 player={state.player}
                 memorials={state.memorials}
@@ -2619,31 +2868,41 @@ export default function App() {
             <aside className="hidden h-full flex-col overflow-y-auto border-l border-[#262632] bg-[#111115] lg:flex">
               {renderTileInspector(false)}
               <div className="border-t border-[#262632] p-4">
-                <div className="text-xs font-semibold text-[#ecebe4]">Key Landmarks</div>
-                <div className="mt-2 grid grid-cols-2 gap-1.5 text-[10px]">
-                  {[
-                    ['Barber', 1, 5],
-                    ['Diner', 2, 5],
-                    ['Laundromat', 4, 5],
-                    ['Auto Shop', 5, 5],
-                    ['Pawn/Armory', 5, 6],
-                    ['Alley Plug', 5, 1],
-                    ['DNA Clinic', 4, 9],
-                    ['Bank', 9, 2],
-                    ['Courthouse', 8, 5],
-                    ['Studio', 10, 4],
-                    ['Precinct', 8, 1],
-                    ['Mansion', 9, 9],
-                  ].map(([lbl, c, r]) => (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#ecebe4]">City Landmarks</span>
+                  <span className="text-[10px] text-[#6c6a76] tabular-nums">{state.pois.length} POIs</span>
+                </div>
+                <div className="mt-2 grid max-h-56 grid-cols-2 gap-1.5 overflow-y-auto pr-0.5 text-[10px]">
+                  {state.pois.map((poi) => (
                     <button
-                      key={lbl as string}
+                      key={poi.id}
                       type="button"
-                      onClick={() => jumpToTile(c as number, r as number)}
-                      className="h-8 border border-[#262632] bg-[#0a0a0c] text-[#d8d4c8] hover:border-[#d8d4c8]"
+                      onClick={() => jumpToTile(poi.col, poi.row)}
+                      title={`${poi.label} (${poi.col},${poi.row})`}
+                      className={`h-8 truncate border px-1.5 text-left ${
+                        selectedTileId === poi.tileId
+                          ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]'
+                          : 'border-[#262632] bg-[#0a0a0c] text-[#d8d4c8] hover:border-[#d8d4c8]'
+                      }`}
                     >
-                      {lbl}
+                      {poi.label}
                     </button>
                   ))}
+                </div>
+              </div>
+              <div className="border-t border-[#262632] px-4 py-3">
+                <div className="flex items-center justify-between gap-2 text-[10px]">
+                  <span className="text-[#9896a3]">{state.districts.length} districts · {state.roads.length} road tiles</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const manifest = logAssetManifestToConsole(state.tiles);
+                      setToast(`Logged ${manifest.uniqueKeysUsed} assetKeys to console`);
+                    }}
+                    className="border border-[#262632] bg-[#0a0a0c] px-2 py-1 text-[10px] text-[#d8d4c8] hover:border-[#6fa2d4]"
+                  >
+                    Asset Manifest
+                  </button>
                 </div>
               </div>
               <div className="mt-auto border-t border-[#262632] p-4 text-[10px] leading-relaxed text-[#6c6a76]">
@@ -3993,6 +4252,42 @@ export default function App() {
                 </section>
 
                 <section className="border border-[#262632] bg-[#111115] p-4">
+                  <div className="flex items-center justify-between border-b border-[#262632] pb-2">
+                    <h2 className="text-sm font-semibold text-[#ecebe4]">City Districts ({state.districts.length})</h2>
+                    <span className="text-[10px] text-[#6c6a76] tabular-nums">
+                      Seed #{state.city.seed} · {state.city.gridSize ?? 24}×{state.city.gridSize ?? 24}
+                    </span>
+                  </div>
+                  <div className="mt-2 divide-y divide-[#262632]">
+                    {state.districts.map((d) => {
+                      const domGang = d.dominantGangId ? state.gangs.find((g) => g.id === d.dominantGangId) : null;
+                      return (
+                        <button
+                          key={d.id}
+                          type="button"
+                          onClick={() => jumpToTile(d.seedCol, d.seedRow)}
+                          className="flex w-full items-center justify-between gap-2 py-2 text-left text-xs hover:bg-[#18181f]/60"
+                        >
+                          <div className="min-w-0">
+                            <div className="truncate font-semibold text-[#ecebe4]">{d.name}</div>
+                            <div className="text-[10px] text-[#9896a3] tabular-nums">
+                              {ZONE_META[d.zoneType].label} · {d.tileCount} tiles · heat {d.avgHeat}
+                            </div>
+                          </div>
+                          {domGang ? (
+                            <span className="shrink-0 text-[10px] font-semibold" style={{ color: domGang.color }}>
+                              {domGang.tag}
+                            </span>
+                          ) : (
+                            <span className="shrink-0 text-[10px] text-[#6c6a76]">Neutral</span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+
+                <section className="border border-[#262632] bg-[#111115] p-4">
                   <h2 className="flex items-center gap-1.5 border-b border-[#262632] pb-2 text-sm font-semibold text-[#ecebe4]">
                     <Skull className="h-4 w-4 text-[#c8963e]" /> Graveyard / Memorial Wall
                   </h2>
@@ -4234,7 +4529,7 @@ export default function App() {
         onManualSave={() => setState((prev) => saveGameNow(prev))}
         onImportState={(imported) => {
           setState(imported);
-          setSelectedTileId(imported.player.homeTileId || '1,1');
+          setSelectedTileId(imported.player.homeTileId || getFallbackHomeTileId(imported));
         }}
         onWipeNewCity={handleWipeNewCity}
       />
