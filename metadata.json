@@ -1,0 +1,6 @@
+{
+  "name": "Block to Brick — v0.1",
+  "description": "Playable OLED dark isometric street-life prototype with pan/zoom canvas, procedural pixel portraits, gang turf loop, and monthly turn simulation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

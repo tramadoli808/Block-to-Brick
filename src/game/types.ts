@@ -1,0 +1,664 @@
+export type ZoneType = 'hood' | 'commercial' | 'downtown' | 'suburbs';
+
+export type LandmarkType =
+  | 'barber'
+  | 'diner'
+  | 'laundromat'
+  | 'autoshop'
+  | 'pawn'
+  | 'clinic'
+  | 'gym'
+  | 'precinct'
+  | 'bank'
+  | 'studio'
+  | 'courthouse'
+  | 'court'
+  | 'warehouse'
+  | 'corner'
+  | 'mansion'
+  | 'park'
+  | 'home'
+  | null;
+
+export type Gender = 'man' | 'woman' | 'non-binary';
+export type HairStyle =
+  | 'waves'
+  | 'fade'
+  | 'taper'
+  | 'hightop'
+  | 'braids'
+  | 'cornrows'
+  | 'bald'
+  | 'afro'
+  | 'locs'
+  | 'buzz'
+  | 'slick'
+  | 'bob'
+  | 'ponytail'
+  | 'long'
+  | 'puff';
+export type FacialHair = 'none' | 'stubble' | 'goatee' | 'beard' | 'mustache';
+
+export type OriginType =
+  | 'two-parent'
+  | 'single parent'
+  | 'aunty/grandma'
+  | 'older sibling only'
+  | 'giant household'
+  | 'adopted/foster';
+
+export type HeritageCode = 'blk_us' | 'lat_mx' | 'lat_cb' | 'wht_us' | 'asn' | 'sa' | 'afr' | 'mix';
+export type NpcTrait = 'hothead' | 'loyal' | 'paranoid' | 'greedy' | 'straight-edge';
+export type GrudgeTag = 'none' | 'tension' | 'beef' | 'blood';
+export type NpcGroup = 'family' | 'homie' | 'partner' | 'rival' | 'coworker' | 'crew';
+
+export type FeedCategory = 'life' | 'social' | 'money' | 'conflict' | 'gang' | 'law' | 'milestone' | 'news';
+export type TabId = 'feed' | 'map' | 'people' | 'self' | 'city';
+export type SelfSubTab = 'profile' | 'gang' | 'life' | 'body' | 'actions' | 'armory' | 'assets';
+export type FeedSubTab = 'life' | 'news';
+
+export type MuscleGroup = 'chest' | 'lats' | 'arms' | 'legs' | 'core';
+export type InjuryLocation = 'shoulder' | 'knee' | 'ribs' | 'wrist' | 'back' | 'ankle' | 'jaw';
+export type InjurySeverity = 'mild' | 'moderate' | 'severe';
+export type BodyFrame = 'lean' | 'average' | 'solid' | 'built' | 'unit' | 'hulking';
+
+export interface InjuryRecord {
+  id: string;
+  location: InjuryLocation;
+  severity: InjurySeverity;
+  label: string;
+  monthsLeft: number;
+  rehabbed: boolean;
+  permanent: boolean;
+  source: 'gym' | 'fight' | 'ambush' | 'street';
+}
+
+export interface BodyState {
+  chest: number;
+  lats: number;
+  arms: number;
+  legs: number;
+  core: number;
+  pending: Record<MuscleGroup, number>;
+  fatigue: number; // 0..100
+  proteinBoost: number; // remaining turns
+  creatineTurns: number; // remaining turns
+  lastTrainedTurn: number;
+}
+
+export interface StreetEncounterChoice {
+  id: string;
+  label: string;
+  preview: string;
+  risk: 'low' | 'med' | 'high';
+}
+
+export interface StreetEncounter {
+  id: string;
+  kind: 'fiend' | 'gang_check' | 'granny' | 'cat_rescue' | 'hustler' | 'lost_outsider' | 'busker' | 'stray_dog';
+  title: string;
+  location: string;
+  body: string;
+  quote: string;
+  speakerName: string;
+  speakerGender: Gender;
+  speakerSkin: string;
+  speakerHair: HairStyle;
+  speakerHairColor: string;
+  speakerBandana?: string | null;
+  perceptionNote?: string;
+  gangId?: GangId;
+  choices: StreetEncounterChoice[];
+}
+
+export type GangId = 'g1' | 'g2' | 'g3' | 'g4' | 'g5' | 'g6';
+export type GangInitiationType = 'jump_in' | 'vouch' | 'clout' | 'tax_run';
+export type PrisonGangId = 'none' | 'south_yard' | 'iron_block' | 'east_pod';
+export type PrisonJobId = 'none' | 'kitchen' | 'laundry' | 'library';
+
+export type RelationshipActionId =
+  | 'talk'
+  | 'hang_out'
+  | 'compliment'
+  | 'gift'
+  | 'ask_cash'
+  | 'crash_couch'
+  | 'job_plug'
+  | 'borrow_car'
+  | 'lay_low'
+  | 'flirt'
+  | 'date'
+  | 'make_love'
+  | 'propose'
+  | 'argue'
+  | 'intimidate'
+  | 'beat_up'
+  | 'rob'
+  | 'set_up'
+  | 'kill'
+  | 'recruit'
+  | 'promote'
+  | 'demote'
+  | 'call_backup'
+  | 'snitch'
+  | 'cut_off'
+  | 'intro'
+  | 'marry'
+  | 'divorce'
+  | 'break_up';
+
+export type EducationLevel = 'none' | 'ged' | 'trade' | 'college' | 'law';
+export type SkillKey = 'tech' | 'business' | 'music' | 'law' | 'street';
+export type HealthConditionId =
+  | 'cold'
+  | 'flu'
+  | 'migraine'
+  | 'depression'
+  | 'ptsd'
+  | 'addiction'
+  | 'hypertension';
+
+export interface HealthCondition {
+  id: HealthConditionId;
+  label: string;
+  kind: 'physical' | 'mental';
+  severity: 'mild' | 'moderate' | 'severe';
+  monthsActive: number;
+  treated: boolean;
+  effect: string;
+}
+
+export interface EnrollmentState {
+  program: Exclude<EducationLevel, 'none'>;
+  label: string;
+  monthsLeft: number;
+  totalMonths: number;
+  tuitionPerMonth: number;
+}
+
+export interface GangMission {
+  id: string;
+  kind: 'turf_hit' | 'tribute' | 'stash_run' | 'recruit' | 'cool_heat';
+  title: string;
+  detail: string;
+  rewardCash: number;
+  rewardClout: number;
+  rewardTreasury: number;
+  targetTileId?: string;
+  targetGangId?: GangId;
+  expiresTurn: number;
+}
+
+export interface HeritageMixEntry {
+  code: HeritageCode;
+  pct: number;
+}
+
+export interface StatDelta {
+  label: string;
+  tone: 'pos' | 'neg' | 'neutral' | 'heat' | 'purple' | 'bone' | 'gold' | 'blue';
+}
+
+export interface WeaponDef {
+  id: string;
+  name: string;
+  kind: 'melee' | 'handgun' | 'smg' | 'shotgun' | 'rifle';
+  damage: number;
+  maxAmmo: number;
+  ammoCost: number;
+  price: number;
+  resale: number;
+  heatPenalty: number;
+  illegal: boolean;
+  source: 'pawn' | 'plug' | 'prison';
+  blurb: string;
+}
+
+export interface WeaponInstance {
+  id: string;
+  defId: string;
+  name: string;
+  kind: WeaponDef['kind'];
+  damage: number;
+  ammo: number;
+  maxAmmo: number;
+  ammoCost: number;
+  heatPenalty: number;
+  illegal: boolean;
+  durability: number;
+  resale: number;
+  origin: 'pawn' | 'plug' | 'crafted' | 'loot';
+}
+
+export interface VehicleDef {
+  id: string;
+  name: string;
+  price: number;
+  resale: number;
+  speedBonus: number;
+  escapeBonus: number;
+  cloutBonus: number;
+  blurb: string;
+}
+
+export interface VehicleRecord {
+  id: string;
+  defId: string;
+  name: string;
+  value: number;
+  speedBonus: number;
+  escapeBonus: number;
+  cloutBonus: number;
+  condition: number;
+}
+
+export interface ActiveInitiation {
+  gangId: GangId;
+  type: GangInitiationType;
+  progress: number;
+  target: number;
+  label: string;
+  sponsorNpcId?: string;
+}
+
+export interface PendingTrial {
+  id: string;
+  charge: string;
+  severity: 'misdemeanor' | 'felony' | 'weapons' | 'violent';
+  evidence: number; // 0..100
+  bailAmount: number;
+  baseMonths: number;
+  weaponFoundName?: string;
+}
+
+export interface PrisonState {
+  monthsLeft: number;
+  totalSentence: number;
+  goodBehavior: number; // 0..100
+  gangId: PrisonGangId;
+  jobId: PrisonJobId;
+  solitaryMonths: number;
+  hasShank: boolean;
+  cellmateName: string;
+  cellmateGender: Gender;
+  cellmateBond: number;
+  cellmateSkin: string;
+  cellmateHair: HairStyle;
+  cellmateHairColor?: string;
+  appealUsed: boolean;
+  commissaryBalance: number;
+}
+
+export interface WorldNewsItem {
+  id: string;
+  turn: number;
+  month: number;
+  year: number;
+  scope: 'local' | 'world';
+  headline: string;
+  detail: string;
+  effectTag: string;
+  modifier?: 'heatwave' | 'rate_hike' | 'taskforce' | 'studio_boom' | 'gas_spike' | 'festival' | 'recession' | 'truce';
+}
+
+export interface ReminderItem {
+  id: string;
+  label: string;
+  detail: string;
+  severity: 'info' | 'warn' | 'urgent';
+  targetTab: TabId;
+  targetSelfSubTab?: SelfSubTab;
+  targetTile?: { col: number; row: number };
+}
+
+export interface Tile {
+  id: string;
+  col: number;
+  row: number;
+  zone: ZoneType;
+  isRoad: boolean;
+  landmark: LandmarkType;
+  label: string;
+  owner: 'player' | 'city' | GangId | null;
+  gangId: GangId | null;
+  price: number;
+  rent: number;
+  heat: number;
+  rep: number;
+  height: number;
+  upgradeLevel: 0 | 1 | 2 | 3;
+  isFront: boolean;
+  hasGraffiti: boolean;
+  isHome: boolean;
+  variant: number;
+}
+
+export interface Gang {
+  id: GangId;
+  name: string;
+  tag: string;
+  vibe: string;
+  color: string;
+  pattern: 'diag' | 'dot' | 'cross' | 'grid' | 'slash' | 'ring';
+  initiationType: GangInitiationType;
+  strength: number;
+  treasury: number;
+  aggression: number;
+  cohesion: number;
+  relations: Record<string, number>;
+  heat: number;
+  relation: number;
+  grudge: GrudgeTag;
+  lastMove: string;
+  leaderName: string;
+  shotCallerTurnsDown: number;
+  isActive: boolean;
+}
+
+export interface NpcHistoryEntry {
+  turn: number;
+  date: string;
+  note: string;
+}
+
+export interface Npc {
+  id: string;
+  name: string;
+  nickname?: string;
+  gender: Gender;
+  role: string;
+  group: NpcGroup;
+  gangId: GangId | null;
+  crewRank: number;
+  skinTone: string;
+  hairStyle: HairStyle;
+  hairColor?: string;
+  facialHair: FacialHair;
+  earrings: boolean;
+  goldChain?: boolean;
+  heritage: HeritageMixEntry[];
+  traits: NpcTrait[];
+  scars: number;
+  bruises: number;
+  bond: number;
+  romance: number;
+  engaged: boolean;
+  married?: boolean;
+  grudge: GrudgeTag;
+  grudgeScore: number;
+  alive: boolean;
+  inPrison: boolean;
+  prisonMonths: number;
+  hp: number;
+  tileId: string;
+  rumor: string;
+  age: number;
+  shirtColor: string;
+  glasses: boolean;
+  suit: boolean;
+  history: NpcHistoryEntry[];
+  lastSeenTurn: number;
+  cutOff: boolean;
+  isSecretBio: boolean;
+  isChild: boolean;
+}
+
+export interface PropertyRecord {
+  tileId: string;
+  label: string;
+  zone: ZoneType;
+  purchasePrice: number;
+  rent: number;
+  upgradeLevel: 0 | 1 | 2 | 3;
+  isFront: boolean;
+  acquiredTurn: number;
+}
+
+export interface FeedEntry {
+  id: string;
+  turn: number;
+  month: number;
+  year: number;
+  category: FeedCategory;
+  title: string;
+  location: string;
+  body: string;
+  quote?: string;
+  speakerName?: string;
+  speakerId?: string;
+  deltas: StatDelta[];
+}
+
+export interface EventChoice {
+  id: string;
+  label: string;
+  preview: string;
+  risk?: 'low' | 'med' | 'high';
+}
+
+export interface PendingEvent {
+  id: string;
+  templateId: string;
+  title: string;
+  location: string;
+  body: string;
+  quote?: string;
+  speakerNpcId?: string;
+  speakerName?: string;
+  category: FeedCategory;
+  choices: EventChoice[];
+}
+
+export interface PendingAmbush {
+  tileId: string;
+  col: number;
+  row: number;
+  location: string;
+  gangId: GangId;
+  gangName: string;
+  gangColor: string;
+  attackerNpcId?: string;
+  attackerName: string;
+  reason: string;
+  tollCost: number;
+  remainingPath: Array<{ col: number; row: number }>;
+  prevCol: number;
+  prevRow: number;
+}
+
+export interface MemorialRecord {
+  id: string;
+  name: string;
+  tileId: string;
+  col: number;
+  row: number;
+  yearDied: number;
+  cause: string;
+  rank: string;
+}
+
+export interface GraveyardEntry {
+  id: string;
+  name: string;
+  gender: Gender;
+  ageYears: number;
+  ageMonths: number;
+  yearBorn: number;
+  yearDied: number;
+  rank: string;
+  job: string;
+  origin: OriginType;
+  peakCash: number;
+  bank: number;
+  kills: number;
+  propertiesOwned: number;
+  causeOfDeath: string;
+  skinTone: string;
+  hairStyle: HairStyle;
+  hairColor?: string;
+  facialHair: FacialHair;
+  earrings: boolean;
+  bandanaColor: string | null;
+  scars: number;
+  heritage: HeritageMixEntry[];
+  timelineGen: number;
+  lastTileId: string;
+}
+
+export interface MilestoneBanner {
+  id: string;
+  title: string;
+  detail: string;
+  tone: 'emerald' | 'purple' | 'brick' | 'gold' | 'blue' | 'bone';
+}
+
+export interface JobDef {
+  id: string;
+  title: string;
+  pay: number;
+  cloutReq: number;
+  maxHeat: number;
+  suit: boolean;
+  glasses: boolean;
+  tileLandmark: LandmarkType;
+  vibe: string;
+  reqEdu?: EducationLevel;
+  reqSkill?: { key: SkillKey; min: number };
+  cleanRecord?: boolean;
+}
+
+export interface PlayerState {
+  name: string;
+  nickname?: string;
+  gender: Gender;
+  origin: OriginType;
+  heritage: HeritageMixEntry[];
+  heritageRevealed: boolean;
+  dnaTestDone: boolean;
+  skinTone: string;
+  hairStyle: HairStyle;
+  hairColor?: string;
+  hairDyed?: boolean;
+  facialHair: FacialHair;
+  earrings: boolean;
+  goldChain?: boolean;
+  tattoo?: boolean;
+  glasses: boolean;
+  shirtColor: string;
+  gangId: GangId | null;
+  activeInitiation: ActiveInitiation | null;
+  streetRankIndex: number;
+  jobId: string | null;
+  scars: number;
+  bruises: number;
+  ageYears: number;
+  ageMonths: number;
+  cash: number;
+  bank: number;
+  peakCash: number;
+  hp: number;
+  maxHp: number;
+  food: number;
+  clout: number;
+  heat: number;
+  stress: number;
+  fresh: number;
+  karma: number;
+  body: BodyState;
+  injuries: InjuryRecord[];
+  kills: number;
+  arrests: number;
+  prisonMonths: number; // mirrored from prison.monthsLeft for fast checks
+  wantedFugitive: boolean;
+  hasCar: boolean;
+  carLoanNpcId: string | null;
+  carryWeaponId: string | null;
+  weapons: WeaponInstance[];
+  vehicles: VehicleRecord[];
+  activeVehicleId: string | null;
+  tileCol: number;
+  tileRow: number;
+  homeTileId: string;
+  hasStarted: boolean;
+  dead: boolean;
+  causeOfDeath: string;
+  timelineGen: number;
+  partnerNpcId: string | null;
+  education?: EducationLevel;
+  skills?: Record<SkillKey, number>;
+  enrolled?: EnrollmentState | null;
+  criminalRecord?: string[];
+  conditions?: HealthCondition[];
+  loanDebt?: number;
+  evictionStrikes?: number;
+  activeMission?: GangMission | null;
+}
+
+export interface GameSettings {
+  textSpeed: 'instant' | 'snappy' | 'typewriter';
+  autoFollowCamera: boolean;
+  eventPopupMode: 'full' | 'inline';
+  ambientTraffic: 'on' | 'low';
+  confirmDangerous: boolean;
+  fontStyle: 'pixel_mono' | 'clean_mono';
+  uiDensity: 'comfortable' | 'compact';
+  colorBlindPatterns: boolean;
+  muted: boolean;
+  enabledPlugins: Record<string, boolean>;
+}
+
+export interface CityMeta {
+  name: string;
+  seed: number;
+  economy: number;
+  heatLevel: number;
+  bankApyPct: number; // monthly % basis scaled from news
+  timeOfDay: 'day' | 'dusk' | 'night';
+  policeSweepActive: boolean;
+  activeModifier: WorldNewsItem['modifier'] | null;
+  activeModifierLabel: string | null;
+}
+
+export interface GameState {
+  version: number;
+  city: CityMeta;
+  tiles: Tile[];
+  gangs: Gang[];
+  npcs: Npc[];
+  properties: PropertyRecord[];
+  player: PlayerState;
+  prison: PrisonState | null;
+  pendingTrial: PendingTrial | null;
+  newsWire: WorldNewsItem[];
+  feed: FeedEntry[];
+  graveyard: GraveyardEntry[];
+  memorials: MemorialRecord[];
+  settings: GameSettings;
+  turn: number;
+  timeline_year: number;
+  month: number;
+  pendingEvent: PendingEvent | null;
+  pendingAmbush: PendingAmbush | null;
+  pendingEncounter: StreetEncounter | null;
+  eventCooldowns: Record<string, number>;
+  banners: MilestoneBanner[];
+  lastSavedAt: string | null;
+}
+
+export interface PluginContext {
+  state: GameState;
+  rng: () => number;
+  addFeed: (entry: Omit<FeedEntry, 'id' | 'turn' | 'month' | 'year'>) => void;
+  addBanner: (banner: Omit<MilestoneBanner, 'id'>) => void;
+}
+
+export interface GamePlugin {
+  id: string;
+  name: string;
+  description: string;
+  defaultEnabled: boolean;
+  onTurnTick?: (ctx: PluginContext) => void;
+  onGangTick?: (ctx: PluginContext) => void;
+  onEventRoll?: (ctx: PluginContext) => PendingEvent | null;
+  onTransitCheck?: (ctx: PluginContext, tile: Tile) => PendingAmbush | null;
+}

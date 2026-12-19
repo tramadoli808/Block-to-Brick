@@ -1,0 +1,448 @@
+import type {
+  FacialHair,
+  Gang,
+  GangId,
+  Gender,
+  GrudgeTag,
+  HairStyle,
+  HeritageCode,
+  JobDef,
+  NpcTrait,
+  OriginType,
+  PrisonGangId,
+  PrisonJobId,
+  VehicleDef,
+  WeaponDef,
+  WorldNewsItem,
+  ZoneType,
+} from './types';
+
+export const GRID_SIZE = 12;
+export const STORAGE_KEY = 'block_to_brick_full_v1';
+
+export const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+export const GENDERS: Array<{ id: Gender; label: string; subj: string; obj: string; poss: string }> = [
+  { id: 'man', label: 'Man', subj: 'he', obj: 'him', poss: 'his' },
+  { id: 'woman', label: 'Woman', subj: 'she', obj: 'her', poss: 'her' },
+  { id: 'non-binary', label: 'Non-Binary', subj: 'they', obj: 'them', poss: 'their' },
+];
+
+export const MALE_HAIR_STYLES: HairStyle[] = ['waves', 'fade', 'taper', 'hightop', 'buzz', 'slick', 'bald'];
+export const UNISEX_HAIR_STYLES: HairStyle[] = ['braids', 'cornrows', 'locs', 'afro'];
+export const FEMALE_HAIR_STYLES: HairStyle[] = ['bob', 'ponytail', 'long', 'puff'];
+
+export const HAIR_STYLES: HairStyle[] = [
+  ...MALE_HAIR_STYLES,
+  ...UNISEX_HAIR_STYLES,
+  ...FEMALE_HAIR_STYLES,
+];
+
+export function hairPoolForGender(gender: Gender): HairStyle[] {
+  if (gender === 'woman') return [...FEMALE_HAIR_STYLES, ...UNISEX_HAIR_STYLES];
+  if (gender === 'man') return [...MALE_HAIR_STYLES, ...UNISEX_HAIR_STYLES];
+  return [...HAIR_STYLES];
+}
+
+export const FACIAL_HAIRS: FacialHair[] = ['none', 'stubble', 'goatee', 'beard', 'mustache'];
+
+export const HAIR_COLORS: Array<{ id: string; label: string; hex: string; dyed: boolean }> = [
+  { id: 'jet', label: 'Jet Black', hex: '#171414', dyed: false },
+  { id: 'espresso', label: 'Espresso', hex: '#2e1d16', dyed: false },
+  { id: 'chestnut', label: 'Chestnut', hex: '#543525', dyed: false },
+  { id: 'auburn', label: 'Auburn', hex: '#7c3422', dyed: false },
+  { id: 'blonde', label: 'Blonde', hex: '#b8944f', dyed: false },
+  { id: 'silver', label: 'Silver', hex: '#8e9099', dyed: true },
+  { id: 'platinum', label: 'Platinum', hex: '#d4d0c5', dyed: true },
+  { id: 'burgundy', label: 'Burgundy', hex: '#6e212e', dyed: true },
+  { id: 'emerald', label: 'Emerald', hex: '#236647', dyed: true },
+  { id: 'cobalt', label: 'Cobalt', hex: '#294c78', dyed: true },
+  { id: 'violet', label: 'Violet', hex: '#593b82', dyed: true },
+  { id: 'copper', label: 'Copper', hex: '#a84d27', dyed: true },
+];
+
+export const NATURAL_HAIR_COLORS = ['#171414', '#2e1d16', '#543525'];
+
+export const MUSCLE_META: Array<{ id: 'chest' | 'lats' | 'arms' | 'legs' | 'core'; label: string; exercise: string; penalty: string }> = [
+  { id: 'chest', label: 'Chest', exercise: 'Bench Press', penalty: 'shoulder / ribs' },
+  { id: 'lats', label: 'Lats', exercise: 'Weighted Pull-Ups', penalty: 'back / shoulder' },
+  { id: 'arms', label: 'Arms', exercise: 'Curls & Dips', penalty: 'wrist / shoulder' },
+  { id: 'legs', label: 'Legs', exercise: 'Squat Rack', penalty: 'knee / ankle' },
+  { id: 'core', label: 'Core', exercise: 'Deadlift & Planks', penalty: 'back / ribs' },
+];
+
+export const SKIN_TONES = ['#edd0ba', '#d4a882', '#c4926a', '#9c6f44', '#6e4427', '#3d2415'];
+
+export const NICKNAME_PREFIXES = ['Lil', 'Big', 'Young', 'Baby', 'Slick', 'Ghost', 'Red', 'Twin', 'Smoke', 'Brick', 'Cuz', 'Unc', 'Bo', 'Tre', 'Deuce'];
+export const SCAR_NICKNAMES = ['Stitches', 'Half-Ear', 'Lucky', 'Scar', 'Two-Tone'];
+
+export const HERITAGE_META: Record<
+  HeritageCode,
+  {
+    label: string;
+    skins: string[];
+    skinRange: [string, string];
+    maleNames: string[];
+    femaleNames: string[];
+    neutralNames: string[];
+    lastNames: string[];
+  }
+> = {
+  blk_us: {
+    label: 'Black American',
+    skins: ['#9c6f44', '#7d4f2b', '#52321d', '#3d2415'],
+    skinRange: ['#3d2415', '#9c6f44'],
+    maleNames: ['Devon', 'Marcus', 'Trevor', 'Darius', 'Andre', 'Lamont', 'Malik', 'Terrell', 'Isaiah', 'Jermaine', 'Kendrick', 'Deshawn', 'Raymond', 'Caleb', 'Vernon', 'Clarence', 'Reggie', 'Donovan', 'Damien', 'Antwan', 'Rodney', 'Cedric', 'Tyrone', 'Jalen'],
+    femaleNames: ['Keisha', 'Monique', 'Tamika', 'Simone', 'Imani', 'Tasha', 'Brianna', 'Ebony', 'Destiny', 'Aliyah', 'Jasmine', 'Nia', 'Camille', 'Denise', 'Yolanda', 'Maya', 'Crystal', 'Latoya', 'Shay', 'Naomi'],
+    neutralNames: ['Jordan', 'Taylor', 'Devon', 'Shay', 'Dominique', 'Casey'],
+    lastNames: ['Washington', 'Brooks', 'Jackson', 'Carter', 'Robinson', 'Harris', 'Mitchell', 'Jenkins', 'Freeman', 'Banks', 'Coleman', 'Greene', 'Bell', 'Grant', 'Ford', 'Sanders', 'Powell', 'Bryant'],
+  },
+  lat_mx: {
+    label: 'Mexican / Chicano',
+    skins: ['#d4a882', '#c4926a', '#a87043', '#8c5d3c'],
+    skinRange: ['#8c5d3c', '#d4a882'],
+    maleNames: ['Mateo', 'Diego', 'Carlos', 'Hector', 'Jesus', 'Rafael', 'Emilio', 'Marco', 'Julio', 'Oscar', 'Angel', 'Javier', 'Tomas', 'Luis', 'Cesar', 'Ruben', 'Victor', 'Dante'],
+    femaleNames: ['Sofia', 'Camila', 'Marisol', 'Elena', 'Rosa', 'Valeria', 'Lucia', 'Paloma', 'Yesenia', 'Bianca', 'Daniela', 'Carmen', 'Gabriela', 'Natalya'],
+    neutralNames: ['Angel', 'Cruz', 'Ariel', 'Guadalupe', 'Alex'],
+    lastNames: ['Morales', 'Delgado', 'Castro', 'Vargas', 'Mendoza', 'Ortiz', 'Silva', 'Cruz', 'Reyes', 'Torres', 'Romero', 'Navarro', 'Rios', 'Salazar', 'Guerrero', 'Herrera'],
+  },
+  lat_cb: {
+    label: 'Afro-Caribbean / Cuban',
+    skins: ['#c4926a', '#9c6f44', '#6e4427', '#4a2c18'],
+    skinRange: ['#4a2c18', '#c4926a'],
+    maleNames: ['Rafael', 'Luis', 'Yandel', 'Angel', 'Marco', 'Carlos', 'Emilio', 'Julio', 'Javier', 'Dante', 'Victor', 'Ruben'],
+    femaleNames: ['Jazmin', 'Camila', 'Nadia', 'Lissette', 'Sofia', 'Bianca', 'Daniela', 'Carmen', 'Paloma', 'Rosa'],
+    neutralNames: ['Angel', 'Cruz', 'Ari', 'Sam'],
+    lastNames: ['Rivera', 'Rosario', 'Colon', 'Peralta', 'Baez', 'Vargas', 'Cordero', 'Castro', 'Reyes', 'Torres'],
+  },
+  wht_us: {
+    label: 'White / European',
+    skins: ['#edd0ba', '#e6bc98', '#c99d7d'],
+    skinRange: ['#c99d7d', '#edd0ba'],
+    maleNames: ['Mason', 'Connor', 'Logan', 'Wyatt', 'Ethan', 'Ryan', 'Kyle', 'Travis', 'Dustin', 'Garrett', 'Cole', 'Cody', 'Nathan', 'Tyler', 'Brett', 'Austin', 'Graham'],
+    femaleNames: ['Hannah', 'Chloe', 'Megan', 'Lauren', 'Ashley', 'Courtney', 'Brooke', 'Taylor', 'Madison', 'Haley', 'Amber', 'Samantha', 'Rachel'],
+    neutralNames: ['Taylor', 'Casey', 'Riley', 'Morgan', 'Quinn', 'Jamie'],
+    lastNames: ['Miller', 'Davis', 'Wilson', 'Moore', 'Taylor', 'Anderson', 'Thomas', 'White', 'Clark', 'Lewis', 'Hall', 'Allen', 'Young', 'King', 'Wright'],
+  },
+  asn: {
+    label: 'East / SE Asian',
+    skins: ['#ebd0b5', '#e2c09d', '#d4ad86'],
+    skinRange: ['#d4ad86', '#ebd0b5'],
+    maleNames: ['Kenji', 'David', 'Kevin', 'Eric', 'Jason', 'Daniel', 'Ryan', 'Minh', 'Taro'],
+    femaleNames: ['Mei', 'Grace', 'Chloe', 'Mina', 'Sora', 'Lina', 'Hana', 'Jisoo'],
+    neutralNames: ['Kai', 'Sora', 'Ren', 'Jules'],
+    lastNames: ['Kim', 'Chen', 'Nguyen', 'Tanaka', 'Wong', 'Lin', 'Park', 'Tran', 'Pham', 'Cho'],
+  },
+  sa: {
+    label: 'South Asian',
+    skins: ['#bd8c64', '#9a6842', '#6e4427'],
+    skinRange: ['#6e4427', '#bd8c64'],
+    maleNames: ['Arjun', 'Dev', 'Rohan', 'Vikram', 'Kiran', 'Sameer', 'Ravi'],
+    femaleNames: ['Priya', 'Ananya', 'Neha', 'Maya', 'Zara', 'Kavya', 'Diya'],
+    neutralNames: ['Dev', 'Kiran', 'Arya'],
+    lastNames: ['Patel', 'Shah', 'Singh', 'Kumar', 'Mehta', 'Nair', 'Rao', 'Desai'],
+  },
+  afr: {
+    label: 'West / Southern African',
+    skins: ['#7a4c2d', '#52321d', '#2e1a10'],
+    skinRange: ['#2e1a10', '#7a4c2d'],
+    maleNames: ['Kojo', 'Kwame', 'Tobi', 'Emeka', 'Samuel', 'Hosea', 'Kofi', 'Tunde', 'Chidi'],
+    femaleNames: ['Amara', 'Zainab', 'Naledi', 'Grace', 'Zuri', 'Amina', 'Sade'],
+    neutralNames: ['Tobi', 'Seyi', 'Bolu'],
+    lastNames: ['Mensah', 'Okafor', 'Diallo', 'Ndlovu', 'Mokoena', 'Adeyemi', 'Boateng', 'Kamau', 'Bello'],
+  },
+  mix: {
+    label: 'Mixed / Multiracial',
+    skins: ['#d4a882', '#bd8c64', '#9c6f44', '#7d4f2b'],
+    skinRange: ['#6e4427', '#d4a882'],
+    maleNames: ['Zion', 'Noah', 'Roman', 'Devon', 'Mateo', 'Cole', 'Malik', 'Damien'],
+    femaleNames: ['Maya', 'Aria', 'Sienna', 'Simone', 'Nadia', 'Elena', 'Camille', 'Bianca'],
+    neutralNames: ['Jordan', 'Kai', 'Zion', 'Riley', 'Morgan', 'Taylor'],
+    lastNames: ['Ellis', 'Price', 'Reed', 'Vance', 'Cross', 'Mercer', 'Banks', 'Brooks', 'Morales'],
+  },
+};
+
+export const ORIGINS: Array<{
+  id: OriginType;
+  label: string;
+  blurb: string;
+  cash: number;
+  bank: number;
+  hp: number;
+  clout: number;
+  stress: number;
+  bond: number;
+  familyRoles: string[];
+  allowsStartCrew: boolean;
+}> = [
+  {
+    id: 'two-parent',
+    label: 'Two-Parent',
+    blurb: 'Steady roof · +$340 cash · $120 bank · high bond',
+    cash: 340,
+    bank: 120,
+    hp: 100,
+    clout: 6,
+    stress: 10,
+    bond: 72,
+    familyRoles: ['Mother', 'Father'],
+    allowsStartCrew: false,
+  },
+  {
+    id: 'single parent',
+    label: 'Single Parent',
+    blurb: 'Tight bills · balanced grit · loyal household',
+    cash: 220,
+    bank: 40,
+    hp: 96,
+    clout: 12,
+    stress: 18,
+    bond: 66,
+    familyRoles: ['Mother', 'Younger Sibling'],
+    allowsStartCrew: true,
+  },
+  {
+    id: 'aunty/grandma',
+    label: 'Aunty / Grandma',
+    blurb: 'Warm kitchen, strict rules · strong neighborhood roots',
+    cash: 190,
+    bank: 60,
+    hp: 98,
+    clout: 14,
+    stress: 12,
+    bond: 76,
+    familyRoles: ['Grandma', 'Aunty'],
+    allowsStartCrew: true,
+  },
+  {
+    id: 'older sibling only',
+    label: 'Older Sibling Only',
+    blurb: 'Street-raised early · +clout · crew tie possible',
+    cash: 165,
+    bank: 0,
+    hp: 94,
+    clout: 24,
+    stress: 22,
+    bond: 58,
+    familyRoles: ['Older Brother', 'Cousin'],
+    allowsStartCrew: true,
+  },
+  {
+    id: 'giant household',
+    label: 'Giant Household',
+    blurb: 'Loud roof, 4 relatives · favors everywhere, zero privacy',
+    cash: 140,
+    bank: 0,
+    hp: 95,
+    clout: 18,
+    stress: 26,
+    bond: 62,
+    familyRoles: ['Mother', 'Older Sister', 'Uncle', 'Cousin'],
+    allowsStartCrew: true,
+  },
+  {
+    id: 'adopted/foster',
+    label: 'Adopted / Foster',
+    blurb: 'Unknown DNA mix · unlock clinic test to reveal roots',
+    cash: 150,
+    bank: 30,
+    hp: 93,
+    clout: 16,
+    stress: 24,
+    bond: 38,
+    familyRoles: ['Foster Caretaker', 'Housemate'],
+    allowsStartCrew: true,
+  },
+];
+
+export const WEAPON_CATALOG: WeaponDef[] = [
+  { id: 'shank', name: 'Prison Shank', kind: 'melee', damage: 14, maxAmmo: 0, ammoCost: 0, price: 0, resale: 25, heatPenalty: 12, illegal: true, source: 'prison', blurb: 'Improvised steel sliver taped tight.' },
+  { id: 'knuckles', name: 'Brass Knuckles', kind: 'melee', damage: 12, maxAmmo: 0, ammoCost: 0, price: 75, resale: 40, heatPenalty: 8, illegal: false, source: 'pawn', blurb: 'Compact punch multiplier.' },
+  { id: 'blade', name: 'Switchblade', kind: 'melee', damage: 16, maxAmmo: 0, ammoCost: 0, price: 110, resale: 60, heatPenalty: 10, illegal: false, source: 'pawn', blurb: 'Easy to tuck in a hoodie pocket.' },
+  { id: 'bat', name: 'Aluminum Bat', kind: 'melee', damage: 20, maxAmmo: 0, ammoCost: 0, price: 95, resale: 50, heatPenalty: 14, illegal: false, source: 'pawn', blurb: 'Trunk classic with serious swing.' },
+  { id: 'snub38', name: '.38 Special', kind: 'handgun', damage: 28, maxAmmo: 6, ammoCost: 22, price: 290, resale: 165, heatPenalty: 22, illegal: true, source: 'plug', blurb: 'Old five-and-dime revolver, zero shells.' },
+  { id: 'pistol9', name: '9mm Pistol', kind: 'handgun', damage: 34, maxAmmo: 12, ammoCost: 30, price: 440, resale: 250, heatPenalty: 26, illegal: true, source: 'plug', blurb: 'Reliable street standard.' },
+  { id: 'revolver', name: 'Heavy Revolver', kind: 'handgun', damage: 42, maxAmmo: 6, ammoCost: 34, price: 610, resale: 350, heatPenalty: 30, illegal: true, source: 'plug', blurb: 'Loud thunder, heavy knockdown.' },
+  { id: 'shotgun', name: 'Sawed-Off Shotgun', kind: 'shotgun', damage: 54, maxAmmo: 4, ammoCost: 40, price: 820, resale: 470, heatPenalty: 38, illegal: true, source: 'plug', blurb: 'Brutal close-range block clearer.' },
+  { id: 'smg', name: 'Compact SMG', kind: 'smg', damage: 48, maxAmmo: 18, ammoCost: 52, price: 980, resale: 560, heatPenalty: 40, illegal: true, source: 'plug', blurb: 'Fast spray, burns ammo quickly.' },
+  { id: 'arpistol', name: 'AR Pistol', kind: 'rifle', damage: 64, maxAmmo: 20, ammoCost: 65, price: 1450, resale: 840, heatPenalty: 48, illegal: true, source: 'plug', blurb: 'Maximum firepower · severe gun charge.' },
+];
+
+export const VEHICLE_CATALOG: VehicleDef[] = [
+  { id: 'sedan', name: 'Beat-Up Sedan', price: 620, resale: 360, speedBonus: 1, escapeBonus: 10, cloutBonus: 4, blurb: 'Dented bumper, gets you off corners.' },
+  { id: 'coupe', name: 'Tuned Coupe', price: 1280, resale: 760, speedBonus: 2, escapeBonus: 18, cloutBonus: 12, blurb: 'Quick pull away from precinct lights.' },
+  { id: 'van', name: 'Utility Van', price: 1550, resale: 940, speedBonus: 1, escapeBonus: 12, cloutBonus: 8, blurb: 'Extra stash space & quiet delivery runs.' },
+  { id: 'suv', name: 'Luxury SUV', price: 2900, resale: 1850, speedBonus: 2, escapeBonus: 20, cloutBonus: 24, blurb: 'Tinted glass across suburbs & downtown.' },
+  { id: 'sports', name: 'Midnight Sports Car', price: 4800, resale: 3100, speedBonus: 3, escapeBonus: 28, cloutBonus: 40, blurb: 'Loud exhaust, unmatched escape speed.' },
+];
+
+export const PRISON_GANGS: Array<{ id: PrisonGangId; name: string; color: string; perk: string }> = [
+  { id: 'none', name: 'Independent', color: '#9896a3', perk: 'Low profile, zero yard backup' },
+  { id: 'south_yard', name: 'South Yard', color: '#b23a3a', perk: 'Heavy muscle · yard respect' },
+  { id: 'iron_block', name: 'Iron Block', color: '#4a7ba7', perk: 'Smuggling ties · better commissary' },
+  { id: 'east_pod', name: 'East Pod', color: '#2e8b57', perk: 'Tight loyalty · fewer shakedowns' },
+];
+
+export const PRISON_JOBS: Array<{ id: PrisonJobId; label: string; pay: number; behavior: number }> = [
+  { id: 'kitchen', label: 'Kitchen Line', pay: 28, behavior: 10 },
+  { id: 'laundry', label: 'Laundry Room', pay: 22, behavior: 12 },
+  { id: 'library', label: 'Law Library', pay: 18, behavior: 16 },
+];
+
+export const WORLD_NEWS_POOL: Array<{
+  scope: 'local' | 'world';
+  headline: string;
+  detail: string;
+  effectTag: string;
+  modifier: WorldNewsItem['modifier'];
+}> = [
+  { scope: 'local', headline: 'Summer Heatwave Traps City in 98°F Haze', detail: 'AC units buzz nonstop across Hood flats and tempers flare faster on every corner.', effectTag: '+stress / +tensions', modifier: 'heatwave' },
+  { scope: 'world', headline: 'Central Bank Hikes Interest Rates Again', detail: 'Clean savings deposits earn stronger monthly interest while borrowing tightens.', effectTag: '3% bank APY', modifier: 'rate_hike' },
+  { scope: 'local', headline: 'Precinct Launches Anti-Gang Taskforce', detail: 'Extra unmarked units patrol Downtown and Commercial strips after dark.', effectTag: 'sweep risk up', modifier: 'taskforce' },
+  { scope: 'world', headline: 'Independent Rap & Studio Streaming Boom', detail: 'Downtown studio gigs and mixtape sales surge across the region.', effectTag: 'studio & hustle +$', modifier: 'studio_boom' },
+  { scope: 'world', headline: 'Global Fuel Prices Hit 5-Year High', detail: 'Couriers spend more on gas, pushing cab fares and car boosts higher.', effectTag: 'car heat +', modifier: 'gas_spike' },
+  { scope: 'local', headline: 'East Elm Block Festival Draws Hundreds', detail: 'Music, food trucks, and quieter corners ease street stress citywide.', effectTag: '-stress / +food', modifier: 'festival' },
+  { scope: 'world', headline: 'Market Dip Triggers Layoff Rumors', detail: 'Property rents soften briefly while street cash feels tighter.', effectTag: 'economy -', modifier: 'recession' },
+  { scope: 'local', headline: 'Elders Call Temporary Corner Truce', detail: 'Rival tags slow down for the month as families honor memorial murals.', effectTag: 'calmer turf', modifier: 'truce' },
+];
+
+export const STREET_RANKS = [
+  { index: 0, title: 'Nobody', cloutReq: 0, taxBonus: 0 },
+  { index: 1, title: 'Runner', cloutReq: 25, taxBonus: 20 },
+  { index: 2, title: 'Soldier', cloutReq: 60, taxBonus: 45 },
+  { index: 3, title: 'Enforcer', cloutReq: 110, taxBonus: 80 },
+  { index: 4, title: 'Lieutenant', cloutReq: 175, taxBonus: 130 },
+  { index: 5, title: 'Shot Caller', cloutReq: 260, taxBonus: 220 },
+];
+
+export const EDUCATION_ORDER: Array<'none' | 'ged' | 'trade' | 'college' | 'law'> = [
+  'none',
+  'ged',
+  'trade',
+  'college',
+  'law',
+];
+
+export const EDUCATION_PROGRAMS: Array<{
+  id: 'ged' | 'trade' | 'college' | 'law';
+  label: string;
+  months: number;
+  tuitionPerMonth: number;
+  skillBoost: { key: 'tech' | 'business' | 'music' | 'law' | 'street'; amount: number };
+  blurb: string;
+}> = [
+  { id: 'ged', label: 'Night GED', months: 3, tuitionPerMonth: 35, skillBoost: { key: 'business', amount: 10 }, blurb: 'Baseline diploma · opens trade & clerk tracks.' },
+  { id: 'trade', label: 'Trade Cert', months: 5, tuitionPerMonth: 65, skillBoost: { key: 'tech', amount: 22 }, blurb: 'Hands-on auto, HVAC & repair license.' },
+  { id: 'college', label: 'Business / Tech Degree', months: 8, tuitionPerMonth: 110, skillBoost: { key: 'business', amount: 28 }, blurb: 'Unlocks IT, Real Estate & corporate pay.' },
+  { id: 'law', label: 'Law School JD', months: 10, tuitionPerMonth: 170, skillBoost: { key: 'law', amount: 35 }, blurb: 'Unlocks Defense Lawyer & stronger court appeals.' },
+];
+
+export const SKILL_META: Array<{ key: 'tech' | 'business' | 'music' | 'law' | 'street'; label: string; practiceCost: number; desc: string }> = [
+  { key: 'tech', label: 'Tech / Code', practiceCost: 20, desc: 'Boosts IT pay & bypasses traps.' },
+  { key: 'business', label: 'Business', practiceCost: 25, desc: 'Boosts rent negotiation & corporate jobs.' },
+  { key: 'music', label: 'Music', practiceCost: 15, desc: 'Boosts mixtape sales & studio gigs.' },
+  { key: 'law', label: 'Street Law', practiceCost: 25, desc: 'Improves trial defense & appeals.' },
+  { key: 'street', label: 'Street Smarts', practiceCost: 0, desc: 'Boosts turf hits, crimes & ambushes.' },
+];
+
+export const ZONE_LIVING_COST: Record<ZoneType, { rent: number; utils: number; propTax: number }> = {
+  hood: { rent: 85, utils: 25, propTax: 22 },
+  commercial: { rent: 150, utils: 40, propTax: 40 },
+  downtown: { rent: 245, utils: 60, propTax: 68 },
+  suburbs: { rent: 360, utils: 85, propTax: 95 },
+};
+
+export const JOBS: JobDef[] = [
+  { id: 'clerk', title: 'Corner Clerk', pay: 115, cloutReq: 0, maxHeat: 90, suit: false, glasses: false, tileLandmark: 'corner', vibe: 'Night register shifts' },
+  { id: 'barber', title: 'Apprentice Barber', pay: 155, cloutReq: 8, maxHeat: 75, suit: false, glasses: false, tileLandmark: 'barber', vibe: 'Steady fades & tips' },
+  { id: 'warehouse', title: 'Warehouse Hand', pay: 185, cloutReq: 10, maxHeat: 70, suit: false, glasses: false, tileLandmark: 'warehouse', vibe: 'Early forklift runs' },
+  { id: 'mechanic', title: 'Auto Mechanic', pay: 240, cloutReq: 15, maxHeat: 65, suit: false, glasses: false, tileLandmark: 'autoshop', vibe: 'Wrenches & clean bays', reqEdu: 'trade' },
+  { id: 'driver', title: 'Courier Driver', pay: 255, cloutReq: 25, maxHeat: 60, suit: false, glasses: false, tileLandmark: 'diner', vibe: 'Routes across four zones' },
+  { id: 'producer', title: 'Studio Producer', pay: 340, cloutReq: 45, maxHeat: 55, suit: false, glasses: true, tileLandmark: 'studio', vibe: 'Late beats & bookings', reqSkill: { key: 'music', min: 25 } },
+  { id: 'it', title: 'IT / Coding', pay: 440, cloutReq: 55, maxHeat: 35, suit: true, glasses: true, tileLandmark: 'bank', vibe: 'Remote tickets & clean pay', reqEdu: 'college', reqSkill: { key: 'tech', min: 25 }, cleanRecord: true },
+  { id: 'realtor', title: 'Real Estate Agent', pay: 560, cloutReq: 80, maxHeat: 30, suit: true, glasses: false, tileLandmark: 'mansion', vibe: 'Suburbs closings', reqEdu: 'college', reqSkill: { key: 'business', min: 25 }, cleanRecord: true },
+  { id: 'lawyer', title: 'Defense Lawyer', pay: 740, cloutReq: 110, maxHeat: 25, suit: true, glasses: true, tileLandmark: 'courthouse', vibe: 'Downtown court dockets', reqEdu: 'law', cleanRecord: true },
+  { id: 'entrepreneur', title: 'Entrepreneur', pay: 940, cloutReq: 160, maxHeat: 40, suit: true, glasses: false, tileLandmark: 'bank', vibe: 'Clean holding company', reqSkill: { key: 'business', min: 45 } },
+];
+
+export const DEFAULT_GANGS: Array<{
+  id: GangId;
+  name: string;
+  tag: string;
+  vibe: string;
+  color: string;
+  pattern: Gang['pattern'];
+  initiationType: Gang['initiationType'];
+}> = [
+  { id: 'g1', name: 'Violet Nine', tag: 'V9', vibe: 'Disciplined · commercial nights', color: '#7c5cbf', pattern: 'diag', initiationType: 'clout' },
+  { id: 'g2', name: 'Bone Crew', tag: 'BC', vibe: 'Old-school · quiet money', color: '#d8d4c8', pattern: 'dot', initiationType: 'vouch' },
+  { id: 'g3', name: 'Verde Block', tag: 'VB', vibe: 'Tight family · turf loyalists', color: '#2e8b57', pattern: 'cross', initiationType: 'vouch' },
+  { id: 'g4', name: 'Brick Row', tag: 'BR', vibe: 'Heavy hitters · high heat', color: '#b23a3a', pattern: 'slash', initiationType: 'jump_in' },
+  { id: 'g5', name: 'Steel Tide', tag: 'ST', vibe: 'Downtown runners · cars', color: '#4a7ba7', pattern: 'grid', initiationType: 'tax_run' },
+  { id: 'g6', name: 'Gold Crown', tag: 'GC', vibe: 'Flashy · pawn & dice', color: '#c8963e', pattern: 'ring', initiationType: 'tax_run' },
+];
+
+export const INITIATION_LABELS: Record<Gang['initiationType'], { name: string; req: string }> = {
+  jump_in: { name: 'Jump-In Fight', req: 'Survive a 2-on-1 brawl on their block' },
+  vouch: { name: 'Member Vouch', req: 'Hit +40 bond with an active member' },
+  clout: { name: 'Clout Trial', req: 'Reach 40+ clout and prove nerve' },
+  tax_run: { name: 'Tribute / Cut', req: 'Pay $180 hustle buy-in or own a whip' },
+};
+
+export const CITY_NAME_PRESETS = ['Port Marrow', 'East Camden', 'Alder Basin', 'Cinder Row', 'Brick Haven', 'New Harlow'];
+
+export const ZONE_META: Record<
+  ZoneType,
+  { label: string; ground: string; sidewalk: string; bldgTop: string; bldgLeft: string; bldgRight: string }
+> = {
+  hood: { label: 'Hood', ground: '#1d181a', sidewalk: '#292326', bldgTop: '#332629', bldgLeft: '#241b1e', bldgRight: '#181214' },
+  commercial: { label: 'Commercial', ground: '#1c1b18', sidewalk: '#2a2822', bldgTop: '#353129', bldgLeft: '#26231d', bldgRight: '#191714' },
+  downtown: { label: 'Downtown', ground: '#171c24', sidewalk: '#232b36', bldgTop: '#2c3544', bldgLeft: '#1e2530', bldgRight: '#141922' },
+  suburbs: { label: 'Suburbs', ground: '#15211a', sidewalk: '#222f27', bldgTop: '#28362e', bldgLeft: '#1c2620', bldgRight: '#131a16' },
+};
+
+export const NPC_TRAITS: NpcTrait[] = ['hothead', 'loyal', 'paranoid', 'greedy', 'straight-edge'];
+
+export const TRAIT_QUOTES: Record<NpcTrait, Record<GrudgeTag, string[]>> = {
+  hothead: {
+    none: ['Somebody keeps stepping on the wrong toes around here.', 'Catch them slipping once, watch how fast it ends.'],
+    tension: ['Careful how you talk to me on this block.', 'We’re good for now, don’t push my button.'],
+    beef: ['You really want this smoke in broad daylight?', 'Keep walking before I flip this whole corner.'],
+    blood: ['Next time I see you it’s on sight.', 'Moving to the suburbs won’t save you from me.'],
+  },
+  loyal: {
+    none: ['Keep your head on a swivel this week. I got your back.', 'If rent gets tight, slide through before asking strangers.'],
+    tension: ['I had your back before, don’t make me regret it.', 'Just shoot straight with me.'],
+    beef: ['You broke code first, remember that.', 'Never thought I’d have to keep my distance from you.'],
+    blood: ['That crossed family lines.', 'Every door I held open for you is shut now.'],
+  },
+  paranoid: {
+    none: ['Unmarked sedans rolled past twice before noon.', 'Keep phones face down when we talk by the laundromat.'],
+    tension: ['Why you asking so many questions tonight?', 'Don’t bring heat near my stoop.'],
+    beef: ['I know you been moving sideways.', 'Stay off my street or assume I’m ready.'],
+    blood: ['I’m watching every alley until you’re gone.', 'Nobody sleeps easy after what you pulled.'],
+  },
+  greedy: {
+    none: ['Everything got a price tag in this city, even quiet.', 'Corner stores making double what they report.'],
+    tension: ['You owe me a little respect—or paper.', 'Don’t waste my time without an envelope.'],
+    beef: ['You messed with my bread. That costs extra.', 'Pay up or stop coming past this storefront.'],
+    blood: ['We collecting in full.', 'No toll high enough to squash this.'],
+  },
+  'straight-edge': {
+    none: ['Just tell me you’re staying off those corners.', 'Clean money sleeps better than street cash.'],
+    tension: ['I hear sirens near your name too much lately.', 'Don’t drag my house into whatever you’re running.'],
+    beef: ['I’m done covering for you. Grow up.', 'Keep that nonsense away from this door.'],
+    blood: ['You’re dead to this roof.', 'Even after county, I won’t forgive that.'],
+  },
+};
+
+export const RUMOR_POOL = [
+  'Heard Violet Nine is eyeing the corner behind the laundromat.',
+  'Precinct doubled night cruisers around Downtown after midnight.',
+  'Black-market plugs dropped .38s and 9mms behind the freight alley.',
+  'Bone Crew lost a runner to county on a traffic stop.',
+  'Clinic doctor does quiet ancestry tests no questions asked.',
+  'Goldline Pawn pays cash for blades and bats, zero ID check.',
+  'Word says the Courthouse docket is backed up four months.',
+  'Suburbs stay peaceful, unless a blood rival tracks your plates.',
+];

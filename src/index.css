@@ -1,0 +1,73 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --bg-void: #0a0a0c;
+  --bg-panel: #141418;
+  --bg-elevated: #1e1e24;
+  --border-crisp: #262630;
+  --text-primary: #ecebe4;
+  --text-secondary: #9896a3;
+  --text-muted: #6c6a76;
+  --gang-purple: #7c5cbf;
+  --gang-bone: #d8d4c8;
+  --gang-emerald: #2e8b57;
+  --gang-brick: #b23a3a;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-void);
+  color: var(--text-primary);
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+.font-pixel {
+  font-family: "VT323", "JetBrains Mono", ui-monospace, monospace;
+  letter-spacing: 0.03em;
+}
+
+.pixelated {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom sleek OLED scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0a0a0c;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #262630;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #3a3a48;
+}
+
+/* Tactile focus visibility */
+button:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 1px solid #d8d4c8;
+  outline-offset: 1px;
+}
