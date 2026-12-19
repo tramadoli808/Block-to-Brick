@@ -3,14 +3,6 @@ import { LocateFixed, Minus, Plus } from 'lucide-react';
 import { GRID_SIZE, ZONE_META } from '../game/data';
 import type { GameSettings, Gang, GangId, MemorialRecord, PendingAmbush, PlayerState, Tile } from '../game/types';
 
-function shiftHex(hex: string, amt: number): string {
-  const n = parseInt(hex.replace('#', ''), 16);
-  const r = Math.max(0, Math.min(255, ((n >> 16) & 255) + amt));
-  const g = Math.max(0, Math.min(255, ((n >> 8) & 255) + amt));
-  const b = Math.max(0, Math.min(255, (n & 255) + amt));
-  return `#${((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1)}`;
-}
-
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
@@ -597,7 +589,7 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
             ctx.fill();
           }
 
-          // Owned property upgrade visuals (Lvl 1 steel door, Lvl 2 blinking cam, Lvl 3 fence lights)
+          // Owned property upgrade visuals (Lvl 1 steel door, Lvl 2 blinking cam, Lvl 3 fence lights, Business Front sign)
           if (tile.owner === 'player') {
             if (tile.upgradeLevel >= 1) {
               ctx.fillStyle = '#9aa1ad';
@@ -612,6 +604,17 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
               ctx.lineWidth = 1;
               ctx.strokeRect(sx - bw * 0.9, cy - 2 * zoom, bw * 1.8, 3 * zoom);
             }
+            if (tile.isFront) {
+              ctx.fillStyle = '#6fa2d4';
+              ctx.fillRect(sx - bw * 0.45, cy - h - 2.5 * zoom, bw * 0.9, 2.2 * zoom);
+            }
+          }
+
+          if (gang?.cavalryActive && pulse > 0.4) {
+            ctx.fillStyle = '#d96363';
+            ctx.beginPath();
+            ctx.arc(sx - bw * 0.55, cy - h - 2 * zoom, 2.2 * zoom, 0, Math.PI * 2);
+            ctx.fill();
           }
 
           // Short crisp landmark label on roof

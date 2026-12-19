@@ -1,7 +1,7 @@
 import React from 'react';
 import { BookOpen, GraduationCap, HeartPulse, Landmark, Receipt, ShieldCheck } from 'lucide-react';
 import { EDUCATION_PROGRAMS, SKILL_META } from '../game/data';
-import { computeMonthlyBills, defaultSkills, meetsEducation } from '../game/lifeSim';
+import { computeMonthlyBills, defaultSkills, getLoanCap, getPrimaryCommittedPartner, meetsEducation } from '../game/lifeSim';
 import type { EducationLevel, GameState, HealthConditionId, SkillKey } from '../game/types';
 
 interface SelfLifeTabProps {
@@ -29,6 +29,9 @@ export const SelfLifeTab: React.FC<SelfLifeTabProps> = ({
   const conds = p.conditions ?? [];
   const kids = state.npcs.filter((n) => n.alive && n.isChild);
   const spouse = state.npcs.find((n) => n.alive && n.married);
+  const committed = getPrimaryCommittedPartner(state);
+  const affairsCount = state.npcs.filter((n) => n.alive && n.affairWithPlayer && n.id !== committed?.id).length;
+  const loanCap = getLoanCap(state);
 
   return (
     <div className="space-y-4">
@@ -43,7 +46,9 @@ export const SelfLifeTab: React.FC<SelfLifeTabProps> = ({
           </div>
           <div className="divide-y divide-[#262632] text-[11px] tabular-nums">
             <div className="flex justify-between py-1">
-              <span className="text-[#9896a3]">{bills.ownsHome ? 'Property Tax' : 'Rent'}</span>
+              <span className="text-[#9896a3]">
+                {bills.ownsHome ? 'Property Tax' : p.rentedTileId && p.homeTileId === p.rentedTileId ? 'Rent (Leased)' : 'Rent'}
+              </span>
               <span className="text-[#ecebe4]">${bills.housing}</span>
             </div>
             <div className="flex justify-between py-1">
@@ -71,6 +76,17 @@ export const SelfLifeTab: React.FC<SelfLifeTabProps> = ({
           <div className="text-[10px] text-[#6c6a76]">
             {spouse ? `Spouse ${spouse.name} adds +$110–200/mo household support.` : 'No spouse income yet.'} · {kids.length} kid{kids.length === 1 ? '' : 's'}
           </div>
+          {committed && (
+            <div className="text-[10px] text-[#9896a3]">
+              Partner: <span className="text-[#ecebe4]">{committed.name}</span>
+              {(committed.suspicion ?? 0) > 0 && (
+                <span className={(committed.suspicion ?? 0) >= 60 ? 'ml-2 text-[#d96363] font-semibold' : 'ml-2 text-[#c8963e]'}>
+                  Suspicion {committed.suspicion}%
+                </span>
+              )}
+              {affairsCount > 0 && <span className="ml-2 text-[#d96363]">· {affairsCount} side affair{affairsCount === 1 ? '' : 's'}</span>}
+            </div>
+          )}
         </section>
 
         {/* Loans & Criminal Record */}
@@ -84,7 +100,9 @@ export const SelfLifeTab: React.FC<SelfLifeTabProps> = ({
                 Debt ${p.loanDebt ?? 0}
               </span>
             </div>
-            <p className="mt-0.5 text-[10px] text-[#9896a3]">3% monthly interest · $2,500 cap</p>
+            <p className="mt-0.5 text-[10px] text-[#9896a3]">
+              3% monthly interest · ${loanCap} cap{(p.debtMonths ?? 0) > 0 ? ` · ${p.debtMonths}m overdue` : ''}
+            </p>
             <div className="mt-2 grid grid-cols-2 gap-1.5">
               <button type="button" onClick={() => onLoan('borrow', 300)} className="h-8 border border-[#6fa2d4] bg-[#141d26] text-[10px] text-[#ecebe4]">
                 Borrow $300
@@ -95,7 +113,7 @@ export const SelfLifeTab: React.FC<SelfLifeTabProps> = ({
               <button type="button" onClick={() => onLoan('repay', 200)} className="h-8 border border-[#2e8b57] bg-[#132118] text-[10px] text-[#4fb477]">
                 Pay $200
               </button>
-              <button type="button" onClick={() => onLoan('repay', 2500)} className="h-8 border border-[#2e8b57] bg-[#132118] text-[10px] text-[#4fb477]">
+              <button type="button" onClick={() => onLoan('repay', Math.max(100, p.loanDebt ?? 0))} className="h-8 border border-[#2e8b57] bg-[#132118] text-[10px] text-[#4fb477]">
                 Pay All Debt
               </button>
             </div>

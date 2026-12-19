@@ -37,6 +37,18 @@ export const PrisonConsole: React.FC<PrisonConsoleProps> = ({ state, onAction, h
   const emergencyTriage = p.hp <= 45;
   const solitaryEmergency = p.hp <= 30;
   const crisisPsych = p.stress >= 70;
+  const isIron = pr.gangId === 'iron_block';
+  const foodCost = isIron ? 11 : 15;
+  const freshCost = isIron ? 8 : 12;
+  const rehabCost = isIron ? 16 : 20;
+  const gangPerkLabel =
+    pr.gangId === 'south_yard'
+      ? 'South Yard (+gym/fight)'
+      : pr.gangId === 'iron_block'
+        ? 'Iron Block (-$4 comm)'
+        : pr.gangId === 'east_pod'
+          ? 'East Pod (+behavior/$8)'
+          : null;
 
   const handleEscapeClick = () => {
     if (state.settings.confirmDangerous && !confirmEscape) {
@@ -79,6 +91,7 @@ export const PrisonConsole: React.FC<PrisonConsoleProps> = ({ state, onAction, h
             <p className="text-[11px] text-[#9896a3]">
               {p.name} · Commissary <span className="text-[#4fb477] tabular-nums">${pr.commissaryBalance}</span>
               {pr.hasShank && <span className="ml-2 text-[#d6a754]">· Shank hidden</span>}
+              {gangPerkLabel && <span className="ml-2 text-[#a385e0]">· {gangPerkLabel}</span>}
             </p>
             {inSolitary && (
               <div className="flex items-center gap-1.5 border border-[#b23a3a] bg-[#241313] px-2 py-1 text-[10px] text-[#e08282]">
@@ -198,19 +211,19 @@ export const PrisonConsole: React.FC<PrisonConsoleProps> = ({ state, onAction, h
           </button>
           <button
             type="button"
-            disabled={inSolitary || activeInjuries.length === 0 || pr.commissaryBalance < 20}
+            disabled={inSolitary || activeInjuries.length === 0 || pr.commissaryBalance < rehabCost}
             onClick={() => onAction('infirmary_rehab')}
             className="flex items-center gap-1.5 border border-[#c8963e]/70 bg-[#211a10] p-2 text-left text-[11px] text-[#ecebe4] disabled:opacity-40"
           >
             <Wrench className="h-3.5 w-3.5 shrink-0 text-[#d6a754]" />
-            <span className="truncate">Brace &amp; Rehab ($20)</span>
+            <span className="truncate">Brace &amp; Rehab (${rehabCost})</span>
           </button>
         </div>
       </div>
 
       {/* Yard & Commissary Actions */}
       <div className="border border-[#262632] bg-[#111115] p-3 space-y-2">
-        <div className="text-[10px] uppercase tracking-wider text-[#9896a3]">Pod & Yard Actions</div>
+        <div className="text-[10px] uppercase tracking-wider text-[#9896a3]">Pod &amp; Yard Actions</div>
         <div className="grid grid-cols-2 gap-1.5">
           <button
             type="button"
@@ -232,21 +245,21 @@ export const PrisonConsole: React.FC<PrisonConsoleProps> = ({ state, onAction, h
           </button>
           <button
             type="button"
-            disabled={inSolitary || pr.commissaryBalance < 15}
+            disabled={inSolitary || pr.commissaryBalance < foodCost}
             onClick={() => onAction('commissary_food')}
             className="flex items-center gap-1.5 border border-[#262632] bg-[#18181f] p-2 text-left text-[11px] text-[#ecebe4] disabled:opacity-40"
           >
             <ShoppingBag className="h-3.5 w-3.5 shrink-0 text-[#6fa2d4]" />
-            <span className="truncate">Ramen & Food ($15)</span>
+            <span className="truncate">Ramen &amp; Food (${foodCost})</span>
           </button>
           <button
             type="button"
-            disabled={inSolitary || pr.commissaryBalance < 12}
+            disabled={inSolitary || pr.commissaryBalance < freshCost}
             onClick={() => onAction('commissary_fresh')}
             className="flex items-center gap-1.5 border border-[#262632] bg-[#18181f] p-2 text-left text-[11px] text-[#ecebe4] disabled:opacity-40"
           >
             <ShoppingBag className="h-3.5 w-3.5 shrink-0 text-[#a385e0]" />
-            <span className="truncate">Fresh Pack ($12)</span>
+            <span className="truncate">Fresh Pack (${freshCost})</span>
           </button>
         </div>
       </div>

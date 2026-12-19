@@ -85,6 +85,8 @@ import {
   createNewGameState,
   createNpc,
   createRng,
+  damageActiveVehicle,
+  damageCarryWeapon,
   executeLifeActivity,
   executePrisonAction,
   executeRelationshipAction,
@@ -95,13 +97,18 @@ import {
   generateInitialNpcs,
   getCarryWeapon,
   getDisplayRank,
+  getKarmaPrice,
   getRelationshipActionRule,
   loadSavedGame,
   nameFromHeritage,
   playGambling,
   pronouns,
+  reclaimImpound,
+  recordDeath,
   RELATIONSHIP_ACTIONS,
   reloadWeapon,
+  repairVehicle,
+  repairWeapon,
   resolveCourtTrial,
   resolveEventChoiceState,
   sameTimelineNewRun,
@@ -110,15 +117,20 @@ import {
   sellWeapon,
   setCarryWeapon,
   stepDownFromGang,
+  togglePropertyFront,
+  tuneVehicle,
   uid,
 } from './game/engine';
 import type { LifeActivityId, PrisonActionId } from './game/engine';
-import { ensureGangRoster, meetNewGangMember, runGangOperation } from './game/gangOps';
+import { ensureGangRoster, meetNewGangMember, runGangOperation, type GangOpId } from './game/gangOps';
 import {
   checkJobEligibility,
   enrollProgram,
   expungeRecord,
+  launderCash,
   practiceSkill,
+  rentResidentialProperty,
+  sellProperty,
   takeOrPayLoan,
   treatCondition,
 } from './game/lifeSim';
@@ -219,7 +231,7 @@ export default function App() {
   const [selectedTileId, setSelectedTileId] = useState<string | null>(state.player.homeTileId || '1,1');
   const [selectedNpcId, setSelectedNpcId] = useState<string | null>(null);
   const [feedFilter, setFeedFilter] = useState<'all' | FeedCategory>('all');
-  const [peopleFilter, setPeopleFilter] = useState<'all' | NpcGroup>('all');
+  const [peopleFilter, setPeopleFilter] = useState<'all' | NpcGroup | 'prison'>('all');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [remindersOpen, setRemindersOpen] = useState(false);
   const [focusRequest, setFocusRequest] = useState<{ col: number; row: number; nonce: number } | null>(null);
@@ -298,7 +310,10 @@ export default function App() {
   );
   const carryWeapon = useMemo(() => getCarryWeapon(state), [state]);
   const activeVehicle = useMemo(
-    () => (state.player.activeVehicleId ? state.player.vehicles.find((v) => v.id === state.player.activeVehicleId) ?? null : null),
+    () =>
+      state.player.activeVehicleId
+        ? state.player.vehicles.find((v) => v.id === state.player.activeVehicleId && !v.impounded) ?? null
+        : null,
     [state.player.vehicles, state.player.activeVehicleId]
   );
   const reminders = useMemo(() => computeReminders(state), [state]);
@@ -306,10 +321,11 @@ export default function App() {
     () =>
       state.properties.reduce((sum, prop) => {
         const recMod = state.city.activeModifier === 'recession' ? 0.88 : 1;
+        const bizRentMod = 1 + Math.min(0.45, (state.player.skills?.business ?? 0) * 0.0045);
         const mult = prop.upgradeLevel === 0 ? 1 : prop.upgradeLevel === 1 ? 1.3 : prop.upgradeLevel === 2 ? 1.65 : 2.1;
-        return sum + Math.round(prop.rent * mult * recMod);
+        return sum + Math.round(prop.rent * mult * recMod * bizRentMod);
       }, 0),
-    [state.properties, state.city.activeModifier]
+    [state.properties, state.city.activeModifier, state.player.skills?.business]
   );
   const displayRank = useMemo(() => getDisplayRank(state), [state]);
 
@@ -535,8 +551,9 @@ export default function App() {
         }
         setToast(`Arrived · ${nextTile?.label ?? ''}`);
       } else {
-        const vehSpeed = curr.player.vehicles.find((v) => v.id === curr.player.activeVehicleId)?.speedBonus ?? 0;
-        const delay = curr.player.hasCar ? Math.max(75, 130 - vehSpeed * 18) : 190;
+        const activeVeh = curr.player.vehicles.find((v) => v.id === curr.player.activeVehicleId && !v.impounded);
+        const vehSpeed = activeVeh?.speedBonus ?? 0;
+        const delay = activeVeh || curr.player.hasCar ? Math.max(75, 130 - vehSpeed * 18) : 190;
         transitTimerRef.current = window.setTimeout(() => step(rest), delay);
       }
     };
@@ -575,7 +592,7 @@ export default function App() {
       const p = next.player;
       const g = next.gangs.find((x) => x.id === a.gangId);
       const w = getCarryWeapon(next);
-      const v = next.player.vehicles.find((x) => x.id === p.activeVehicleId) ?? null;
+      const v = next.player.vehicles.find((x) => x.id === p.activeVehicleId && !x.impounded) ?? null;
       const deltas: StatDelta[] = [];
       let title = '';
       let body = '';
@@ -586,14 +603,16 @@ export default function App() {
         const hasLoaded = w && (w.maxAmmo === 0 || w.ammo > 0);
         const wepBonus = hasLoaded ? Math.min(0.32, w.damage * 0.0055) : 0;
         if (w && w.maxAmmo > 0 && w.ammo > 0) w.ammo -= 1;
+        const wear = damageCarryWeapon(next, 7, () => Math.random());
 
-        const win = Math.random() < clamp(0.42 + p.clout * 0.003 + wepBonus + perc.fightBonus + (v ? 0.06 : 0), 0.25, 0.92);
+        const win = !wear.jammed && Math.random() < clamp(0.42 + p.clout * 0.003 + wepBonus + perc.fightBonus + (v ? 0.06 : 0), 0.25, 0.92);
         const dmg = win ? Math.max(3, 10 + Math.floor(Math.random() * 12) - (hasLoaded ? 5 : 0)) : 22 + Math.floor(Math.random() * 18);
         p.hp = clamp(p.hp - dmg, 0, p.maxHp);
         p.bruises = Math.min(3, p.bruises + 1);
         if (p.hp < 55 && p.scars < 3) p.scars += 1;
         p.heat = clamp(p.heat + 16 + (w?.illegal ? 8 : 0), 0, 100);
         deltas.push({ label: `-${dmg} hp`, tone: 'neg' }, { label: `+${16 + (w?.illegal ? 8 : 0)} heat`, tone: 'heat' });
+        if (wear.broke && wear.name) deltas.push({ label: `${wear.name} broke`, tone: 'neg' });
         if (win) {
           const cash = 55 + Math.floor(Math.random() * 65);
           p.cash += cash;
@@ -612,8 +631,10 @@ export default function App() {
             p.injuries.push(inj);
             deltas.push({ label: `injured: ${inj.label}`, tone: 'neg' });
           }
-          title = `Dropped on ${a.location}`;
-          body = `${a.attackerName}'s crew overwhelmed you fast and sent you stumbling back a block.`;
+          title = wear.jammed ? `${wear.name ?? 'Weapon'} Jammed on ${a.location}` : `Dropped on ${a.location}`;
+          body = wear.jammed
+            ? `Your ${wear.name ?? 'piece'} locked up mid-draw and ${a.attackerName}'s crew shoved you back a block.`
+            : `${a.attackerName}'s crew overwhelmed you fast and sent you stumbling back a block.`;
           deltas.push({ label: 'retreated', tone: 'neg' });
         }
         if (g) {
@@ -635,6 +656,7 @@ export default function App() {
         p.tileCol = a.prevCol;
         p.tileRow = a.prevRow;
         p.food = clamp(p.food - 8, 0, 100);
+        if (v) damageActiveVehicle(next, 6);
         const scrapeChance = clamp(0.42 + perc.fleePenalty - (v ? v.escapeBonus * 0.012 : 0), 0.08, 0.85);
         const scrape = Math.random() < scrapeChance ? 9 : 0;
         p.hp = clamp(p.hp - scrape, 0, p.maxHp);
@@ -682,6 +704,7 @@ export default function App() {
       if (p.hp <= 0) {
         p.dead = true;
         p.causeOfDeath = `Killed in an ambush by ${a.gangName} at ${a.location}`;
+        recordDeath(next);
       }
 
       next.pendingAmbush = null;
@@ -804,6 +827,48 @@ export default function App() {
       }
       return next;
     });
+  };
+
+  const handleToggleFront = (tileId: string) => {
+    const res = togglePropertyFront(state, tileId);
+    setState(res.state);
+    setToast(res.msg);
+    playSfx(res.ok ? 'milestone' : 'click', state.settings.muted);
+  };
+
+  const handleSellProperty = (tileId: string) => {
+    const res = sellProperty(state, tileId);
+    setState(res.state);
+    setToast(res.msg);
+    playSfx(res.ok ? 'coin' : 'click', state.settings.muted);
+  };
+
+  const handleRentTile = (tile: Tile) => {
+    const res = rentResidentialProperty(state, tile.id);
+    setState(res.state);
+    setToast(res.msg);
+    playSfx(res.ok ? 'milestone' : 'click', state.settings.muted);
+  };
+
+  const handleLaunderCash = (amount: number, atLaundromatTile = false) => {
+    const res = launderCash(state, amount, atLaundromatTile);
+    setState(res.state);
+    setToast(res.msg);
+    playSfx(res.ok ? 'coin' : 'click', state.settings.muted);
+  };
+
+  const handleTuneVehicle = (vehicleId: string) => {
+    const res = tuneVehicle(state, vehicleId);
+    setState(res.state);
+    setToast(res.msg);
+    playSfx(res.ok ? 'milestone' : 'click', state.settings.muted);
+  };
+
+  const handleReclaimImpound = (vehicleId: string) => {
+    const res = reclaimImpound(state, vehicleId);
+    setState(res.state);
+    setToast(res.msg);
+    playSfx(res.ok ? 'coin' : 'click', state.settings.muted);
   };
 
   const handleMoveHome = (tile: Tile) => {
@@ -1047,7 +1112,8 @@ export default function App() {
       if (mode === 'deposit') {
         const amt = Math.min(next.player.cash, amount);
         if (amt <= 0) return prev;
-        const fee = next.player.heat > 40 ? Math.round(amt * 0.12) : 0;
+        const hasFront = next.properties.some((pr) => pr.isFront);
+        const fee = !hasFront && next.player.heat > 40 ? Math.round(amt * 0.12) : 0;
         next.player.cash -= amt;
         next.player.bank += amt - fee;
         next.feed.unshift({
@@ -1056,9 +1122,13 @@ export default function App() {
           month: next.month,
           year: next.timeline_year,
           category: 'money',
-          title: fee > 0 ? 'Cleaned & Deposited Cash' : 'Deposited at First Civic Bank',
+          title: hasFront ? 'Cleaned Deposit via Business Front' : fee > 0 ? 'Cleaned & Deposited Cash' : 'Deposited at First Civic Bank',
           location: 'First Civic Bank',
-          body: fee > 0 ? `Ran $${amt} quietly through business receipts (-$${fee} cut).` : `Moved $${amt} safely into checking.`,
+          body: hasFront
+            ? `Deposited $${amt} smoothly under your Business Front receipts — $0 laundering fee.`
+            : fee > 0
+              ? `Ran $${amt} quietly through side receipts (-$${fee} cut).`
+              : `Moved $${amt} safely into checking.`,
           deltas: [{ label: `+$${amt - fee} bank`, tone: 'blue' }],
         });
       } else {
@@ -1104,6 +1174,11 @@ export default function App() {
         const dmg = Math.random() < 0.45 ? 12 : 0;
         p.hp = clamp(p.hp - dmg, 0, p.maxHp);
         if (dmg > 0) p.bruises = Math.min(3, p.bruises + 1);
+        if (p.hp <= 0) {
+          p.dead = true;
+          p.causeOfDeath = `Killed spinning ${gang.name} turf on ${tile.label}`;
+          recordDeath(next);
+        }
       }
       next.feed.unshift({
         id: uid('f'),
@@ -1127,24 +1202,20 @@ export default function App() {
     playSfx(res.ok ? 'milestone' : 'click', state.settings.muted);
   };
 
-  const handleGangOp = (
-    op:
-      | 'request_mission'
-      | 'execute_mission'
-      | 'hit_turf'
-      | 'collect_cut'
-      | 'donate_treasury'
-      | 'cool_heat'
-      | 'challenge_leader'
-      | 'truce'
-      | 'declare_beef',
-    targetGangId?: GangId
-  ) => {
-    const res = runGangOperation(state, op, targetGangId);
+  const handleGangOp = (op: GangOpId, targetGangId?: GangId, targetNpcId?: string) => {
+    const res = runGangOperation(state, op, targetGangId, targetNpcId);
     setState(res.state);
     setToast(res.msg);
     playSfx(
-      res.ok ? (op === 'hit_turf' || op === 'execute_mission' || op === 'challenge_leader' ? 'hit' : 'coin') : 'click',
+      res.ok
+        ? op === 'hit_turf' ||
+          op === 'execute_mission' ||
+          op === 'challenge_leader' ||
+          op === 'order_crew_hit' ||
+          op === 'call_cavalry'
+          ? 'hit'
+          : 'coin'
+        : 'click',
       state.settings.muted
     );
   };
@@ -1210,7 +1281,7 @@ export default function App() {
       if (rule.reason) setToast(rule.reason);
       return;
     }
-    if (action === 'intro') {
+    if (action === 'intro' && npc.grudge !== 'beef' && npc.grudge !== 'blood') {
       const res = introduceThroughNpc(state, npc.id, createNpc);
       setState(res.state);
       setToast(res.msg);
@@ -1248,11 +1319,18 @@ export default function App() {
   const handleLifeActivity = (act: LifeActivityId) => {
     const updated = executeLifeActivity(state, act);
     if (updated === state) {
-      setToast('Not enough cash for that activity.');
+      setToast('Action unavailable — check cash, crew/front status, or skill needs.');
       return;
     }
     setState(updated);
-    playSfx(act === 'burglary' || act === 'boost_car' ? 'ambush' : act === 'delivery' || act === 'mixtape' ? 'coin' : 'click', state.settings.muted);
+    playSfx(
+      act === 'burglary' || act === 'boost_car' || act === 'card_skimming'
+        ? 'ambush'
+        : act === 'delivery' || act === 'mixtape' || act === 'crypto_flip' || act === 'front_skim'
+          ? 'coin'
+          : 'click',
+      state.settings.muted
+    );
   };
 
   const handleGambling = (game: 'dice' | 'blackjack' | 'lottery', amt: number) => {
@@ -1733,6 +1811,10 @@ export default function App() {
                     type="button"
                     onClick={() => {
                       setState((prev) => continueAsHeir(prev, h.id));
+                      setSelectedNpcId(null);
+                      setSelectedTileId('1,1');
+                      setSelfSubTab('profile');
+                      setFeedFilter('all');
                       setActiveTab('map');
                       playSfx('milestone', state.settings.muted);
                     }}
@@ -1751,6 +1833,10 @@ export default function App() {
               type="button"
               onClick={() => {
                 setState((prev) => sameTimelineNewRun(prev));
+                setSelectedNpcId(null);
+                setSelectedTileId('1,1');
+                setSelfSubTab('profile');
+                setFeedFilter('all');
                 setActiveTab('map');
                 playSfx('turn', state.settings.muted);
               }}
@@ -1775,7 +1861,11 @@ export default function App() {
   /* ---------------- FILTERED LISTS ---------------- */
 
   const filteredFeed = state.feed.filter((f) => feedFilter === 'all' || f.category === feedFilter);
-  const filteredNpcs = state.npcs.filter((n) => peopleFilter === 'all' || n.group === peopleFilter);
+  const filteredNpcs = state.npcs.filter((n) => {
+    if (peopleFilter === 'all') return true;
+    if (peopleFilter === 'prison') return n.alive && n.inPrison;
+    return n.group === peopleFilter;
+  });
 
   const renderTileInspector = (floating: boolean) => {
     if (!selectedTile) return null;
@@ -1806,6 +1896,8 @@ export default function App() {
             </span>
           ) : isOwned ? (
             <span className="shrink-0 text-[10px] font-semibold text-[#4fb477]">Owned L{selectedTile.upgradeLevel}</span>
+          ) : selectedTile.id === state.player.rentedTileId ? (
+            <span className="shrink-0 text-[10px] font-semibold text-[#6fa2d4]">Leased</span>
           ) : null}
         </div>
 
@@ -1851,6 +1943,52 @@ export default function App() {
                 <button type="button" disabled className="h-9 border border-[#262632] bg-[#0a0a0c] px-2 text-[11px] text-[#6c6a76]">
                   {isOwned ? 'Maxed L3' : 'City Tile'}
                 </button>
+              )}
+
+              {!isOwned &&
+                !selectedTile.isRoad &&
+                selectedTile.rent > 0 &&
+                selectedTile.id !== state.player.homeTileId &&
+                selectedTile.id !== state.player.rentedTileId &&
+                !['precinct', 'courthouse', 'bank', 'clinic', 'park', 'court'].includes(selectedTile.landmark ?? '') && (
+                  <button
+                    type="button"
+                    onClick={() => handleRentTile(selectedTile)}
+                    className="col-span-2 h-8 border border-[#6fa2d4] bg-[#141d26] px-2 text-[10px] font-medium text-[#ecebe4] tabular-nums"
+                  >
+                    Lease Unit (${Math.max(95, Math.round(selectedTile.rent * 1.45))}/mo)
+                  </button>
+                )}
+
+              {isOwned && prop && (
+                <>
+                  <button
+                    type="button"
+                    disabled={prop.isFront}
+                    onClick={() => handleToggleFront(selectedTile.id)}
+                    className={`col-span-2 h-8 border px-2 text-[10px] font-medium ${
+                      prop.isFront
+                        ? 'border-[#4a7ba7]/60 bg-[#121c26] text-[#6fa2d4]'
+                        : 'border-[#4a7ba7] bg-[#141d26] text-[#ecebe4] hover:border-[#6fa2d4]'
+                    }`}
+                  >
+                    {prop.isFront ? 'Business Front Active (-3 heat/mo · 0% deposit fee)' : 'Convert to Business Front ($180)'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSellProperty(selectedTile.id)}
+                    className="col-span-2 h-8 border border-[#5a2828] bg-[#1a1111] px-2 text-[10px] font-medium text-[#e08282] hover:border-[#d96363] tabular-nums"
+                  >
+                    Sell Property (+$
+                    {Math.round(
+                      (prop.purchasePrice +
+                        (prop.upgradeLevel === 1 ? 180 : prop.upgradeLevel === 2 ? 540 : prop.upgradeLevel === 3 ? 1080 : 0) +
+                        (prop.isFront ? 120 : 0)) *
+                        (0.8 + Math.min(0.2, (state.player.skills?.business ?? 8) * 0.0025))
+                    )}
+                    )
+                  </button>
+                </>
               )}
 
               {isOwned && !selectedTile.isHome && (
@@ -1925,23 +2063,168 @@ export default function App() {
                 </button>
               )}
 
-              {selectedTile.landmark === 'autoshop' && (
+              {selectedTile.landmark === 'autoshop' && (() => {
+                const impCar = state.player.vehicles.find((v) => v.impounded);
+                return (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('self');
+                        setSelfSubTab('assets');
+                      }}
+                      className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#4a7ba7] bg-[#141d26] text-[11px] text-[#6fa2d4]"
+                    >
+                      <Car className="h-3.5 w-3.5" /> Garage &amp; Vehicles
+                    </button>
+                    {activeVehicle && (activeVehicle.tuneLevel ?? 0) < 2 && (
+                      <button
+                        type="button"
+                        onClick={() => handleTuneVehicle(activeVehicle.id)}
+                        className="col-span-2 h-8 border border-[#c8963e] bg-[#211a10] text-[10px] font-medium text-[#d6a754]"
+                      >
+                        Tune {activeVehicle.name} S{(activeVehicle.tuneLevel ?? 0) + 1} ($220)
+                      </button>
+                    )}
+                    {impCar && (
+                      <button
+                        type="button"
+                        onClick={() => handleReclaimImpound(impCar.id)}
+                        className="col-span-2 h-8 border border-[#b23a3a] bg-[#1f1313] text-[10px] font-medium text-[#e08282]"
+                      >
+                        Reclaim Impounded {impCar.name} ($240)
+                      </button>
+                    )}
+                  </>
+                );
+              })()}
+
+              {selectedTile.landmark === 'laundromat' && (
+                <button
+                  type="button"
+                  onClick={() => handleLaunderCash(120, true)}
+                  className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#4a7ba7] bg-[#141d26] text-[11px] text-[#ecebe4]"
+                >
+                  <Sparkles className="h-3.5 w-3.5 text-[#6fa2d4]" /> Launder Street Cash ($120)
+                </button>
+              )}
+
+              {selectedTile.landmark === 'courthouse' && (
+                <button
+                  type="button"
+                  disabled={(state.player.criminalRecord?.length ?? 0) === 0}
+                  onClick={handleExpunge}
+                  className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#d6a754] bg-[#211a10] text-[11px] text-[#ecebe4] disabled:opacity-40"
+                >
+                  <Gavel className="h-3.5 w-3.5 text-[#d6a754]" />
+                  {(state.player.criminalRecord?.length ?? 0) > 0 ? 'Expunge Record ($650)' : 'Record Clean'}
+                </button>
+              )}
+
+              {selectedTile.landmark === 'bank' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => handleBankTransfer('deposit', 100)}
+                    className="h-8 border border-[#4a7ba7] bg-[#141d26] text-[10px] font-medium text-[#ecebe4]"
+                  >
+                    Deposit $100
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleLoan('borrow', 500)}
+                    className="h-8 border border-[#6fa2d4] bg-[#141d26] text-[10px] font-medium text-[#6fa2d4]"
+                  >
+                    Borrow $500
+                  </button>
+                </>
+              )}
+
+              {selectedTile.landmark === 'studio' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => handleLifeActivity('mixtape')}
+                    className="h-8 border border-[#7c5cbf] bg-[#1e182b] text-[10px] font-medium text-[#ecebe4]"
+                  >
+                    Cut Track / Mixtape
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handlePracticeSkill('music')}
+                    className="h-8 border border-[#4a7ba7] bg-[#141d26] text-[10px] font-medium text-[#6fa2d4]"
+                  >
+                    Train Music ($35)
+                  </button>
+                </>
+              )}
+
+              {selectedTile.landmark === 'court' && (
                 <button
                   type="button"
                   onClick={() => {
-                    setActiveTab('self');
-                    setSelfSubTab('assets');
+                    playSfx('click', state.settings.muted);
+                    setState((prev) => {
+                      const next = structuredClone(prev);
+                      if (!next.player.body) next.player.body = defaultBodyState();
+                      next.player.body.pending.arms = Number(((next.player.body.pending.arms ?? 0) + 0.6).toFixed(1));
+                      next.player.stress = clamp(next.player.stress - 10, 0, 100);
+                      next.player.food = clamp(next.player.food - 4, 0, 100);
+                      next.feed.unshift({
+                        id: uid('f'),
+                        turn: next.turn,
+                        month: next.month,
+                        year: next.timeline_year,
+                        category: 'life',
+                        title: 'Ran Full-Court at East Elm',
+                        location: 'East Elm Court',
+                        body: 'Played 3s on hot asphalt until streetlights hummed on.',
+                        deltas: [{ label: '-10 stress', tone: 'pos' }, { label: '+0.6 arms stim', tone: 'pos' }],
+                      });
+                      return next;
+                    });
+                    setToast('Ran pickup ball (-10 stress)');
                   }}
-                  className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#4a7ba7] bg-[#141d26] text-[11px] text-[#6fa2d4]"
+                  className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#4fb477] bg-[#132018] text-[11px] text-[#ecebe4]"
                 >
-                  <Car className="h-3.5 w-3.5" /> Garage &amp; Vehicles
+                  <Flame className="h-3.5 w-3.5 text-[#4fb477]" /> Shoot Pickup Ball (Free)
+                </button>
+              )}
+
+              {selectedTile.landmark === 'precinct' && (
+                <button
+                  type="button"
+                  onClick={() => handleLifeActivity('bribe_heat')}
+                  className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#c8963e] bg-[#211a10] text-[11px] text-[#d6a754]"
+                >
+                  <ShieldAlert className="h-3.5 w-3.5" /> Bribe Desk Sergeant ($130)
                 </button>
               )}
 
               {selectedTile.landmark === 'clinic' && (
-                <button type="button" onClick={handleDnaTest} className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#4a7ba7] bg-[#14202b] text-[11px] text-[#ecebe4]">
-                  <Dna className="h-3.5 w-3.5" /> DNA Ancestry Test ($160)
-                </button>
+                <>
+                  {!state.player.dnaTestDone && (
+                    <button type="button" onClick={handleDnaTest} className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#4a7ba7] bg-[#14202b] text-[11px] text-[#ecebe4]">
+                      <Dna className="h-3.5 w-3.5" /> DNA Ancestry Test ($160)
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleLifeActivity('doctor')}
+                    className="col-span-2 flex h-8 items-center justify-center gap-1 border border-[#4fb477] bg-[#132018] text-[10px] text-[#ecebe4]"
+                  >
+                    <Activity className="h-3.5 w-3.5 text-[#4fb477]" /> Full Checkup &amp; Meds (${getKarmaPrice(65, state.player.karma ?? 0, 'clean')})
+                  </button>
+                  {(state.player.injuries?.length ?? 0) > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => handleBodyAction('rehab_pt')}
+                      className="col-span-2 h-8 border border-[#4a7ba7] bg-[#141d26] text-[10px] text-[#6fa2d4]"
+                    >
+                      PT Injury Rehab ($140)
+                    </button>
+                  )}
+                </>
               )}
 
               {selectedTile.landmark === 'diner' && (
@@ -2146,7 +2429,7 @@ export default function App() {
 
               {feedSubTab === 'life' ? (
                 <>
-                  {state.pendingEvent && !state.prison && state.settings.eventPopupMode === 'inline' && (
+                  {state.pendingEvent && (!state.prison || state.pendingEvent.templateId.startsWith('auto_prison_')) && state.settings.eventPopupMode === 'inline' && (
                     <section className="border border-[#d8d4c8] bg-[#111115] p-4">
                       <div className="text-[10px] text-[#c8963e]">{state.pendingEvent.location}</div>
                       <h2 className="mt-0.5 text-sm font-semibold text-[#ecebe4]">{state.pendingEvent.title}</h2>
@@ -2341,11 +2624,15 @@ export default function App() {
                   {[
                     ['Barber', 1, 5],
                     ['Diner', 2, 5],
+                    ['Laundromat', 4, 5],
+                    ['Auto Shop', 5, 5],
                     ['Pawn/Armory', 5, 6],
                     ['Alley Plug', 5, 1],
-                    ['Auto Shop', 5, 5],
                     ['DNA Clinic', 4, 9],
                     ['Bank', 9, 2],
+                    ['Courthouse', 8, 5],
+                    ['Studio', 10, 4],
+                    ['Precinct', 8, 1],
                     ['Mansion', 9, 9],
                   ].map(([lbl, c, r]) => (
                     <button
@@ -2396,14 +2683,14 @@ export default function App() {
                     )}
                   </div>
                   <div className="flex flex-wrap gap-1">
-                    {(['all', 'family', 'homie', 'partner', 'crew', 'rival'] as const).map((g) => (
+                    {(['all', 'family', 'homie', 'partner', 'crew', 'rival', 'prison'] as const).map((g) => (
                       <button
                         key={g}
                         type="button"
                         onClick={() => setPeopleFilter(g)}
                         className={`h-7 border px-2 text-[10px] capitalize ${peopleFilter === g ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'}`}
                       >
-                        {g}
+                        {g === 'prison' ? 'In County' : g}
                       </button>
                     ))}
                   </div>
@@ -2460,6 +2747,9 @@ export default function App() {
                           <p className="mt-0.5 text-[10px] tabular-nums">
                             <span className={npc.bond >= 0 ? 'text-[#4fb477]' : 'text-[#d96363]'}>Bond {npc.bond > 0 ? `+${npc.bond}` : npc.bond}</span>
                             {npc.romance > 0 && <span className="ml-2 text-[#a385e0]">Rom {npc.romance}</span>}
+                            {npc.affairWithPlayer && <span className="ml-2 text-[#d96363]">Affair</span>}
+                            {npc.cheatedOnPlayer && <span className="ml-2 text-[#e08282]">Cheated</span>}
+                            {(npc.suspicion ?? 0) > 0 && <span className="ml-2 text-[#c8963e]">Susp {npc.suspicion}%</span>}
                           </p>
                         </div>
                       </button>
@@ -2504,6 +2794,9 @@ export default function App() {
                           <p className="mt-0.5 text-[10px] text-[#6c6a76]">
                             Grudge: {selectedNpc.grudge} ({selectedNpc.grudgeScore}/100) · HP {selectedNpc.hp}
                             {selectedNpc.inPrison ? ` · County (${selectedNpc.prisonMonths}m left)` : ''}
+                            {(selectedNpc.suspicion ?? 0) > 0 ? ` · Suspicion ${selectedNpc.suspicion}%` : ''}
+                            {selectedNpc.affairWithPlayer ? ' · Side Affair' : ''}
+                            {selectedNpc.cheatedOnPlayer ? ' · Cheated' : ''}
                           </p>
                         </div>
                       </div>
@@ -2535,7 +2828,7 @@ export default function App() {
                             ? 'Solitary lockdown — letters & status changes only.'
                             : 'Locked in County — phone calls, letters, and commissary requests only.'
                           : selectedNpc.inPrison
-                            ? `${selectedNpc.name} is inside County — visits, mail, and books only.`
+                            ? `${selectedNpc.name} is inside County — visits, mail, books, bail, and breakout options.`
                             : selectedNpc.age < 6
                               ? 'Young child — family care actions only.'
                               : 'Minor — limited age-appropriate actions only.'}
@@ -2713,21 +3006,22 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => {
-                              if (state.player.cash < 40) return setToast('Need $40.');
+                              const fee = getKarmaPrice(40, state.player.karma ?? 0, 'clean');
+                              if (state.player.cash < fee) return setToast(`Need $${fee}.`);
                               playSfx('click', state.settings.muted);
-                              setState((p) => ({ ...p, player: { ...p.player, cash: p.player.cash - 40, hp: clamp(p.player.hp + 30, 0, p.player.maxHp), bruises: 0 } }));
-                              setToast('Clinic patch up (+30 HP)');
+                              setState((p) => ({ ...p, player: { ...p.player, cash: p.player.cash - fee, hp: clamp(p.player.hp + 30, 0, p.player.maxHp), bruises: 0 } }));
+                              setToast(`Clinic patch up (+30 HP)`);
                             }}
                             className="flex h-9 items-center justify-center gap-1 border border-[#262632] bg-[#18181f] text-[#ecebe4]"
                           >
-                            <Activity className="h-3.5 w-3.5" /> Clinic ($40)
+                            <Activity className="h-3.5 w-3.5" /> Clinic (${getKarmaPrice(40, state.player.karma ?? 0, 'clean')})
                           </button>
                         </div>
 
-                        {/* Realistic Crews & Initiation Section (NO free toggle!) */}
+                        {/* Crews & Gang HQ Link (Deduplicated) */}
                         <div className="border-t border-[#262632] pt-3 space-y-2">
                           <div className="flex items-center justify-between">
-                            <span className="text-[11px] font-semibold text-[#d8d4c8]">Crews &amp; Initiation</span>
+                            <span className="text-[11px] font-semibold text-[#d8d4c8]">Street Crew Status</span>
                             {playerGang && (
                               <button
                                 type="button"
@@ -2746,34 +3040,24 @@ export default function App() {
                               Active lead: {state.player.activeInitiation.label}
                             </div>
                           )}
-                          <div className="space-y-1.5">
-                            {state.gangs.map((g) => {
-                              const isMember = state.player.gangId === g.id;
-                              const initInfo = INITIATION_LABELS[g.initiationType];
-                              return (
-                                <div key={g.id} className="flex items-center justify-between gap-2 border border-[#262632] bg-[#0a0a0c] p-2 text-[10px]">
-                                  <div className="min-w-0">
-                                    <div className="flex items-center gap-1.5 font-semibold text-[#ecebe4]">
-                                      <span className="h-2 w-2 shrink-0" style={{ backgroundColor: g.color }} />
-                                      <span>{g.name}</span>
-                                      <span className="text-[#6c6a76]">[{initInfo.name}]</span>
-                                    </div>
-                                    <div className="text-[9px] text-[#9896a3] truncate">{initInfo.req}</div>
-                                  </div>
-                                  {isMember ? (
-                                    <span className="shrink-0 font-semibold text-[#4fb477]">Flagged</span>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      onClick={() => handleAttemptJoinGang(g.id)}
-                                      className="h-7 shrink-0 border border-[#262632] bg-[#18181f] px-2 text-[10px] text-[#ecebe4] hover:border-[#d8d4c8]"
-                                    >
-                                      Apply
-                                    </button>
-                                  )}
-                                </div>
-                              );
-                            })}
+                          <div className="flex items-center justify-between gap-2 border border-[#262632] bg-[#0a0a0c] p-2.5 text-xs">
+                            <div className="min-w-0">
+                              <div className="font-semibold text-[#ecebe4]">
+                                {playerGang ? `${playerGang.name} [${playerGang.tag}]` : 'Independent / No Flag'}
+                              </div>
+                              <div className="text-[10px] text-[#9896a3]">
+                                {playerGang
+                                  ? `${STREET_RANKS[state.player.streetRankIndex]?.title ?? 'Runner'} · Missions, roster & diplomacy`
+                                  : 'Browse all 6 crews, initiation paths & vouches'}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setSelfSubTab('gang')}
+                              className="h-8 shrink-0 border border-[#7c5cbf] bg-[#1e182b] px-2.5 text-[11px] font-semibold text-[#ecebe4] hover:bg-[#2a223b]"
+                            >
+                              Open Gang HQ
+                            </button>
                           </div>
                         </div>
                       </section>
@@ -3138,15 +3422,22 @@ export default function App() {
                   {selfSubTab === 'actions' && (
                     <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                       <section className="border border-[#262632] bg-[#111115] p-4 space-y-2.5">
-                        <h3 className="text-xs font-semibold text-[#ecebe4]">Mind &amp; Health</h3>
+                        <div className="flex items-center justify-between">
+                          <h3 className="text-xs font-semibold text-[#ecebe4]">Mind, Health &amp; Heat Relief</h3>
+                          {(state.player.karma ?? 0) >= 25 && (
+                            <span className="text-[10px] text-[#4fb477]">Good Karma: -20% Medical/Legal</span>
+                          )}
+                        </div>
                         <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                           {(
                             [
-                              ['meditate', 'Meditate (Free)', '-22 stress · -4 heat'],
-                              ['doctor', 'Doctor ($65)', 'Full HP · clear bruises'],
-                              ['therapy', 'Therapy ($80)', 'Reset stress to 0'],
+                              ['meditate', 'Meditate (Free)', '-22 stress · -4 heat · +karma'],
+                              ['doctor', `Doctor ($${getKarmaPrice(65, state.player.karma ?? 0, 'clean')})`, 'Full HP · treats sickness & -1m injury'],
+                              ['therapy', `Therapy ($${getKarmaPrice(80, state.player.karma ?? 0, 'clean')})`, 'Reset stress to 0 · treats mind'],
                               ['gym', 'Ironhouse Gym ($20)', '+3 maxHP · -12 stress'],
                               ['club', 'Night Out ($40)', '-24 stress · +6 clout'],
+                              ['lay_low_clean', 'Lay Low Indoors ($35)', '-16 heat · -14 stress'],
+                              ['bribe_heat', 'Bribe Sergeant ($130)', '-28 heat · clear heat fast'],
                             ] as Array<[LifeActivityId, string, string]>
                           ).map(([id, title, sub]) => (
                             <button
@@ -3171,25 +3462,38 @@ export default function App() {
                       </section>
 
                       <section className="border border-[#262632] bg-[#111115] p-4 space-y-2.5">
-                        <h3 className="text-xs font-semibold text-[#d6a754]">Side Hustles &amp; Street Crime</h3>
+                        <div className="flex items-center justify-between">
+                          <h3 className="text-xs font-semibold text-[#d6a754]">Side Hustles &amp; Street Crime</h3>
+                          {(state.player.karma ?? 0) <= -25 && (
+                            <span className="text-[10px] text-[#d96363]">Dark Karma: -15% Plug Guns</span>
+                          )}
+                        </div>
                         <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                           {(
                             [
-                              ['delivery', 'Delivery Run', state.player.hasCar ? '+$95 (car)' : '+$55 courier'],
-                              ['mixtape', 'Sell Mixtape', 'Cash + 9 clout'],
-                              ['pickpocket', 'Pickpocket', 'Low risk · +8 heat'],
-                              ['shoplift', 'Shoplift Merch', 'Quick flip · +6 heat'],
-                              ['porch_pirate', 'Porch Pirate', 'Suburbs parcels'],
-                              ['burglary', 'Burglary', 'High haul · weapon helps'],
-                              ['boost_car', 'Boost a Whip', 'Big cut · high heat'],
-                            ] as Array<[LifeActivityId, string, string]>
-                          ).map(([id, title, sub]) => (
+                              ['delivery', 'Delivery Run', activeVehicle ? '+$95+ (car)' : '+$55 courier', true],
+                              ['mixtape', 'Sell Mixtape', 'Music skill · cash + 9 clout', true],
+                              ['street_race', 'Underground Race ($40)', activeVehicle ? 'Win $160+ · -10% car' : 'Requires active non-impounded car', Boolean(activeVehicle)],
+                              ['crypto_flip', 'Crypto Flip ($60)', 'Tech & Biz · volatile swing', state.player.cash >= 60],
+                              ['card_skimming', 'Clone ATM Cards', 'Tech skill · +$95+ · +14 heat', true],
+                              ['front_skim', 'Skim Front Books', state.properties.some((pr) => pr.isFront) || (state.player.skills?.business ?? 0) >= 25 ? '+$120+ · Business/Front' : 'Need Business Front or Biz 25+', state.properties.some((pr) => pr.isFront) || (state.player.skills?.business ?? 0) >= 25],
+                              ['pickpocket', 'Pickpocket', 'Low risk · +8 heat', true],
+                              ['shoplift', 'Shoplift Merch', 'Quick flip · +6 heat', true],
+                              ['porch_pirate', 'Porch Pirate', 'Suburbs parcels', true],
+                              ['drug_corner', 'Trap Corner', '$95+ · +Street Smarts', true],
+                              ['extortion', 'Shake Down Store', Boolean(carryWeapon || state.player.gangId || getPerceptionBonus(state.player).intimidateBonus >= 10) ? '$120+ · +18 heat' : 'Need weapon/crew/muscle', Boolean(carryWeapon || state.player.gangId || getPerceptionBonus(state.player).intimidateBonus >= 10)],
+                              ['burglary', 'Burglary', 'Tech & weapon help haul', true],
+                              ['boost_car', 'Boost a Whip', 'Tech helps · high heat', true],
+                              ['armored_heist', 'Armored Van Score', carryWeapon && carryWeapon.maxAmmo > 0 && (state.player.streetRankIndex >= 2 || state.player.clout >= 75 || (state.player.skills?.street ?? 0) >= 35) ? '$460–$850 · extreme heat' : 'Need gun + R2/75 clout', Boolean(carryWeapon && carryWeapon.maxAmmo > 0 && (state.player.streetRankIndex >= 2 || state.player.clout >= 75 || (state.player.skills?.street ?? 0) >= 35))],
+                            ] as Array<[LifeActivityId, string, string, boolean]>
+                          ).map(([id, title, sub, avail]) => (
                             <button
                               key={id}
                               type="button"
+                              disabled={!avail}
                               onClick={() => handleLifeActivity(id)}
-                              className={`flex flex-col items-start border p-2.5 text-left ${
-                                id === 'delivery' || id === 'mixtape'
+                              className={`flex flex-col items-start border p-2.5 text-left disabled:opacity-40 ${
+                                id === 'delivery' || id === 'mixtape' || id === 'street_race' || id === 'crypto_flip'
                                   ? 'border-[#262632] bg-[#0a0a0c] hover:border-[#4fb477]'
                                   : 'border-[#5a2828] bg-[#1a1111] hover:border-[#b23a3a]'
                               }`}
@@ -3265,6 +3569,8 @@ export default function App() {
                           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                             {state.player.weapons.map((w) => {
                               const carried = state.player.carryWeaponId === w.id;
+                              const dur = w.durability ?? 100;
+                              const repFee = getKarmaPrice(Math.max(15, Math.round((100 - dur) * 0.45)), state.player.karma ?? 0, 'clean');
                               return (
                                 <div key={w.id} className={`border p-3 text-xs ${carried ? 'border-[#d6a754] bg-[#1d1810]' : 'border-[#262632] bg-[#0a0a0c]'}`}>
                                   <div className="flex items-center justify-between gap-2">
@@ -3272,7 +3578,10 @@ export default function App() {
                                     <span className="text-[10px] uppercase text-[#d6a754]">{carried ? 'CARRY' : 'STASH'}</span>
                                   </div>
                                   <p className="mt-0.5 text-[10px] text-[#9896a3] tabular-nums">
-                                    DMG {w.damage} · {w.maxAmmo > 0 ? `Ammo ${w.ammo}/${w.maxAmmo}` : 'Melee'} · {w.illegal ? 'Illegal' : 'Legal'}
+                                    DMG {w.damage} · {w.maxAmmo > 0 ? `Ammo ${w.ammo}/${w.maxAmmo}` : 'Melee'} · Cond{' '}
+                                    <span className={dur < 30 ? 'text-[#d96363] font-semibold' : dur < 65 ? 'text-[#c8963e]' : 'text-[#4fb477]'}>
+                                      {dur}%{dur < 30 ? ' (Jam risk)' : ''}
+                                    </span>
                                   </p>
                                   <div className="mt-2 flex flex-wrap gap-1.5">
                                     <button
@@ -3299,6 +3608,20 @@ export default function App() {
                                         Reload (${w.ammoCost})
                                       </button>
                                     )}
+                                    {dur < 100 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          const r = repairWeapon(state, w.id);
+                                          setState(r.state);
+                                          setToast(r.msg);
+                                          playSfx(r.ok ? 'metal' : 'click', state.settings.muted);
+                                        }}
+                                        className="h-7 border border-[#c8963e] bg-[#211a10] px-2 text-[10px] text-[#d6a754]"
+                                      >
+                                        Repair (${repFee})
+                                      </button>
+                                    )}
                                     <button
                                       type="button"
                                       onClick={() => {
@@ -3307,7 +3630,7 @@ export default function App() {
                                       }}
                                       className="h-7 border border-[#2e8b57] bg-[#132118] px-2 text-[10px] text-[#4fb477]"
                                     >
-                                      Sell (${w.resale})
+                                      Sell (${Math.max(10, Math.round(w.resale * clamp(dur / 100, 0.35, 1)))})
                                     </button>
                                   </div>
                                 </div>
@@ -3320,32 +3643,40 @@ export default function App() {
                       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                         {(['pawn', 'plug'] as const).map((src) => (
                           <section key={src} className="border border-[#262632] bg-[#111115] p-4 space-y-2">
-                            <h3 className={`text-xs font-semibold ${src === 'plug' ? 'text-[#d96363]' : 'text-[#d6a754]'}`}>
-                              {src === 'plug' ? 'Back-Alley Plug (Illegal Firearms)' : 'Goldline Pawn Shop (Counter Melee)'}
-                            </h3>
+                            <div className="flex items-center justify-between gap-2">
+                              <h3 className={`text-xs font-semibold ${src === 'plug' ? 'text-[#d96363]' : 'text-[#d6a754]'}`}>
+                                {src === 'plug' ? 'Back-Alley Plug (Illegal Firearms)' : 'Goldline Pawn Shop (Counter Melee)'}
+                              </h3>
+                              {src === 'plug' && (state.player.karma ?? 0) <= -25 && (
+                                <span className="text-[10px] text-[#4fb477]">-15% Rep</span>
+                              )}
+                            </div>
                             <div className="space-y-1.5">
-                              {WEAPON_CATALOG.filter((w) => w.source === src).map((def) => (
-                                <div key={def.id} className="flex items-center justify-between gap-2 border border-[#262632] bg-[#0a0a0c] p-2.5 text-xs">
-                                  <div className="min-w-0">
-                                    <div className="font-semibold text-[#ecebe4]">{def.name}</div>
-                                    <div className="text-[10px] text-[#9896a3] truncate">
-                                      DMG {def.damage}{def.maxAmmo > 0 ? ` · ${def.maxAmmo}rd` : ''} · {def.blurb}
+                              {WEAPON_CATALOG.filter((w) => w.source === src).map((def) => {
+                                const price = getKarmaPrice(def.price, state.player.karma ?? 0, src === 'plug' ? 'plug' : 'clean');
+                                return (
+                                  <div key={def.id} className="flex items-center justify-between gap-2 border border-[#262632] bg-[#0a0a0c] p-2.5 text-xs">
+                                    <div className="min-w-0">
+                                      <div className="font-semibold text-[#ecebe4]">{def.name}</div>
+                                      <div className="text-[10px] text-[#9896a3] truncate">
+                                        DMG {def.damage}{def.maxAmmo > 0 ? ` · ${def.maxAmmo}rd` : ''} · {def.blurb}
+                                      </div>
                                     </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const r = buyWeapon(state, def.id);
+                                        setState(r.state);
+                                        setToast(r.msg);
+                                        playSfx(r.ok ? 'metal' : 'click', state.settings.muted);
+                                      }}
+                                      className="h-8 shrink-0 border border-[#d8d4c8] bg-[#18181f] px-2.5 text-[11px] font-semibold text-[#ecebe4] tabular-nums"
+                                    >
+                                      ${price}
+                                    </button>
                                   </div>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      const r = buyWeapon(state, def.id);
-                                      setState(r.state);
-                                      setToast(r.msg);
-                                      playSfx(r.ok ? 'metal' : 'click', state.settings.muted);
-                                    }}
-                                    className="h-8 shrink-0 border border-[#d8d4c8] bg-[#18181f] px-2.5 text-[11px] font-semibold text-[#ecebe4] tabular-nums"
-                                  >
-                                    ${def.price}
-                                  </button>
-                                </div>
-                              ))}
+                                );
+                              })}
                             </div>
                           </section>
                         ))}
@@ -3365,38 +3696,85 @@ export default function App() {
                         ) : (
                           <div className="space-y-1.5">
                             {state.player.vehicles.map((v) => {
-                              const active = state.player.activeVehicleId === v.id;
+                              const active = state.player.activeVehicleId === v.id && !v.impounded;
+                              const cond = v.condition ?? 100;
+                              const tune = v.tuneLevel ?? 0;
+                              const repCost = Math.max(25, Math.round((100 - cond) * 0.95));
                               return (
-                                <div key={v.id} className={`flex items-center justify-between gap-2 border p-2.5 text-xs ${active ? 'border-[#6fa2d4] bg-[#141d26]' : 'border-[#262632] bg-[#0a0a0c]'}`}>
+                                <div key={v.id} className={`flex flex-wrap items-center justify-between gap-2 border p-2.5 text-xs ${v.impounded ? 'border-[#b23a3a] bg-[#1b1111]' : active ? 'border-[#6fa2d4] bg-[#141d26]' : 'border-[#262632] bg-[#0a0a0c]'}`}>
                                   <div>
-                                    <div className="font-semibold text-[#ecebe4]">{v.name}</div>
-                                    <div className="text-[10px] text-[#9896a3]">+{v.escapeBonus}% escape · +{v.cloutBonus} clout</div>
+                                    <div className="flex flex-wrap items-center gap-1.5 font-semibold text-[#ecebe4]">
+                                      <span>{v.name}</span>
+                                      {tune > 0 && <span className="text-[10px] text-[#d6a754]">[Stage {tune}]</span>}
+                                      {v.impounded && <span className="text-[10px] font-semibold text-[#d96363]">[IMPOUNDED]</span>}
+                                    </div>
+                                    <div className="text-[10px] text-[#9896a3] tabular-nums">
+                                      +{v.escapeBonus}% escape · +{v.cloutBonus} clout · Cond{' '}
+                                      <span className={cond <= 20 ? 'text-[#d96363] font-semibold' : cond < 45 ? 'text-[#d96363]' : 'text-[#4fb477]'}>
+                                        {cond}%{cond <= 20 && !v.impounded ? ' (Crash risk!)' : ''}
+                                      </span>
+                                    </div>
                                   </div>
-                                  <div className="flex gap-1.5">
-                                    {!active && (
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {v.impounded ? (
                                       <button
                                         type="button"
-                                        onClick={() =>
-                                          setState((p) => ({
-                                            ...p,
-                                            player: { ...p.player, activeVehicleId: v.id, hasCar: true },
-                                          }))
-                                        }
-                                        className="h-7 border border-[#262632] bg-[#18181f] px-2 text-[10px] text-[#ecebe4]"
+                                        onClick={() => handleReclaimImpound(v.id)}
+                                        className="h-7 border border-[#d96363] bg-[#2a1515] px-2 text-[10px] font-semibold text-[#ecebe4]"
                                       >
-                                        Drive
+                                        Reclaim $240
                                       </button>
+                                    ) : (
+                                      <>
+                                        {!active && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setState((p) => ({
+                                                ...p,
+                                                player: { ...p.player, activeVehicleId: v.id, hasCar: true },
+                                              }))
+                                            }
+                                            className="h-7 border border-[#262632] bg-[#18181f] px-2 text-[10px] text-[#ecebe4]"
+                                          >
+                                            Drive
+                                          </button>
+                                        )}
+                                        {cond < 100 && (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              const r = repairVehicle(state, v.id);
+                                              setState(r.state);
+                                              setToast(r.msg);
+                                              playSfx(r.ok ? 'coin' : 'click', state.settings.muted);
+                                            }}
+                                            className="h-7 border border-[#c8963e] bg-[#211a10] px-2 text-[10px] text-[#d6a754]"
+                                          >
+                                            Fix ${repCost}
+                                          </button>
+                                        )}
+                                        {tune < 2 && (
+                                          <button
+                                            type="button"
+                                            onClick={() => handleTuneVehicle(v.id)}
+                                            className="h-7 border border-[#4a7ba7] bg-[#141d26] px-2 text-[10px] text-[#6fa2d4]"
+                                          >
+                                            Tune S{tune + 1} ($220)
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setState((p) => sellVehicle(p, v.id));
+                                            playSfx('coin', state.settings.muted);
+                                          }}
+                                          className="h-7 border border-[#2e8b57] bg-[#132118] px-2 text-[10px] text-[#4fb477]"
+                                        >
+                                          Sell ${Math.max(50, Math.round(v.value * clamp(cond / 100, 0.4, 1)))}
+                                        </button>
+                                      </>
                                     )}
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setState((p) => sellVehicle(p, v.id));
-                                        playSfx('coin', state.settings.muted);
-                                      }}
-                                      className="h-7 border border-[#2e8b57] bg-[#132118] px-2 text-[10px] text-[#4fb477]"
-                                    >
-                                      Sell ${v.value}
-                                    </button>
                                   </div>
                                 </div>
                               );
@@ -3433,7 +3811,10 @@ export default function App() {
                         <section className="border border-[#262632] bg-[#111115] p-4 space-y-2">
                           <div className="flex items-center justify-between">
                             <h3 className="text-xs font-semibold text-[#ecebe4]">Bank &amp; Cash Summary</h3>
-                            <span className="text-[10px] text-[#6fa2d4] tabular-nums">APY {state.city.bankApyPct}%/mo</span>
+                            <span className="text-[10px] text-[#6fa2d4] tabular-nums">
+                              APY {state.city.bankApyPct}%/mo
+                              {state.properties.some((pr) => pr.isFront) && ' · Clean Fronts Active'}
+                            </span>
                           </div>
                           <div className="grid grid-cols-2 gap-2 text-xs tabular-nums">
                             <div className="border border-[#262632] bg-[#0a0a0c] p-2.5">
@@ -3445,11 +3826,18 @@ export default function App() {
                               <div className="font-semibold text-[#6fa2d4]">${state.player.bank}</div>
                             </div>
                           </div>
+                          <button
+                            type="button"
+                            onClick={() => handleLaunderCash(150)}
+                            className="h-8 w-full border border-[#4a7ba7] bg-[#141d26] text-[10px] font-medium text-[#ecebe4]"
+                          >
+                            Launder $150 Street Cash (Laundromat / Business Front)
+                          </button>
                         </section>
 
                         <section className="border border-[#262632] bg-[#111115] p-4 space-y-2">
                           <div className="flex items-center justify-between">
-                            <h3 className="text-xs font-semibold text-[#ecebe4]">Properties</h3>
+                            <h3 className="text-xs font-semibold text-[#ecebe4]">Properties &amp; Business Fronts</h3>
                             <span className="text-xs text-[#4fb477] tabular-nums">+${totalMonthlyRent}/mo</span>
                           </div>
                           {state.properties.length === 0 ? (
@@ -3462,8 +3850,14 @@ export default function App() {
                                   <div key={pr.tileId} className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs">
                                     <span className="text-[#ecebe4]">
                                       {pr.label} <span className="text-[10px] text-[#c8963e]">L{pr.upgradeLevel}</span>
+                                      {pr.isFront && <span className="ml-1.5 text-[10px] text-[#6fa2d4]">[Front]</span>}
                                     </span>
-                                    <div className="flex gap-1.5">
+                                    <div className="flex flex-wrap gap-1.5">
+                                      {!pr.isFront && (
+                                        <button type="button" onClick={() => handleToggleFront(pr.tileId)} className="h-7 border border-[#4a7ba7] bg-[#141d26] px-2 text-[10px] text-[#6fa2d4]">
+                                          Front $180
+                                        </button>
+                                      )}
                                       {tile && !tile.isHome && (
                                         <button type="button" onClick={() => handleMoveHome(tile)} className="h-7 border border-[#4fb477] bg-[#132118] px-2 text-[10px] text-[#ecebe4]">
                                           Move Home
@@ -3474,6 +3868,9 @@ export default function App() {
                                           +L{pr.upgradeLevel + 1} (${(pr.upgradeLevel + 1) * 180})
                                         </button>
                                       )}
+                                      <button type="button" onClick={() => handleSellProperty(pr.tileId)} className="h-7 border border-[#5a2828] bg-[#1a1111] px-2 text-[10px] text-[#e08282]">
+                                        Sell
+                                      </button>
                                     </div>
                                   </div>
                                 );
@@ -3509,18 +3906,36 @@ export default function App() {
                 <div className="mt-2 divide-y divide-[#262632]">
                   {state.gangs.map((g) => {
                     const turf = state.tiles.filter((t) => t.gangId === g.id).length;
+                    const activeCrew = state.npcs.filter((n) => n.alive && n.gangId === g.id).length;
+                    const wars = state.gangs
+                      .filter((o) => o.id !== g.id && g.treaties?.[o.id]?.status === 'war')
+                      .map((o) => o.tag);
+                    const truces = state.gangs
+                      .filter((o) => o.id !== g.id && g.treaties?.[o.id]?.status === 'ceasefire')
+                      .map((o) => o.tag);
                     return (
                       <div key={g.id} className="py-2.5 text-xs">
-                        <div className="flex items-center justify-between">
-                          <span className="flex items-center gap-2 font-semibold text-[#ecebe4]">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="flex flex-wrap items-center gap-1.5 font-semibold text-[#ecebe4]">
                             <span className="h-2.5 w-2.5" style={{ backgroundColor: g.color }} />
                             {g.name} <span className="text-[10px] font-normal text-[#6c6a76]">[{g.tag}]</span>
+                            {g.cavalryActive && (
+                              <span className="border border-[#b23a3a] bg-[#211313] px-1 text-[9px] text-[#f0a3a3]">CAVALRY</span>
+                            )}
                           </span>
-                          <span className="text-[10px] text-[#9896a3] tabular-nums">{turf} blocks · str {g.strength} · ${g.treasury ?? 0}</span>
+                          <span className="text-[10px] text-[#9896a3] tabular-nums">
+                            {turf} blk · {activeCrew} mbr · str {g.strength} · ${g.treasury ?? 0}
+                          </span>
                         </div>
                         <p className="mt-0.5 text-[10px] text-[#9896a3]">
-                          Lead: {g.leaderName} · Entry: {INITIATION_LABELS[g.initiationType].name} · {g.lastMove}
+                          Lead: {g.leaderName} · {INITIATION_LABELS[g.initiationType].name} · {g.lastMove}
                         </p>
+                        {(wars.length > 0 || truces.length > 0) && (
+                          <div className="mt-1 flex flex-wrap gap-2 text-[9px]">
+                            {wars.length > 0 && <span className="text-[#d96363]">War: {wars.join(', ')}</span>}
+                            {truces.length > 0 && <span className="text-[#4fb477]">Cease-Fire: {truces.join(', ')}</span>}
+                          </div>
+                        )}
                       </div>
                     );
                   })}
@@ -3531,7 +3946,7 @@ export default function App() {
                 <section className="border border-[#262632] bg-[#111115] p-4">
                   <div className="flex items-center justify-between border-b border-[#262632] pb-2">
                     <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[#ecebe4]">
-                      <Building2 className="h-4 w-4 text-[#4fb477]" /> Properties
+                      <Building2 className="h-4 w-4 text-[#4fb477]" /> Properties &amp; Fronts
                     </h2>
                     <span className="text-xs font-semibold text-[#4fb477] tabular-nums">+${totalMonthlyRent}/mo</span>
                   </div>
@@ -3542,21 +3957,34 @@ export default function App() {
                       {state.properties.map((pr) => {
                         const [c, r] = pr.tileId.split(',').map(Number);
                         return (
-                          <div key={pr.tileId} className="flex items-center justify-between gap-2 py-2 text-xs">
+                          <div key={pr.tileId} className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs">
                             <button type="button" onClick={() => jumpToTile(c, r)} className="flex items-center gap-1.5 text-left text-[#ecebe4] hover:text-[#4fb477]">
                               <Crosshair className="h-3 w-3 text-[#6c6a76]" />
                               {pr.label} <span className="text-[10px] text-[#c8963e]">L{pr.upgradeLevel}</span>
+                              {pr.isFront && <span className="text-[10px] text-[#6fa2d4]">[Front]</span>}
                             </button>
-                            {pr.upgradeLevel < 3 && (
-                              <button
-                                type="button"
-                                disabled={Boolean(state.prison)}
-                                onClick={() => handleUpgradeProperty(pr.tileId)}
-                                className="h-7 border border-[#c8963e] bg-[#211a10] px-2 text-[10px] text-[#d8d4c8] tabular-nums disabled:opacity-40"
-                              >
-                                +L{pr.upgradeLevel + 1} (${(pr.upgradeLevel + 1) * 180})
-                              </button>
-                            )}
+                            <div className="flex gap-1.5">
+                              {!pr.isFront && (
+                                <button
+                                  type="button"
+                                  disabled={Boolean(state.prison)}
+                                  onClick={() => handleToggleFront(pr.tileId)}
+                                  className="h-7 border border-[#4a7ba7] bg-[#141d26] px-2 text-[10px] text-[#6fa2d4] disabled:opacity-40"
+                                >
+                                  Front $180
+                                </button>
+                              )}
+                              {pr.upgradeLevel < 3 && (
+                                <button
+                                  type="button"
+                                  disabled={Boolean(state.prison)}
+                                  onClick={() => handleUpgradeProperty(pr.tileId)}
+                                  className="h-7 border border-[#c8963e] bg-[#211a10] px-2 text-[10px] text-[#d8d4c8] tabular-nums disabled:opacity-40"
+                                >
+                                  +L{pr.upgradeLevel + 1} (${(pr.upgradeLevel + 1) * 180})
+                                </button>
+                              )}
+                            </div>
                           </div>
                         );
                       })}
@@ -3610,7 +4038,7 @@ export default function App() {
             <div className="grid grid-cols-1 gap-2 pt-1">
               <button
                 type="button"
-                disabled={state.player.cash + state.player.bank < 260}
+                disabled={state.player.cash + state.player.bank < getKarmaPrice(260, state.player.karma ?? 0, 'clean')}
                 onClick={() => {
                   setState((prev) => resolveCourtTrial(prev, 'private_lawyer'));
                   playSfx('gavel', state.settings.muted);
@@ -3618,7 +4046,7 @@ export default function App() {
                 className="flex h-11 items-center justify-between border border-[#4a7ba7] bg-[#141d26] px-3 text-xs font-semibold text-[#ecebe4] disabled:opacity-40"
               >
                 <span>Private Defense Lawyer</span>
-                <span className="text-[#6fa2d4] tabular-nums">$260</span>
+                <span className="text-[#6fa2d4] tabular-nums">${getKarmaPrice(260, state.player.karma ?? 0, 'clean')}</span>
               </button>
               <button
                 type="button"
@@ -3660,7 +4088,7 @@ export default function App() {
       )}
 
       {/* CHOICE EVENT FULL POP-UP MODAL */}
-      {state.pendingEvent && !state.pendingTrial && !state.prison && state.settings.eventPopupMode === 'full' && (
+      {state.pendingEvent && !state.pendingTrial && (!state.prison || state.pendingEvent.templateId.startsWith('auto_prison_')) && state.settings.eventPopupMode === 'full' && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
           <div className="w-full max-w-lg border border-[#d8d4c8] bg-[#111115] p-5">
             <div className="flex items-start gap-3">

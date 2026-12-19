@@ -1,4 +1,6 @@
+import { createInjury } from './bodyAndEncounters';
 import { JOBS, PRISON_JOBS, STREET_RANKS, WORLD_NEWS_POOL } from './data';
+import { getGangTreatyStatus, rollAutoProgressionEvent } from './worldDrama';
 import type { GamePlugin, GameState, PendingAmbush, PendingEvent, PluginContext, ReminderItem, Tile } from './types';
 
 function clamp(v: number, min: number, max: number): number {
@@ -90,6 +92,18 @@ export const survivalPlugin: GamePlugin = {
         ],
       });
     }
+
+    const activeInjCount = (p.injuries ?? []).filter((inj) => inj.monthsLeft > 0).length;
+    if (activeInjCount >= 2 && p.hp > 0 && p.hp < 55) {
+      p.hp = clamp(p.hp - 5, 0, p.maxHp);
+      addFeed({
+        category: 'life',
+        location: isJailed ? 'County Pod B' : 'Your Room',
+        title: 'Untreated Wounds Festering',
+        body: 'Ignoring multiple injuries wore your body down even further.',
+        deltas: [{ label: '-5 hp', tone: 'neg' }],
+      });
+    }
   },
 };
 
@@ -102,11 +116,12 @@ export const economyPlugin: GamePlugin = {
     const p = state.player;
     const jailed = Boolean(state.prison && state.prison.monthsLeft > 0);
     const recMod = state.city.activeModifier === 'recession' ? 0.88 : 1;
+    const bizRentMod = 1 + Math.min(0.45, (p.skills?.business ?? 0) * 0.0045);
 
     let totalRent = 0;
     for (const prop of state.properties) {
       const mult = prop.upgradeLevel === 0 ? 1 : prop.upgradeLevel === 1 ? 1.3 : prop.upgradeLevel === 2 ? 1.65 : 2.1;
-      totalRent += Math.round(prop.rent * mult * recMod);
+      totalRent += Math.round(prop.rent * mult * recMod * bizRentMod);
     }
 
     let jobPay = 0;
@@ -143,21 +158,28 @@ export const economyPlugin: GamePlugin = {
     const interest = Math.floor(p.bank * apyRate);
     p.bank += interest;
 
+    const frontCount = state.properties.filter((pr) => pr.isFront).length;
+    const frontHeatCool = frontCount * 3;
+    if (frontHeatCool > 0 && !jailed) {
+      p.heat = clamp(p.heat - frontHeatCool, 0, 100);
+    }
+
     if (totalRent > 0) p.cash += totalRent;
     p.peakCash = Math.max(p.peakCash, p.cash + p.bank);
 
-    if (totalRent > 0 || jobPay > 0 || streetCut > 0) {
+    if (totalRent > 0 || jobPay > 0 || streetCut > 0 || frontHeatCool > 0) {
       const deltas: Array<{ label: string; tone: 'pos' | 'gold' | 'blue' }> = [];
       if (jobPay > 0) deltas.push({ label: `+$${jobPay} bank`, tone: 'blue' });
       if (totalRent > 0) deltas.push({ label: `+$${totalRent} rent`, tone: 'pos' });
       if (streetCut > 0) deltas.push({ label: `+$${streetCut} cut`, tone: 'gold' });
       if (interest > 0) deltas.push({ label: `+$${interest} int`, tone: 'blue' });
+      if (frontHeatCool > 0) deltas.push({ label: `-${frontHeatCool} heat (front)`, tone: 'pos' });
 
       addFeed({
         category: 'money',
         location: jobPay > 0 ? jobName : 'Your Blocks',
         title: 'Monthly Cash Flow',
-        body: `Books closed.${jobPay > 0 ? ` Paycheck from ${jobName} cleared.` : ''}${totalRent > 0 ? ` Rent collected across ${state.properties.length} block${state.properties.length === 1 ? '' : 's'}.` : ''}`,
+        body: `Books closed.${jobPay > 0 ? ` Paycheck from ${jobName} cleared.` : ''}${totalRent > 0 ? ` Rent collected across ${state.properties.length} block${state.properties.length === 1 ? '' : 's'}.` : ''}${frontHeatCool > 0 ? ` Business front receipts cooled heat by ${frontHeatCool}.` : ''}`,
         deltas,
       });
     }
@@ -167,124 +189,10 @@ export const economyPlugin: GamePlugin = {
 export const gangWarPlugin: GamePlugin = {
   id: 'gangs',
   name: 'Autonomous Gang Wars',
-  description: 'Crews earn treasury, drift diplomacy, flip turf on war, raid on high heat, and run coups.',
+  description: 'Named background crews, cavalry convoys, cease-fire pacts, high-heat raids, and leadership coups.',
   defaultEnabled: true,
-  onGangTick: ({ state, rng, addFeed, addBanner }) => {
-    const activeGangs = state.gangs.filter((g) => g.isActive);
-    if (activeGangs.length === 0) return;
-
-    const econMod = state.city.activeModifier === 'recession' ? -40 : 0;
-    const polAgg = clamp(state.city.heatLevel / 100, 0.2, 0.85);
-
-    for (const g of activeGangs) {
-      const turfTiles = state.tiles.filter((t) => !t.isRoad && t.gangId === g.id);
-      // 1. Income
-      g.treasury = Math.max(0, (g.treasury ?? 1800) + turfTiles.length * (180 + econMod));
-      // 2. Heat decay
-      g.heat = clamp(Math.round(g.heat - 6 * (1 - polAgg)), 0, 100);
-      // 3. Power vacuum check
-      const gangNpcs = state.npcs.filter((n) => n.alive && n.gangId === g.id);
-      const leaderFree = gangNpcs.some((n) => !n.inPrison && n.name === g.leaderName);
-      if (!leaderFree && gangNpcs.length > 0) {
-        g.shotCallerTurnsDown = (g.shotCallerTurnsDown ?? 0) + 1;
-        if (g.shotCallerTurnsDown >= 4) {
-          const candidates = gangNpcs.filter((n) => !n.inPrison).sort((a, b) => b.crewRank - a.crewRank);
-          if (candidates.length > 0) {
-            g.leaderName = candidates[0].name;
-            g.shotCallerTurnsDown = 0;
-            g.cohesion = clamp((g.cohesion ?? 0.8) - 0.15, 0.2, 1);
-            addFeed({
-              category: 'gang',
-              location: state.city.name,
-              title: `${g.name} Power Shift`,
-              body: `With the old seat locked down, ${candidates[0].name} stepped up to claim ${g.tag}'s top spot.`,
-              deltas: [{ label: g.tag, tone: 'purple' }],
-            });
-          }
-        }
-      } else {
-        g.shotCallerTurnsDown = 0;
-      }
-      // 5. High-heat police raid check
-      if (g.heat > 75 && rng() < (g.heat - 65) / 100) {
-        const freeMembers = gangNpcs.filter((n) => !n.inPrison);
-        const nabbed = freeMembers.slice(0, 1 + Math.floor(rng() * 2));
-        for (const m of nabbed) {
-          m.inPrison = true;
-          m.prisonMonths = 4 + Math.floor(rng() * 6);
-        }
-        g.heat = Math.max(0, g.heat - 30);
-        if (nabbed.length > 0) {
-          addFeed({
-            category: 'law',
-            location: `${g.name} Turf`,
-            title: `Raid Hits ${g.name}`,
-            body: `Unmarked units rolled through and picked up ${nabbed.map((x) => x.name).join(' & ')}.`,
-            deltas: [{ label: `${g.tag} -30 heat`, tone: 'blue' }],
-          });
-        }
-      }
-    }
-
-    if (state.city.activeModifier === 'truce' && rng() < 0.72) return;
-
-    // 4. Diplomacy drift & turf strike
-    const actor = pick(activeGangs, rng);
-    const gangTiles = state.tiles.filter((t) => !t.isRoad && t.gangId === actor.id);
-    if (gangTiles.length === 0) return;
-    if (!actor.relations) actor.relations = {};
-
-    const origin = pick(gangTiles, rng);
-    const adj = state.tiles.filter(
-      (t) =>
-        !t.isRoad &&
-        t.gangId !== actor.id &&
-        t.zone !== 'suburbs' &&
-        t.landmark !== 'home' &&
-        t.landmark !== 'precinct' &&
-        t.landmark !== 'courthouse' &&
-        t.landmark !== 'bank' &&
-        t.landmark !== 'park' &&
-        Math.abs(t.col - origin.col) + Math.abs(t.row - origin.row) <= 2
-    );
-
-    if (adj.length > 0) {
-      const target = pick(adj, rng);
-      const prevGang = target.gangId ? state.gangs.find((g) => g.id === target.gangId) : null;
-      if (prevGang) {
-        const rel = (actor.relations[prevGang.id] ?? -15) - Math.round(rng() * 6 * (actor.aggression ?? 0.6));
-        actor.relations[prevGang.id] = clamp(rel, -100, 100);
-        const canStrike = rel < -50 && (actor.treasury ?? 0) > 1500 && actor.heat < 75;
-        if (canStrike || rng() < 0.34) {
-          target.gangId = actor.id;
-          target.hasGraffiti = true;
-          actor.strength = clamp(actor.strength + 3, 10, 100);
-          actor.heat = clamp(actor.heat + 8, 0, 100);
-          prevGang.strength = clamp(prevGang.strength - 3, 10, 100);
-          actor.lastMove = `Flipped ${target.label} from ${prevGang.name}.`;
-          addFeed({
-            category: 'gang',
-            location: target.label,
-            title: `Turf Flip on ${target.label}`,
-            body: `${actor.name} pushed ${prevGang.name} off ${target.label} after a late standoff.`,
-            deltas: [
-              { label: `${actor.tag} +1`, tone: 'gold' },
-              { label: `${prevGang.tag} -1`, tone: 'neg' },
-            ],
-          });
-          if (prevGang.id === state.player.gangId) {
-            addBanner({ title: 'Turf Lost', detail: `${actor.name} took ${target.label}.`, tone: 'brick' });
-          }
-          return;
-        }
-      } else if (rng() < 0.45) {
-        target.gangId = actor.id;
-        target.hasGraffiti = true;
-        actor.lastMove = `Claimed open block ${target.label}.`;
-        return;
-      }
-    }
-    actor.lastMove = 'Held existing blocks steady.';
+  onGangTick: () => {
+    // Executed via tickLivingGangWars in engine.ts with createNpc injection
   },
 };
 
@@ -325,11 +233,17 @@ export const policeAndPrisonPlugin: GamePlugin = {
       if (pr.solitaryMonths > 0) {
         pr.solitaryMonths -= 1;
         pr.goodBehavior = clamp(pr.goodBehavior - 4, 0, 100);
-      } else if (pr.jobId !== 'none') {
-        const jobDef = PRISON_JOBS.find((j) => j.id === pr.jobId);
-        if (jobDef) {
-          pr.commissaryBalance += jobDef.pay;
-          pr.goodBehavior = clamp(pr.goodBehavior + jobDef.behavior, 0, 100);
+      } else {
+        if (pr.jobId !== 'none') {
+          const jobDef = PRISON_JOBS.find((j) => j.id === pr.jobId);
+          if (jobDef) {
+            pr.commissaryBalance += jobDef.pay;
+            pr.goodBehavior = clamp(pr.goodBehavior + jobDef.behavior, 0, 100);
+          }
+        }
+        if (pr.gangId === 'east_pod') {
+          pr.goodBehavior = clamp(pr.goodBehavior + 6, 0, 100);
+          pr.commissaryBalance += 8;
         }
       }
 
@@ -354,11 +268,16 @@ export const policeAndPrisonPlugin: GamePlugin = {
         p.wantedFugitive = false;
         p.heat = clamp(p.heat - 28, 0, 100);
         p.fresh = 32;
+        const carryW = p.carryWeaponId ? p.weapons.find((w) => w.id === p.carryWeaponId) : undefined;
+        if (carryW && carryW.defId === 'shank' && carryW.origin === 'crafted') {
+          p.carryWeaponId = null;
+        }
+        p.weapons = p.weapons.filter((w) => !(w.defId === 'shank' && w.origin === 'crafted'));
         addFeed({
           category: 'law',
           location: 'County Release Gate',
           title: 'Walked Out Free',
-          body: 'Collected your envelope at the gate and stepped back out onto the avenue.',
+          body: 'Collected your envelope at the gate, turned in pod property, and stepped back out onto the avenue.',
           deltas: [{ label: 'released', tone: 'pos' }, { label: '-28 heat', tone: 'pos' }],
         });
         addBanner({ title: 'Released', detail: 'Served your time cleanly.', tone: 'emerald' });
@@ -372,12 +291,13 @@ export const policeAndPrisonPlugin: GamePlugin = {
     const sweepBonus = state.city.activeModifier === 'taskforce' ? 0.14 : 0;
     const carryWep = p.carryWeaponId ? p.weapons.find((w) => w.id === p.carryWeaponId) : undefined;
     const wepHeat = carryWep && carryWep.illegal ? 0.12 : 0;
+    const karmaMod = (p.karma ?? 0) >= 30 ? -0.08 : (p.karma ?? 0) <= -30 ? 0.06 : 0;
     const arrestThreshold = p.wantedFugitive ? 30 : 72;
 
     state.city.policeSweepActive = state.city.heatLevel > 48 || state.city.activeModifier === 'taskforce';
     state.city.heatLevel = clamp(Math.round(p.heat * 0.65 + (state.city.policeSweepActive ? 14 : 6)), 10, 95);
 
-    if (p.heat >= arrestThreshold && rng() < (p.heat - arrestThreshold + 18) / 100 + sweepBonus + wepHeat) {
+    if (p.heat >= arrestThreshold && rng() < clamp((p.heat - arrestThreshold + 18) / 100 + sweepBonus + wepHeat + karmaMod, 0.05, 0.88)) {
       let weaponFoundName: string | undefined;
       let severity: 'misdemeanor' | 'felony' | 'weapons' | 'violent' = 'felony';
       let baseMonths = 3 + Math.floor(rng() * 5);
@@ -401,12 +321,23 @@ export const policeAndPrisonPlugin: GamePlugin = {
         charge = 'Aggravated Felony Assault';
       }
 
+      const activeVeh = p.activeVehicleId ? p.vehicles.find((v) => v.id === p.activeVehicleId && !v.impounded) : undefined;
+      let impoundedVehName: string | undefined;
+      if (activeVeh && rng() < 0.48) {
+        activeVeh.impounded = true;
+        impoundedVehName = activeVeh.name;
+        const backup = p.vehicles.find((v) => !v.impounded && v.id !== activeVeh.id);
+        p.activeVehicleId = backup?.id ?? null;
+        p.hasCar = Boolean(p.activeVehicleId);
+      }
+
       const bail = Math.max(180, Math.round(baseMonths * 95 + p.heat * 2));
+      const karmaEvMod = (p.karma ?? 0) >= 30 ? -10 : (p.karma ?? 0) <= -30 ? 8 : 0;
       state.pendingTrial = {
         id: `tr_${state.turn}`,
         charge,
         severity,
-        evidence: clamp(Math.round(35 + p.heat * 0.55 + (weaponFoundName ? 22 : 0)), 25, 95),
+        evidence: clamp(Math.round(35 + p.heat * 0.55 + (weaponFoundName ? 22 : 0) + karmaEvMod), 20, 95),
         bailAmount: bail,
         baseMonths,
         weaponFoundName,
@@ -416,11 +347,12 @@ export const policeAndPrisonPlugin: GamePlugin = {
         location: 'County Courthouse',
         title: `Arrested — ${charge}`,
         body: weaponFoundName
-          ? `Units tossed you on the hood and pulled your ${weaponFoundName} from your Carry slot. Your court date is up.`
-          : 'Units ran your name during the sweep and hauled you downtown for a hearing.',
+          ? `Units tossed you on the hood and pulled your ${weaponFoundName} from your Carry slot.${impoundedVehName ? ` City tow hooked your ${impoundedVehName} too.` : ''} Your court date is up.`
+          : `Units ran your name during the sweep and hauled you downtown for a hearing.${impoundedVehName ? ` ${impoundedVehName} towed to Impound.` : ''}`,
         deltas: [
           { label: 'court trial', tone: 'heat' },
           ...(weaponFoundName ? [{ label: `${weaponFoundName} seized`, tone: 'neg' as const }] : []),
+          ...(impoundedVehName ? [{ label: `${impoundedVehName} impounded`, tone: 'neg' as const }] : []),
         ],
       });
       addBanner({ title: 'Court Hearing', detail: charge, tone: 'brick' });
@@ -430,39 +362,190 @@ export const policeAndPrisonPlugin: GamePlugin = {
 
 export const nemesisHuntPlugin: GamePlugin = {
   id: 'nemesis',
-  name: 'Nemesis Retaliation',
-  description: 'Free blood rivals track you across zones—even driving out into the quiet suburbs.',
+  name: 'Rival Setups & Retaliation',
+  description: 'Beef, Blood rivals, and enemy war crews actively hunt, ambush, and set you up with police.',
   defaultEnabled: true,
-  onTurnTick: ({ state, rng, addFeed }) => {
+  onTurnTick: ({ state, rng, addFeed, addBanner }) => {
     const p = state.player;
-    if (state.prison || p.dead) return;
-    const hunters = state.npcs.filter((n) => n.alive && !n.inPrison && n.grudge === 'blood');
-    if (hunters.length === 0) return;
+    if (p.dead) return;
+
+    // Inside County Prison: jailed beef/blood enemies can jump you on the tier
+    if (state.prison) {
+      if (state.prison.solitaryMonths > 0) return;
+      const podEnemies = state.npcs.filter(
+        (n) => n.alive && n.inPrison && (n.grudge === 'blood' || n.grudge === 'beef')
+      );
+      if (podEnemies.length > 0 && rng() < 0.28) {
+        const foe = pick(podEnemies, rng);
+        const dmg = foe.grudge === 'blood' ? 18 + Math.floor(rng() * 14) : 12 + Math.floor(rng() * 10);
+        p.hp = clamp(p.hp - dmg, 0, p.maxHp);
+        p.bruises = Math.min(3, p.bruises + 2);
+        if (!p.injuries) p.injuries = [];
+        if (rng() < 0.4) p.injuries.push(createInjury('fight', rng));
+        addFeed({
+          category: 'conflict',
+          location: 'County Pod B',
+          title: `Pod Jumping: ${foe.name}`,
+          body: `${foe.name} caught you near the stairwell blind spot with a sock lock.`,
+          speakerName: foe.name,
+          speakerId: foe.id,
+          deltas: [{ label: `-${dmg} hp`, tone: 'neg' }, { label: foe.grudge, tone: 'heat' }],
+        });
+        if (p.hp <= 0) {
+          p.dead = true;
+          p.causeOfDeath = `Killed inside County Pod B by ${foe.name}`;
+        }
+      }
+      return;
+    }
+
+    const pGang = p.gangId ? state.gangs.find((g) => g.id === p.gangId) : null;
+    const bloodHunters = state.npcs.filter((n) => n.alive && !n.inPrison && n.grudge === 'blood');
+    const beefHunters = state.npcs.filter((n) => n.alive && !n.inPrison && n.grudge === 'beef');
+    const warGangIds = new Set(
+      pGang
+        ? state.gangs
+            .filter((g) => g.isActive && g.id !== pGang.id && getGangTreatyStatus(pGang, g.id) === 'war')
+            .map((g) => g.id)
+        : []
+    );
+    const warHunters = state.npcs.filter(
+      (n) => n.alive && !n.inPrison && n.gangId && warGangIds.has(n.gangId)
+    );
+
+    const pool = [...bloodHunters, ...bloodHunters, ...beefHunters, ...warHunters];
+    if (pool.length === 0) return;
 
     const tile = state.tiles.find((t) => t.col === p.tileCol && t.row === p.tileRow);
-    const chance = tile?.zone === 'suburbs' ? 0.14 : 0.24;
-    if (rng() < chance) {
-      const hunter = pick(hunters, rng);
-      const dmg = 14 + Math.floor(rng() * 14);
-      p.hp = clamp(p.hp - dmg, 0, p.maxHp);
-      p.bruises = Math.min(3, p.bruises + 1);
-      if (p.hp < 55 && p.scars < 3) p.scars += 1;
+    const hitChance = clamp(
+      bloodHunters.length * 0.14 +
+        beefHunters.length * 0.08 +
+        (warHunters.length > 0 ? 0.11 : 0) +
+        p.heat * 0.002 -
+        (tile?.zone === 'suburbs' ? 0.07 : 0),
+      0.08,
+      0.58
+    );
+    if (rng() >= hitChance) return;
 
+    const hunter = pick(pool, rng);
+    const isSevere = hunter.grudge === 'blood' || (hunter.gangId ? warGangIds.has(hunter.gangId) : false);
+    const carryWep = p.carryWeaponId ? p.weapons.find((w) => w.id === p.carryWeaponId) : undefined;
+
+    // 1. Rival Sets You Up with Central Precinct
+    if ((p.heat >= 22 || carryWep?.illegal) && rng() < 0.28) {
+      p.heat = clamp(p.heat + 22, 0, 100);
+      state.city.policeSweepActive = true;
+      if (!state.pendingTrial && (p.heat >= 45 || carryWep?.illegal)) {
+        const seized = carryWep?.illegal ? carryWep.name : undefined;
+        const baseMonths = 4 + Math.floor(rng() * 5) + (seized ? 2 : 0);
+        state.pendingTrial = {
+          id: `tr_tip_${state.turn}`,
+          charge: seized ? `Rival Setup · Unlawful ${seized}` : 'Anonymous Tip & Warrant Sweep',
+          severity: seized ? 'weapons' : 'felony',
+          evidence: clamp(54 + Math.round(p.heat * 0.35), 40, 95),
+          bailAmount: Math.max(220, baseMonths * 105),
+          baseMonths,
+          weaponFoundName: seized,
+        };
+        if (seized && carryWep) {
+          p.weapons = p.weapons.filter((w) => w.id !== carryWep.id);
+          p.carryWeaponId = null;
+        }
+        addBanner({ title: 'You Got Set Up!', detail: `${hunter.name} dropped a dime.`, tone: 'brick' });
+      }
+      addFeed({
+        category: 'law',
+        location: tile?.label ?? 'Your Street',
+        title: `${hunter.name} Set You Up`,
+        body: `An anonymous burner tip tied to ${hunter.name} flooded your exact coordinates to precinct dispatch.`,
+        speakerName: hunter.name,
+        speakerId: hunter.id,
+        deltas: [
+          { label: '+22 heat', tone: 'heat' },
+          ...(state.pendingTrial ? [{ label: 'sting arrest', tone: 'neg' as const }] : []),
+        ],
+      });
+      return;
+    }
+
+    // 2. Live Corner Ambush Trap
+    if (!state.pendingAmbush && rng() < 0.32) {
+      const gang = hunter.gangId ? state.gangs.find((g) => g.id === hunter.gangId) : null;
+      state.pendingAmbush = {
+        tileId: tile?.id ?? `${p.tileCol},${p.tileRow}`,
+        col: p.tileCol,
+        row: p.tileRow,
+        location: tile?.label ?? 'Dark Corner',
+        gangId: gang?.id ?? 'g4',
+        gangName: gang?.name ?? 'Hostile Crew',
+        gangColor: gang?.color ?? '#d96363',
+        attackerNpcId: hunter.id,
+        attackerName: hunter.name,
+        reason: isSevere ? 'Blood retaliation ambush — boxed your exit.' : 'Unfinished beef — caught you slipping.',
+        tollCost: Math.min(Math.max(45, Math.round((p.cash || 50) * 0.2)), 140),
+        remainingPath: [],
+        prevCol: p.tileCol,
+        prevRow: p.tileRow,
+      };
       addFeed({
         category: 'conflict',
         location: tile?.label ?? 'Your Street',
-        title: `${hunter.name} Found You`,
-        body: `${hunter.name} rolled slowly past ${tile?.label ?? 'your block'} and fired off warnings.`,
-        quote: 'Told you there’s nowhere far enough in this city.',
+        title: `Ambushed by ${hunter.name}`,
+        body: `${hunter.name} stepped out from behind parked vans with backup blocking both sidewalks.`,
         speakerName: hunter.name,
         speakerId: hunter.id,
-        deltas: [{ label: `-${dmg} hp`, tone: 'neg' }, { label: '+bruise', tone: 'neg' }],
+        deltas: [{ label: 'ambush!', tone: 'heat' }],
       });
+      addBanner({ title: 'Ambushed!', detail: `${hunter.name} caught you slipping.`, tone: 'brick' });
+      return;
+    }
 
-      if (p.hp <= 0) {
-        p.dead = true;
-        p.causeOfDeath = `Hunted down by ${hunter.name} (Blood grudge)`;
+    // 3. Direct Street Attack / Shooting
+    const hasLoadedGun = Boolean(carryWep && carryWep.kind !== 'melee' && carryWep.ammo > 0);
+    let dmg = (isSevere ? 22 : 14) + Math.floor(rng() * (isSevere ? 17 : 12));
+    let returnFireText = '';
+    if (hasLoadedGun && carryWep) {
+      carryWep.ammo -= 1;
+      carryWep.durability = clamp((carryWep.durability ?? 100) - 8, 0, 100);
+      dmg = Math.max(8, dmg - 8);
+      p.heat = clamp(p.heat + 14, 0, 100);
+      hunter.bruises = Math.min(3, hunter.bruises + 2);
+      if (rng() < 0.28) {
+        hunter.hp = clamp(hunter.hp - 50, 0, 100);
+        if (hunter.hp <= 0) hunter.alive = false;
       }
+      returnFireText = ` Returned fire with your ${carryWep.name} through passenger glass.`;
+    }
+    p.hp = clamp(p.hp - dmg, 0, p.maxHp);
+    p.bruises = Math.min(3, p.bruises + 2);
+    if (p.hp < 65 && p.scars < 3) p.scars += 1;
+    if (!p.injuries) p.injuries = [];
+    let injLabel = '';
+    if (rng() < (isSevere ? 0.65 : 0.4)) {
+      const inj = createInjury('ambush', rng);
+      p.injuries.push(inj);
+      injLabel = inj.label;
+    }
+
+    addFeed({
+      category: 'conflict',
+      location: tile?.label ?? 'Your Street',
+      title: `${hunter.name} Caught You Slipping`,
+      body: `${hunter.name} rolled slowly past ${tile?.label ?? 'your block'} and opened up before you reached cover.${returnFireText}`,
+      quote: isSevere ? 'Told you nowhere in this city is safe.' : 'Keep looking over your shoulder.',
+      speakerName: hunter.name,
+      speakerId: hunter.id,
+      deltas: [
+        { label: `-${dmg} hp`, tone: 'neg' },
+        ...(injLabel ? [{ label: injLabel, tone: 'neg' as const }] : []),
+        ...(hasLoadedGun ? [{ label: '+14 heat', tone: 'heat' as const }] : []),
+      ],
+    });
+
+    if (p.hp <= 0) {
+      p.dead = true;
+      p.causeOfDeath = `Hunted down by ${hunter.name} (${hunter.grudge === 'blood' ? 'Blood grudge' : 'Street war'})`;
     }
   },
 };
@@ -470,10 +553,16 @@ export const nemesisHuntPlugin: GamePlugin = {
 export const eventsPlugin: GamePlugin = {
   id: 'events',
   name: 'Street Choice Events',
-  description: 'Data-driven events with 18-turn cooldowns, origin/family hooks, career & suburb encounters.',
+  description: 'BitLife-style unprompted progression drama (family, rivals, shot callers, prison pod) + street choice events.',
   defaultEnabled: true,
   onEventRoll: ({ state, rng }): PendingEvent | null => {
-    if (state.pendingEvent || state.pendingTrial || state.prison || state.player.dead) return null;
+    if (state.pendingEvent || state.pendingTrial || state.player.dead) return null;
+
+    // 1. High-frequency BitLife automatic progression drama (runs free & inside County!)
+    const autoEvt = rollAutoProgressionEvent(state, rng);
+    if (autoEvt) return autoEvt;
+
+    if (state.prison) return null;
     if (rng() > 0.56) return null;
 
     if (!state.eventCooldowns) state.eventCooldowns = {};
@@ -1030,6 +1119,27 @@ export function computeReminders(state: GameState): ReminderItem[] {
       severity: 'warn',
       targetTab: 'self',
       targetSelfSubTab: 'armory',
+    });
+  }
+  if (carry && (carry.durability ?? 100) < 35) {
+    items.push({
+      id: 'rem_wep_wear',
+      label: `${carry.name} worn (${carry.durability}%)`,
+      detail: 'Repair in Armory to prevent jams',
+      severity: 'warn',
+      targetTab: 'self',
+      targetSelfSubTab: 'armory',
+    });
+  }
+  const activeVeh = p.activeVehicleId ? p.vehicles.find((v) => v.id === p.activeVehicleId) : null;
+  if (activeVeh && (activeVeh.condition ?? 100) < 45) {
+    items.push({
+      id: 'rem_veh_wear',
+      label: `${activeVeh.name} damaged (${activeVeh.condition}%)`,
+      detail: 'Repair at Main St Auto (Assets)',
+      severity: 'info',
+      targetTab: 'self',
+      targetSelfSubTab: 'assets',
     });
   }
   if (p.fresh <= 28) {

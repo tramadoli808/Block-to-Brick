@@ -1,6 +1,6 @@
 import { getPerceptionBonus } from './bodyAndEncounters';
 import { NATURAL_HAIR_COLORS, STREET_RANKS } from './data';
-import type { Gang, GangId, GangMission, Gender, HairStyle, Npc, NpcGroup, GameState } from './types';
+import type { GangId, GangMission, Gender, Npc, NpcGroup, GameState } from './types';
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
@@ -180,19 +180,25 @@ export function generateGangMission(state: GameState): GangMission | null {
   };
 }
 
+export type GangOpId =
+  | 'request_mission'
+  | 'execute_mission'
+  | 'hit_turf'
+  | 'collect_cut'
+  | 'donate_treasury'
+  | 'cool_heat'
+  | 'challenge_leader'
+  | 'truce'
+  | 'declare_beef'
+  | 'order_crew_hit'
+  | 'call_cavalry'
+  | 'kick_member';
+
 export function runGangOperation(
   prev: GameState,
-  op:
-    | 'request_mission'
-    | 'execute_mission'
-    | 'hit_turf'
-    | 'collect_cut'
-    | 'donate_treasury'
-    | 'cool_heat'
-    | 'challenge_leader'
-    | 'truce'
-    | 'declare_beef',
-  targetGangId?: GangId
+  op: GangOpId,
+  targetGangId?: GangId,
+  targetNpcId?: string
 ): { state: GameState; ok: boolean; msg: string } {
   const gId = prev.player.gangId;
   if (!gId) return { state: prev, ok: false, msg: 'Join a gang first.' };
@@ -213,6 +219,148 @@ export function runGangOperation(
     const leader = next.npcs.find((n) => n.alive && n.gangId === gId && n.name === gang.leaderName);
     if (leader) leader.bond = clamp(leader.bond + delta, -100, 100);
   };
+
+  if (op === 'order_crew_hit' || op === 'call_cavalry' || op === 'kick_member') {
+    if (gang.leaderName !== p.name) {
+      return { state: prev, ok: false, msg: 'Shot Caller seat required.' };
+    }
+
+    if (op === 'order_crew_hit') {
+      const freeCrew = next.npcs.filter((n) => n.alive && !n.inPrison && n.gangId === gId);
+      if (freeCrew.length < 2) {
+        return { state: prev, ok: false, msg: 'Need at least 2 active soldiers outside County.' };
+      }
+      const rivalTiles = next.tiles.filter(
+        (t) =>
+          !t.isRoad &&
+          t.gangId &&
+          t.gangId !== gId &&
+          t.zone !== 'suburbs' &&
+          t.landmark !== 'precinct' &&
+          t.landmark !== 'courthouse' &&
+          t.landmark !== 'bank'
+      );
+      const target = rivalTiles.length > 0 ? pick(rivalTiles, rng) : null;
+      if (!target) return { state: prev, ok: false, msg: 'No rival blocks left to hit!' };
+      const rival = next.gangs.find((g) => g.id === target.gangId);
+      const winChance = clamp(0.45 + freeCrew.length * 0.06 + (gang.cavalryActive ? 0.08 : 0), 0.35, 0.9);
+      const pointMan = pick(freeCrew, rng);
+      if (rng() < winChance) {
+        target.gangId = gId;
+        target.hasGraffiti = true;
+        gang.treasury = (gang.treasury ?? 1500) + 200;
+        gang.strength = clamp(gang.strength + 4, 10, 100);
+        gang.heat = clamp(gang.heat + 14, 0, 100);
+        p.clout += 12;
+        if (rival) {
+          rival.strength = clamp(rival.strength - 4, 10, 100);
+          rival.grudge = 'beef';
+          rival.relation = clamp(rival.relation - 18, -100, 100);
+        }
+        let pinchedNote = '';
+        if (rng() < 0.25) {
+          pointMan.inPrison = true;
+          pointMan.prisonMonths = 3 + Math.floor(rng() * 5);
+          pointMan.bond = clamp(pointMan.bond - 10, -100, 100);
+          pinchedNote = ` ${pointMan.name} got picked up on the getaway (${pointMan.prisonMonths}m).`;
+        }
+        next.banners.unshift({ id: uid('bn'), title: `Crew Flipped ${target.label}`, detail: `${gang.tag} soldiers claimed the block!`, tone: 'purple' });
+        next.feed.unshift({
+          id: uid('f'),
+          turn: next.turn,
+          month: next.month,
+          year: next.timeline_year,
+          category: 'gang',
+          location: target.label,
+          title: `Ordered Crew Hit on ${target.label}`,
+          body: `Sent ${freeCrew.length} ${gang.tag} soldiers led by ${pointMan.name} to push ${rival?.name ?? 'rivals'} off ${target.label}.${pinchedNote}`,
+          speakerName: pointMan.name,
+          speakerId: pointMan.id,
+          deltas: [{ label: `${gang.tag} +1 block`, tone: 'purple' }, { label: '+$200 box', tone: 'gold' }, { label: '+12 clout', tone: 'gold' }],
+        });
+        return { state: next, ok: true, msg: `Crew hit flipped ${target.label} for ${gang.tag}!${pinchedNote}` };
+      }
+      gang.heat = clamp(gang.heat + 16, 0, 100);
+      gang.cohesion = clamp((gang.cohesion ?? 0.8) - 0.08, 0.2, 1);
+      pointMan.bruises = Math.min(3, pointMan.bruises + 2);
+      if (rng() < 0.45) {
+        pointMan.inPrison = true;
+        pointMan.prisonMonths = 4 + Math.floor(rng() * 6);
+        pointMan.bond = clamp(pointMan.bond - 18, -100, 100);
+      }
+      next.feed.unshift({
+        id: uid('f'),
+        turn: next.turn,
+        month: next.month,
+        year: next.timeline_year,
+        category: 'conflict',
+        location: target.label,
+        title: `Crew Hit Repelled on ${target.label}`,
+        body: `Your hit squad walked into ${rival?.name ?? 'rival'} crossfire. ${pointMan.inPrison ? `${pointMan.name} caught a bid (${pointMan.prisonMonths}m).` : `${pointMan.name} limped back empty-handed.`}`,
+        speakerName: pointMan.name,
+        speakerId: pointMan.id,
+        deltas: [{ label: '+16 crew heat', tone: 'heat' }, { label: '-8% cohesion', tone: 'neg' }],
+      });
+      return { state: next, ok: false, msg: `Crew hit failed on ${target.label}!` };
+    }
+
+    if (op === 'call_cavalry') {
+      if (gang.cavalryActive) {
+        return { state: prev, ok: false, msg: 'Cavalry convoy is already mobilized!' };
+      }
+      if ((gang.treasury ?? 0) < 450) {
+        return { state: prev, ok: false, msg: 'Crew treasury needs $450 for cavalry.' };
+      }
+      gang.treasury = (gang.treasury ?? 0) - 450;
+      gang.cavalryActive = true;
+      gang.strength = clamp(gang.strength + 8, 10, 100);
+      gang.cohesion = clamp((gang.cohesion ?? 0.8) + 0.12, 0.2, 1);
+      gang.lastMove = 'Shot Caller mobilized Cavalry Convoy!';
+      next.banners.unshift({ id: uid('bn'), title: `${gang.tag} Cavalry Out`, detail: 'Reinforcements rolling on every turf push.', tone: 'gold' });
+      next.feed.unshift({
+        id: uid('f'),
+        turn: next.turn,
+        month: next.month,
+        year: next.timeline_year,
+        category: 'gang',
+        location: `${gang.name} HQ`,
+        title: `Mobilized ${gang.tag} Cavalry`,
+        body: `Dropped $450 out the crew box to call in out-of-district heavy hitters and armored whips.`,
+        deltas: [{ label: '-$450 box', tone: 'neg' }, { label: '+8 str', tone: 'purple' }, { label: 'Cavalry Active', tone: 'gold' }],
+      });
+      return { state: next, ok: true, msg: 'Cavalry convoy mobilized (+8 str, +cohesion)!' };
+    }
+
+    // kick_member
+    const candidates = next.npcs.filter((n) => n.alive && n.gangId === gId && n.name !== p.name);
+    const target = targetNpcId
+      ? candidates.find((n) => n.id === targetNpcId)
+      : [...candidates].sort((a, b) => a.bond - b.bond)[0];
+    if (!target) {
+      return { state: prev, ok: false, msg: 'No crew member available to kick.' };
+    }
+    target.gangId = null;
+    target.group = 'homie';
+    target.crewRank = 0;
+    target.bond = clamp(target.bond - 40, -100, 100);
+    target.grudge = 'beef';
+    target.grudgeScore = clamp(Math.max(target.grudgeScore ?? 0, 55), 0, 100);
+    gang.cohesion = clamp((gang.cohesion ?? 0.8) - 0.05, 0.2, 1);
+    next.feed.unshift({
+      id: uid('f'),
+      turn: next.turn,
+      month: next.month,
+      year: next.timeline_year,
+      category: 'gang',
+      location: `${gang.name} Spot`,
+      title: `Kicked ${target.name} Out of ${gang.tag}`,
+      body: `Stripped ${target.name}'s bandana on the spot and revoked crew standing. ${target.name} walked off holding heavy beef.`,
+      speakerName: target.name,
+      speakerId: target.id,
+      deltas: [{ label: '-40 bond', tone: 'neg' }, { label: 'beef', tone: 'heat' }],
+    });
+    return { state: next, ok: true, msg: `Kicked ${target.name} out of ${gang.name}.` };
+  }
 
   if (op === 'request_mission') {
     const m = generateGangMission(next);
@@ -457,12 +605,19 @@ export function runGangOperation(
   if ((op === 'truce' || op === 'declare_beef') && targetGangId) {
     const other = next.gangs.find((g) => g.id === targetGangId);
     if (!other) return { state: prev, ok: false, msg: 'Target gang not found.' };
+    if (!gang.treaties) gang.treaties = {};
+    if (!other.treaties) other.treaties = {};
+    if (!other.relations) other.relations = {};
     if (op === 'truce') {
       if (p.cash < 80) return { state: prev, ok: false, msg: 'Need $80 sit-down money.' };
       p.cash -= 80;
       other.relation = clamp(other.relation + 30, -100, 100);
       other.grudge = other.relation >= 0 ? 'none' : 'tension';
       gang.relations[other.id] = clamp((gang.relations[other.id] ?? -15) + 35, -100, 100);
+      other.relations[gang.id] = gang.relations[other.id];
+      const pact = { status: 'ceasefire' as const, untilTurn: next.turn + 4, lastChangeTurn: next.turn };
+      gang.treaties[other.id] = pact;
+      other.treaties[gang.id] = pact;
       next.feed.unshift({
         id: uid('f'),
         turn: next.turn,
@@ -470,15 +625,19 @@ export function runGangOperation(
         year: next.timeline_year,
         category: 'gang',
         location: 'Neutral Diner',
-        title: `Truce Sit-Down: ${other.name}`,
-        body: `Paid $80 tab to cool tensions between ${gang.tag} and ${other.tag}.`,
-        deltas: [{ label: '-$80', tone: 'neg' }, { label: `${other.tag} calmer`, tone: 'pos' }],
+        title: `Cease-Fire Sit-Down: ${other.name}`,
+        body: `Paid $80 tab to lock a 4-month cease-fire between ${gang.tag} and ${other.tag}.`,
+        deltas: [{ label: '-$80', tone: 'neg' }, { label: `${other.tag} 4m cease-fire`, tone: 'pos' }],
       });
-      return { state: next, ok: true, msg: `Truce settled with ${other.name}!` };
+      return { state: next, ok: true, msg: `4-month cease-fire settled with ${other.name}!` };
     }
     other.relation = clamp(other.relation - 35, -100, 100);
     other.grudge = 'beef';
     gang.relations[other.id] = clamp((gang.relations[other.id] ?? -15) - 40, -100, 100);
+    other.relations[gang.id] = gang.relations[other.id];
+    const warPact = { status: 'war' as const, lastChangeTurn: next.turn };
+    gang.treaties[other.id] = warPact;
+    other.treaties[gang.id] = warPact;
     p.clout += 8;
     p.heat = clamp(p.heat + 10, 0, 100);
     next.feed.unshift({
@@ -488,11 +647,11 @@ export function runGangOperation(
       year: next.timeline_year,
       category: 'conflict',
       location: `${other.name} Turf`,
-      title: `Declared Beef on ${other.name}`,
-      body: `Word hit the whole avenue — ${gang.tag} and ${other.tag} are officially into it.`,
-      deltas: [{ label: '+8 clout', tone: 'gold' }, { label: `${other.tag} beef`, tone: 'neg' }],
+      title: `Open War Declared on ${other.name}`,
+      body: `Word hit the whole avenue — ${gang.tag} and ${other.tag} are officially at war.`,
+      deltas: [{ label: '+8 clout', tone: 'gold' }, { label: `${other.tag} war`, tone: 'neg' }],
     });
-    return { state: next, ok: true, msg: `Declared beef with ${other.name}!` };
+    return { state: next, ok: true, msg: `Open war declared on ${other.name}!` };
   }
 
   return { state: prev, ok: false, msg: 'Operation unavailable.' };

@@ -7,6 +7,7 @@ import type {
   HealthConditionId,
   JobDef,
   MilestoneBanner,
+  Npc,
   SkillKey,
 } from './types';
 
@@ -30,7 +31,10 @@ export function ensureLifeFields(state: GameState): void {
   if (!Array.isArray(p.criminalRecord)) p.criminalRecord = [];
   if (!Array.isArray(p.conditions)) p.conditions = [];
   if (p.loanDebt === undefined) p.loanDebt = 0;
+  if (p.debtMonths === undefined) p.debtMonths = 0;
   if (p.evictionStrikes === undefined) p.evictionStrikes = 0;
+  if (p.rentedTileId === undefined) p.rentedTileId = null;
+  if (p.cheatingCount === undefined) p.cheatingCount = 0;
   if (p.activeMission === undefined) p.activeMission = null;
 }
 
@@ -72,7 +76,11 @@ export function computeMonthlyBills(state: GameState): {
   const zone = homeTile?.zone ?? 'hood';
   const base = ZONE_LIVING_COST[zone];
   const ownsHome = Boolean(homeTile && homeTile.owner === 'player');
-  const housing = ownsHome ? base.propTax : base.rent;
+  const leasedAddon =
+    !ownsHome && p.rentedTileId && homeTile && homeTile.id === p.rentedTileId && homeTile.id !== '1,1'
+      ? Math.round(homeTile.rent * 0.45)
+      : 0;
+  const housing = (ownsHome ? base.propTax : base.rent) + leasedAddon;
   const utils = base.utils;
   const vehicles = (p.vehicles?.length ?? 0) * 25;
   const dependentKids = state.npcs.filter((n) => n.alive && n.isChild && n.age < 18).length;
@@ -87,6 +95,21 @@ export function computeMonthlyBills(state: GameState): {
     total: housing + utils + vehicles + children + loanMin,
     ownsHome,
   };
+}
+
+export function getLoanCap(state: GameState): number {
+  const felonies = state.player.criminalRecord?.length ?? 0;
+  const businessBonus = Math.round((state.player.skills?.business ?? 0) * 15);
+  return clamp(2500 - felonies * 350 + businessBonus, 600, 3600);
+}
+
+export function getPrimaryCommittedPartner(state: GameState): Npc | undefined {
+  const p = state.player;
+  return (
+    state.npcs.find((n) => n.alive && n.married) ??
+    state.npcs.find((n) => n.alive && n.engaged) ??
+    (p.partnerNpcId ? state.npcs.find((n) => n.alive && n.id === p.partnerNpcId && n.group === 'partner') : undefined)
+  );
 }
 
 const CONDITION_META: Record<
@@ -171,6 +194,9 @@ export function tickAgingBillsAndHealth(
         if (rng() < deathChance) {
           npc.alive = false;
           npc.hp = 0;
+          npc.married = false;
+          npc.engaged = false;
+          if (p.partnerNpcId === npc.id) p.partnerNpcId = null;
           if (npc.group === 'family' || npc.group === 'partner') {
             p.stress = clamp(p.stress + 24, 0, 100);
           }
@@ -227,9 +253,118 @@ export function tickAgingBillsAndHealth(
     }
   }
 
+  // 2b. Partner heat/felony reaction, Infidelity Suspicion & Cheating Blowback
+  const committed = getPrimaryCommittedPartner(state);
+  if (committed && !committed.inPrison) {
+    const sideAffairs = state.npcs.filter(
+      (n) => n.alive && n.id !== committed.id && (n.affairWithPlayer || (n.romance >= 35 && n.group === 'partner'))
+    );
+    if (sideAffairs.length > 0 && !isJailed) {
+      const bump = 8 + sideAffairs.length * 7 + (p.fresh < 45 ? 4 : 0);
+      committed.suspicion = clamp((committed.suspicion ?? 0) + bump, 0, 100);
+    } else if ((committed.suspicion ?? 0) > 0 && sideAffairs.length === 0) {
+      committed.suspicion = Math.max(0, (committed.suspicion ?? 0) - 4);
+    }
+
+    if (!isJailed && (p.heat >= 76 || p.wantedFugitive)) {
+      committed.bond = clamp(committed.bond - 6, -100, 100);
+      committed.romance = clamp(committed.romance - 4, 0, 100);
+      if (committed.bond <= -30 && rng() < 0.35) {
+        if (committed.married) {
+          const bCut = Math.floor(p.bank * 0.3);
+          const cCut = Math.floor(p.cash * 0.25);
+          p.bank -= bCut;
+          p.cash -= cCut;
+          committed.married = false;
+          committed.engaged = false;
+          committed.romance = 0;
+          committed.group = 'homie';
+          if (p.partnerNpcId === committed.id) p.partnerNpcId = null;
+          addBanner({ title: 'Divorce Papers', detail: `${committed.name} walked over street heat.`, tone: 'brick' });
+          addFeed({
+            category: 'social',
+            location: 'Home',
+            title: `${committed.name} Filed Divorce`,
+            body: `Constant raids and sirens pushed ${committed.name} past the edge (-$${bCut + cCut} split).`,
+            speakerName: committed.name,
+            speakerId: committed.id,
+            deltas: [{ label: `-$${bCut + cCut}`, tone: 'neg' }, { label: 'divorced', tone: 'heat' }],
+          });
+        } else {
+          committed.romance = 0;
+          committed.engaged = false;
+          committed.group = 'homie';
+          if (p.partnerNpcId === committed.id) p.partnerNpcId = null;
+          addFeed({
+            category: 'social',
+            location: 'Home',
+            title: `${committed.name} Walked Out`,
+            body: `${committed.name} packed a bag while cruisers circled your avenue again.`,
+            speakerName: committed.name,
+            speakerId: committed.id,
+            deltas: [{ label: 'single', tone: 'neg' }],
+          });
+        }
+      }
+    }
+
+    if ((committed.suspicion ?? 0) >= 85 && !state.pendingEvent && sideAffairs.length > 0 && rng() < 0.45) {
+      const side = sideAffairs[0];
+      committed.bond = clamp(committed.bond - 45, -100, 100);
+      committed.romance = clamp(committed.romance - 40, 0, 100);
+      committed.suspicion = 35;
+      p.stress = clamp(p.stress + 22, 0, 100);
+      addBanner({ title: 'Caught Cheating!', detail: `${committed.name} found out about ${side.name}.`, tone: 'brick' });
+      addFeed({
+        category: 'social',
+        location: 'Home',
+        title: `${committed.name} Caught Receipts (${side.name})`,
+        body: `Late texts lit up the dresser screen—${committed.name} saw everything about ${side.name}.`,
+        speakerName: committed.name,
+        speakerId: committed.id,
+        deltas: [{ label: '-45 bond', tone: 'neg' }, { label: '-40 romance', tone: 'neg' }],
+      });
+    }
+  }
+
+  // 2c. Kids ages 7–17 organic school / street updates
+  const youthKids = state.npcs.filter((n) => n.alive && n.isChild && n.age >= 7 && n.age < 18 && !n.inPrison);
+  if (youthKids.length > 0 && !isJailed && rng() < 0.16) {
+    const kid = youthKids[Math.floor(rng() * youthKids.length)];
+    if (kid.age >= 13 && p.heat >= 45 && rng() < 0.45) {
+      const fine = Math.min(p.cash + p.bank, 65);
+      const fromBank = Math.min(p.bank, fine);
+      p.bank -= fromBank;
+      p.cash -= fine - fromBank;
+      p.stress = clamp(p.stress + 10, 0, 100);
+      addFeed({
+        category: 'law',
+        location: 'Vice Principal Office',
+        title: `${kid.name} Caught Drama at School`,
+        body: `Picked up ${kid.name} (age ${kid.age}) early after a hallway scuffle tied to street noise.`,
+        speakerName: kid.name,
+        speakerId: kid.id,
+        deltas: [...(fine > 0 ? [{ label: `-$${fine}`, tone: 'neg' as const }] : []), { label: '+10 stress', tone: 'neutral' }],
+      });
+    } else if (rng() < 0.55) {
+      kid.bond = clamp(kid.bond + 6, -100, 100);
+      p.stress = clamp(p.stress - 6, 0, 100);
+      p.karma = clamp((p.karma ?? 0) + 2, -100, 100);
+      addFeed({
+        category: 'milestone',
+        location: 'Home',
+        title: `${kid.name} Made Honor List`,
+        body: `Your kid (${kid.age}y) brought home bright report cards and cheered up the whole apartment.`,
+        speakerName: kid.name,
+        speakerId: kid.id,
+        deltas: [{ label: '+6 bond', tone: 'pos' }, { label: '-6 stress', tone: 'pos' }],
+      });
+    }
+  }
+
   // 3. Married spouse monthly support
   const spouse = state.npcs.find((n) => n.alive && n.married && !n.inPrison);
-  if (spouse && !isJailed) {
+  if (spouse && !isJailed && spouse.bond >= -10) {
     const contrib = 110 + Math.floor(rng() * 90);
     p.bank += contrib;
     p.stress = clamp(p.stress - 5, 0, 100);
@@ -289,12 +424,14 @@ export function tickAgingBillsAndHealth(
     }
   }
 
-  // 5. Living costs, bills, property tax & loans
+  // 5. Living costs, bills, property tax, eviction sync & debt enforcement
   if (!isJailed) {
     const bills = computeMonthlyBills(state);
-    // Compound loan interest gently
     if ((p.loanDebt ?? 0) > 0) {
       p.loanDebt = Math.round((p.loanDebt ?? 0) * 1.03);
+      p.debtMonths = (p.debtMonths ?? 0) + 1;
+    } else {
+      p.debtMonths = 0;
     }
 
     const totalAvail = p.cash + p.bank;
@@ -331,6 +468,10 @@ export function tickAgingBillsAndHealth(
       });
       if (p.evictionStrikes >= 3) {
         p.homeTileId = '1,1';
+        p.rentedTileId = null;
+        for (const t of state.tiles) {
+          t.isHome = t.id === '1,1';
+        }
         p.evictionStrikes = 0;
         p.clout = Math.max(0, p.clout - 10);
         addBanner({ title: 'Evicted!', detail: 'Sent back to Oak Ct Apt 2B.', tone: 'brick' });
@@ -340,6 +481,37 @@ export function tickAgingBillsAndHealth(
           title: 'Eviction Order Served',
           body: 'Sheriff padlocked your door after 3 missed months. Moved your boxes back to Oak Ct.',
           deltas: [{ label: 'evicted', tone: 'neg' }, { label: '-10 clout', tone: 'neg' }],
+        });
+      }
+    }
+
+    if ((p.loanDebt ?? 0) >= 1200 && (p.debtMonths ?? 0) >= 4 && rng() < 0.35) {
+      const repoVeh = p.vehicles.find((v) => !v.impounded);
+      if (repoVeh) {
+        repoVeh.impounded = true;
+        if (p.activeVehicleId === repoVeh.id) {
+          const nextClean = p.vehicles.find((v) => !v.impounded && v.id !== repoVeh.id);
+          p.activeVehicleId = nextClean?.id ?? null;
+          p.hasCar = Boolean(p.activeVehicleId);
+        }
+        addBanner({ title: 'Whip Repo’d!', detail: `${repoVeh.name} towed over debt.`, tone: 'brick' });
+        addFeed({
+          category: 'money',
+          location: 'Collections Tow',
+          title: `Repo Man Hooked ${repoVeh.name}`,
+          body: `Overdue debt triggered a repo tow. Reclaim it at Main St Auto / Impound ($240).`,
+          deltas: [{ label: 'car impounded', tone: 'neg' }],
+        });
+      } else {
+        p.hp = clamp(p.hp - 12, 1, p.maxHp);
+        p.bruises = Math.min(3, p.bruises + 1);
+        p.stress = clamp(p.stress + 14, 0, 100);
+        addFeed({
+          category: 'conflict',
+          location: 'Sidewalk Outside Home',
+          title: 'Debt Collectors Sent Muscle',
+          body: `Two heavies caught you by the stairs over $${p.loanDebt} unpaid debt and roughed up your ribs.`,
+          deltas: [{ label: '-12 hp', tone: 'neg' }, { label: '+14 stress', tone: 'neutral' }],
         });
       }
     }
@@ -497,9 +669,13 @@ export function takeOrPayLoan(
   ensureLifeFields(next);
   const p = next.player;
   if (next.prison) return { state: prev, ok: false, msg: 'No bank loans inside county.' };
+  const cap = getLoanCap(next);
   if (mode === 'borrow') {
-    if ((p.loanDebt ?? 0) + amount > 2500) {
-      return { state: prev, ok: false, msg: 'Loan cap reached ($2,500 max).' };
+    if ((p.criminalRecord?.length ?? 0) >= 3 && p.heat >= 45) {
+      return { state: prev, ok: false, msg: 'Bank denied loan (3+ convictions & high heat).' };
+    }
+    if ((p.loanDebt ?? 0) + amount > cap) {
+      return { state: prev, ok: false, msg: `Credit limit reached ($${cap} max with record/business).` };
     }
     p.loanDebt = (p.loanDebt ?? 0) + amount;
     p.bank += amount;
@@ -522,6 +698,7 @@ export function takeOrPayLoan(
   p.bank -= fromBank;
   p.cash -= pay - fromBank;
   p.loanDebt = Math.max(0, (p.loanDebt ?? 0) - pay);
+  if (p.loanDebt === 0) p.debtMonths = 0;
   next.feed.unshift({
     id: uid('f'),
     turn: next.turn,
@@ -534,6 +711,134 @@ export function takeOrPayLoan(
     deltas: [{ label: `-$${pay}`, tone: 'neg' }, { label: `debt $${p.loanDebt}`, tone: 'pos' }],
   });
   return { state: next, ok: true, msg: `Paid $${pay} toward loan.` };
+}
+
+export function sellProperty(prev: GameState, tileId: string): { state: GameState; ok: boolean; msg: string } {
+  if (prev.prison) return { state: prev, ok: false, msg: 'Cannot sell deeds from county.' };
+  const prop = prev.properties.find((x) => x.tileId === tileId);
+  if (!prop) return { state: prev, ok: false, msg: 'Property not owned.' };
+  const next = structuredClone(prev);
+  ensureLifeFields(next);
+  const p = next.player;
+  const bizBonus = clamp((p.skills?.business ?? 8) * 0.0025, 0, 0.2);
+  const invest = prop.purchasePrice + (prop.upgradeLevel === 1 ? 180 : prop.upgradeLevel === 2 ? 540 : prop.upgradeLevel === 3 ? 1080 : 0) + (prop.isFront ? 120 : 0);
+  const salePrice = Math.round(invest * (0.8 + bizBonus));
+
+  next.properties = next.properties.filter((x) => x.tileId !== tileId);
+  const tile = next.tiles.find((t) => t.id === tileId);
+  if (tile) {
+    tile.owner = null;
+    tile.isFront = false;
+    tile.upgradeLevel = 0;
+    if (tile.isHome) {
+      tile.isHome = false;
+      p.homeTileId = '1,1';
+      p.rentedTileId = null;
+      const oak = next.tiles.find((t) => t.id === '1,1');
+      if (oak) oak.isHome = true;
+    }
+  }
+  p.bank += salePrice;
+  p.peakCash = Math.max(p.peakCash, p.cash + p.bank);
+  next.feed.unshift({
+    id: uid('f'),
+    turn: next.turn,
+    month: next.month,
+    year: next.timeline_year,
+    category: 'money',
+    location: prop.label,
+    title: `Sold Property: ${prop.label} (+$${salePrice})`,
+    body: `Closed escrow and wired $${salePrice} straight into First Civic Bank${bizBonus >= 0.08 ? ' (boosted by Business skill)' : ''}.`,
+    deltas: [{ label: `+$${salePrice} bank`, tone: 'blue' }],
+  });
+  return { state: next, ok: true, msg: `Sold ${prop.label} for $${salePrice}!` };
+}
+
+export function rentResidentialProperty(prev: GameState, tileId: string): { state: GameState; ok: boolean; msg: string } {
+  if (prev.prison) return { state: prev, ok: false, msg: 'Locked in county.' };
+  const tile = prev.tiles.find((t) => t.id === tileId);
+  if (!tile || tile.isRoad || tile.owner === 'player') {
+    return { state: prev, ok: false, msg: 'Cannot lease this tile.' };
+  }
+  if (tile.id === prev.player.homeTileId) {
+    return { state: prev, ok: false, msg: 'Already living here.' };
+  }
+  if (tile.landmark === 'precinct' || tile.landmark === 'courthouse' || tile.landmark === 'bank' || tile.landmark === 'clinic') {
+    return { state: prev, ok: false, msg: 'Civic buildings are not residential leases.' };
+  }
+  const zoneBase = ZONE_LIVING_COST[tile.zone].rent;
+  const leaseUpfront = zoneBase + Math.round(tile.rent * 0.65);
+  if (prev.player.cash + prev.player.bank < leaseUpfront) {
+    return { state: prev, ok: false, msg: `Need $${leaseUpfront} lease move-in deposit.` };
+  }
+  const next = structuredClone(prev);
+  ensureLifeFields(next);
+  const p = next.player;
+  const fromBank = Math.min(p.bank, leaseUpfront);
+  p.bank -= fromBank;
+  p.cash -= leaseUpfront - fromBank;
+  p.rentedTileId = tile.id;
+  p.homeTileId = tile.id;
+  p.tileCol = tile.col;
+  p.tileRow = tile.row;
+  p.stress = clamp(p.stress - 10, 0, 100);
+  next.tiles.forEach((t) => {
+    t.isHome = t.id === tile.id;
+  });
+  next.feed.unshift({
+    id: uid('f'),
+    turn: next.turn,
+    month: next.month,
+    year: next.timeline_year,
+    category: 'life',
+    location: tile.label,
+    title: `Leased Unit at ${tile.label}`,
+    body: `Signed a monthly residential lease (-$${leaseUpfront} move-in). Keep bills current to avoid eviction.`,
+    deltas: [{ label: `-$${leaseUpfront}`, tone: 'neg' }, { label: '-10 stress', tone: 'pos' }],
+  });
+  return { state: next, ok: true, msg: `Leased ${tile.label}! Moved in.` };
+}
+
+export function launderCash(
+  prev: GameState,
+  amount: number,
+  atLaundromatTile = false
+): { state: GameState; ok: boolean; msg: string } {
+  if (prev.prison) return { state: prev, ok: false, msg: 'Locked in county.' };
+  const p = prev.player;
+  const hasFront = prev.properties.some((pr) => pr.isFront);
+  const curTile = prev.tiles.find((t) => t.col === p.tileCol && t.row === p.tileRow);
+  const atLaundromat = atLaundromatTile || curTile?.landmark === 'laundromat';
+  if (!hasFront && !atLaundromat) {
+    return { state: prev, ok: false, msg: 'Own a Business Front or use Spin Cycle Laundromat to wash cash.' };
+  }
+  const wash = Math.min(amount, p.cash);
+  if (wash < 40) return { state: prev, ok: false, msg: 'Need at least $40 street cash to wash.' };
+
+  const next = structuredClone(prev);
+  ensureLifeFields(next);
+  const np = next.player;
+  const bizCutReduction = Math.min(0.11, (np.skills?.business ?? 0) * 0.0014);
+  const feeRate = clamp((hasFront ? 0.12 : 0.2) - bizCutReduction, 0.05, 0.22);
+  const cleanOut = Math.round(wash * (1 - feeRate));
+  const heatDrop = Math.max(5, Math.round(wash / 28) + (hasFront ? 4 : 0));
+
+  np.cash -= wash;
+  np.bank += cleanOut;
+  np.heat = clamp(np.heat - heatDrop, 0, 100);
+  if (np.skills) np.skills.business = clamp((np.skills.business ?? 8) + 2, 0, 100);
+  next.feed.unshift({
+    id: uid('f'),
+    turn: next.turn,
+    month: next.month,
+    year: next.timeline_year,
+    category: 'money',
+    location: atLaundromat ? 'Spin Cycle Laundromat' : 'Business Front Books',
+    title: `Washed $${wash} Into Clean Bank ($${cleanOut})`,
+    body: `Ran crumpled street bills through receipt logs (${Math.round(feeRate * 100)}% cut) and cooled precinct scrutiny.`,
+    deltas: [{ label: `+$${cleanOut} bank`, tone: 'blue' }, { label: `-${heatDrop} heat`, tone: 'pos' }],
+  });
+  return { state: next, ok: true, msg: `Laundered $${wash} -> $${cleanOut} bank (-${heatDrop} heat).` };
 }
 
 export function expungeRecord(prev: GameState): { state: GameState; ok: boolean; msg: string } {

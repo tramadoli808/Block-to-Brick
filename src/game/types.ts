@@ -145,7 +145,9 @@ export type RelationshipActionId =
   | 'intro'
   | 'marry'
   | 'divorce'
-  | 'break_up';
+  | 'break_up'
+  | 'post_bail'
+  | 'breakout_npc';
 
 export type EducationLevel = 'none' | 'ged' | 'trade' | 'college' | 'law';
 export type SkillKey = 'tech' | 'business' | 'music' | 'law' | 'street';
@@ -250,6 +252,8 @@ export interface VehicleRecord {
   escapeBonus: number;
   cloutBonus: number;
   condition: number;
+  tuneLevel?: number;
+  impounded?: boolean;
 }
 
 export interface ActiveInitiation {
@@ -333,6 +337,14 @@ export interface Tile {
   variant: number;
 }
 
+export type GangTreatyStatus = 'war' | 'beef' | 'neutral' | 'ceasefire' | 'allied';
+
+export interface GangTreaty {
+  status: GangTreatyStatus;
+  untilTurn?: number;
+  lastChangeTurn?: number;
+}
+
 export interface Gang {
   id: GangId;
   name: string;
@@ -346,6 +358,8 @@ export interface Gang {
   aggression: number;
   cohesion: number;
   relations: Record<string, number>;
+  treaties?: Record<string, GangTreaty>;
+  cavalryActive?: boolean;
   heat: number;
   relation: number;
   grudge: GrudgeTag;
@@ -401,6 +415,9 @@ export interface Npc {
   cutOff: boolean;
   isSecretBio: boolean;
   isChild: boolean;
+  suspicion?: number; // 0..100 infidelity suspicion on committed partner
+  affairWithPlayer?: boolean;
+  cheatedOnPlayer?: boolean;
 }
 
 export interface PropertyRecord {
@@ -590,7 +607,10 @@ export interface PlayerState {
   criminalRecord?: string[];
   conditions?: HealthCondition[];
   loanDebt?: number;
+  debtMonths?: number;
   evictionStrikes?: number;
+  rentedTileId?: string | null;
+  cheatingCount?: number;
   activeMission?: GangMission | null;
 }
 

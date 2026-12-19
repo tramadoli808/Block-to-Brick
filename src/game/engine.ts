@@ -33,8 +33,9 @@ import {
   tickBodyRecovery,
 } from './bodyAndEncounters';
 import { ensureGangRoster } from './gangOps';
-import { addHealthCondition, defaultSkills, ensureLifeFields, tickAgingBillsAndHealth } from './lifeSim';
-import { ALL_PLUGINS, runTurnPlugins } from './plugins';
+import { addHealthCondition, defaultSkills, ensureLifeFields, getPrimaryCommittedPartner, tickAgingBillsAndHealth } from './lifeSim';
+import { ALL_PLUGINS, isPluginActive, runTurnPlugins } from './plugins';
+import { resolveWorldDramaChoice, seedAllGangNpcs, tickLivingGangWars } from './worldDrama';
 import type {
   FacialHair,
   FeedCategory,
@@ -575,7 +576,7 @@ export function createNewGameState(seed?: number, customCityName?: string, custo
   const npcs = generateInitialNpcs('two-parent', gangs, rng, playerSurname);
   const openerNews = pick(WORLD_NEWS_POOL, rng);
 
-  return {
+  const initial: GameState = {
     version: 3,
     city: {
       name: customCityName?.trim() || pick(CITY_NAME_PRESETS, rng),
@@ -654,7 +655,10 @@ export function createNewGameState(seed?: number, customCityName?: string, custo
       criminalRecord: [],
       conditions: [],
       loanDebt: 0,
+      debtMonths: 0,
       evictionStrikes: 0,
+      rentedTileId: null,
+      cheatingCount: 0,
       activeMission: null,
     },
     prison: null,
@@ -686,6 +690,7 @@ export function createNewGameState(seed?: number, customCityName?: string, custo
     banners: [],
     lastSavedAt: null,
   };
+  return seedAllGangNpcs(initial, createNpc, 3);
 }
 
 /* ============================================================================
@@ -717,15 +722,46 @@ export function getCarryWeapon(state: GameState): WeaponInstance | null {
   return state.player.weapons.find((w) => w.id === state.player.carryWeaponId) ?? null;
 }
 
+export function getKarmaPrice(base: number, karma: number, kind: 'clean' | 'plug'): number {
+  if (kind === 'clean' && karma >= 25) return Math.max(10, Math.round(base * 0.8));
+  if (kind === 'plug' && karma <= -25) return Math.max(20, Math.round(base * 0.85));
+  return base;
+}
+
+export function damageCarryWeapon(
+  state: GameState,
+  wear: number,
+  rng: () => number
+): { jammed: boolean; broke: boolean; name?: string } {
+  const w = getCarryWeapon(state);
+  if (!w) return { jammed: false, broke: false };
+  w.durability = clamp((w.durability ?? 100) - wear, 0, 100);
+  const jammed = w.durability < 30 && rng() < 0.35;
+  if (w.durability <= 0) {
+    const brokenName = w.name;
+    state.player.weapons = state.player.weapons.filter((x) => x.id !== w.id);
+    state.player.carryWeaponId = null;
+    return { jammed: true, broke: true, name: brokenName };
+  }
+  return { jammed, broke: false, name: w.name };
+}
+
+export function damageActiveVehicle(state: GameState, wear: number): void {
+  const v = state.player.vehicles.find((x) => x.id === state.player.activeVehicleId && !x.impounded);
+  if (!v) return;
+  v.condition = clamp((v.condition ?? 100) - wear, 0, 100);
+}
+
 export function buyWeapon(prev: GameState, defId: string): { state: GameState; ok: boolean; msg: string } {
   if (prev.prison) return { state: prev, ok: false, msg: 'No street armory access while locked up.' };
   const def = WEAPON_CATALOG.find((w) => w.id === defId);
   if (!def || def.source === 'prison') return { state: prev, ok: false, msg: 'Unavailable.' };
-  if (prev.player.cash < def.price) return { state: prev, ok: false, msg: `Need $${def.price} street cash.` };
+  const price = getKarmaPrice(def.price, prev.player.karma ?? 0, def.source === 'plug' ? 'plug' : 'clean');
+  if (prev.player.cash < price) return { state: prev, ok: false, msg: `Need $${price} street cash.` };
   const next = structuredClone(prev);
   const inst = createWeaponInstance(defId, def.source === 'plug' ? 'plug' : 'pawn');
   if (!inst) return { state: prev, ok: false, msg: 'Error creating item.' };
-  next.player.cash -= def.price;
+  next.player.cash -= price;
   next.player.weapons.push(inst);
   if (!next.player.carryWeaponId) next.player.carryWeaponId = inst.id;
   if (def.illegal) next.player.heat = clamp(next.player.heat + 6, 0, 100);
@@ -738,11 +774,38 @@ export function buyWeapon(prev: GameState, defId: string): { state: GameState; o
     location: def.source === 'plug' ? 'Back-Alley Plug' : 'Goldline Pawn Shop',
     title: `Picked Up ${def.name}`,
     body: def.illegal
-      ? `Wrapped in a dark rag behind the freight door. Careful keeping it in your Carry slot during sweeps.`
+      ? `Wrapped in a dark rag behind the freight door${price < def.price ? ' (street rep discount)' : ''}. Careful keeping it in Carry during sweeps.`
       : `Bought over the glass counter at Goldline Pawn.`,
-    deltas: [{ label: `-$${def.price}`, tone: 'neg' }, { label: `dmg ${def.damage}`, tone: 'gold' }],
+    deltas: [{ label: `-$${price}`, tone: 'neg' }, { label: `dmg ${def.damage}`, tone: 'gold' }],
   });
   return { state: next, ok: true, msg: `Acquired ${def.name}.` };
+}
+
+export function repairWeapon(prev: GameState, weaponId: string): { state: GameState; ok: boolean; msg: string } {
+  if (prev.prison) return { state: prev, ok: false, msg: 'No armory bench inside county.' };
+  const w = prev.player.weapons.find((x) => x.id === weaponId);
+  if (!w) return { state: prev, ok: false, msg: 'Weapon not found.' };
+  const dur = w.durability ?? 100;
+  if (dur >= 100) return { state: prev, ok: false, msg: 'Already at 100% condition.' };
+  const baseFee = Math.max(15, Math.round((100 - dur) * 0.45));
+  const fee = getKarmaPrice(baseFee, prev.player.karma ?? 0, 'clean');
+  if (prev.player.cash < fee) return { state: prev, ok: false, msg: `Need $${fee} cash to clean & repair.` };
+  const next = structuredClone(prev);
+  const nw = next.player.weapons.find((x) => x.id === weaponId)!;
+  next.player.cash -= fee;
+  nw.durability = 100;
+  next.feed.unshift({
+    id: uid('f'),
+    turn: next.turn,
+    month: next.month,
+    year: next.timeline_year,
+    category: 'life',
+    location: 'Goldline Pawn Bench',
+    title: `Serviced ${nw.name}`,
+    body: 'Cleaned barrel, oiled springs, and restored reliability to 100%.',
+    deltas: [{ label: `-$${fee}`, tone: 'neg' }, { label: '100% cond', tone: 'pos' }],
+  });
+  return { state: next, ok: true, msg: `${nw.name} restored to 100%.` };
 }
 
 export function sellWeapon(prev: GameState, weaponId: string): GameState {
@@ -750,9 +813,10 @@ export function sellWeapon(prev: GameState, weaponId: string): GameState {
   const next = structuredClone(prev);
   const w = next.player.weapons.find((x) => x.id === weaponId);
   if (!w) return prev;
+  const payout = Math.max(10, Math.round(w.resale * clamp((w.durability ?? 100) / 100, 0.35, 1)));
   next.player.weapons = next.player.weapons.filter((x) => x.id !== weaponId);
   if (next.player.carryWeaponId === weaponId) next.player.carryWeaponId = null;
-  next.player.cash += w.resale;
+  next.player.cash += payout;
   next.player.peakCash = Math.max(next.player.peakCash, next.player.cash + next.player.bank);
   next.feed.unshift({
     id: uid('f'),
@@ -763,7 +827,7 @@ export function sellWeapon(prev: GameState, weaponId: string): GameState {
     location: 'Goldline Pawn Shop',
     title: `Sold ${w.name}`,
     body: 'Counter clerk slid bills under the tray, no ID asked.',
-    deltas: [{ label: `+$${w.resale}`, tone: 'pos' }],
+    deltas: [{ label: `+$${payout}`, tone: 'pos' }],
   });
   return next;
 }
@@ -799,7 +863,7 @@ export function setCarryWeapon(prev: GameState, weaponId: string | null): GameSt
 }
 
 /* ============================================================================
-   VEHICLES GARAGE ENGINE
+   VEHICLES GARAGE & BUSINESS FRONTS ENGINE
    ============================================================================ */
 
 export function buyVehicle(prev: GameState, defId: string): { state: GameState; ok: boolean; msg: string } {
@@ -821,6 +885,8 @@ export function buyVehicle(prev: GameState, defId: string): { state: GameState; 
     escapeBonus: def.escapeBonus,
     cloutBonus: def.cloutBonus,
     condition: 100,
+    tuneLevel: 0,
+    impounded: false,
   };
   next.player.vehicles.push(vRec);
   next.player.activeVehicleId = vRec.id;
@@ -841,18 +907,141 @@ export function buyVehicle(prev: GameState, defId: string): { state: GameState; 
   return { state: next, ok: true, msg: `Bought ${def.name}.` };
 }
 
+export function repairVehicle(prev: GameState, vehicleId: string): { state: GameState; ok: boolean; msg: string } {
+  if (prev.prison) return { state: prev, ok: false, msg: 'Locked in county.' };
+  const v = prev.player.vehicles.find((x) => x.id === vehicleId);
+  if (!v) return { state: prev, ok: false, msg: 'Vehicle not found.' };
+  if (v.impounded) return { state: prev, ok: false, msg: 'Reclaim vehicle from Impound first ($240).' };
+  const cond = v.condition ?? 100;
+  if (cond >= 100) return { state: prev, ok: false, msg: 'Vehicle already mint.' };
+  const fee = Math.max(25, Math.round((100 - cond) * 0.95));
+  if (prev.player.cash + prev.player.bank < fee) return { state: prev, ok: false, msg: `Need $${fee} for auto bay repair.` };
+  const next = structuredClone(prev);
+  const nv = next.player.vehicles.find((x) => x.id === vehicleId)!;
+  const fromBank = Math.min(next.player.bank, fee);
+  next.player.bank -= fromBank;
+  next.player.cash -= fee - fromBank;
+  nv.condition = 100;
+  next.feed.unshift({
+    id: uid('f'),
+    turn: next.turn,
+    month: next.month,
+    year: next.timeline_year,
+    category: 'life',
+    location: 'Main St Auto Shop',
+    title: `Repaired ${nv.name}`,
+    body: 'Pulled dents, swapped fresh tires, and restored the frame cleanly.',
+    deltas: [{ label: `-$${fee}`, tone: 'neg' }, { label: '100% cond', tone: 'pos' }],
+  });
+  return { state: next, ok: true, msg: `${nv.name} fixed to 100%.` };
+}
+
+export function tuneVehicle(prev: GameState, vehicleId: string): { state: GameState; ok: boolean; msg: string } {
+  if (prev.prison) return { state: prev, ok: false, msg: 'Locked in county.' };
+  const v = prev.player.vehicles.find((x) => x.id === vehicleId);
+  if (!v) return { state: prev, ok: false, msg: 'Vehicle not found.' };
+  if (v.impounded) return { state: prev, ok: false, msg: 'Reclaim vehicle from Impound first.' };
+  const lvl = v.tuneLevel ?? 0;
+  if (lvl >= 2) return { state: prev, ok: false, msg: 'Engine & exhaust already maxed (Stage 2).' };
+  const fee = 220;
+  if (prev.player.cash + prev.player.bank < fee) return { state: prev, ok: false, msg: `Need $${fee} for Stage ${lvl + 1} tune.` };
+  const next = structuredClone(prev);
+  const nv = next.player.vehicles.find((x) => x.id === vehicleId)!;
+  const fromBank = Math.min(next.player.bank, fee);
+  next.player.bank -= fromBank;
+  next.player.cash -= fee - fromBank;
+  nv.tuneLevel = (nv.tuneLevel ?? 0) + 1;
+  nv.speedBonus += 1;
+  nv.escapeBonus += 7;
+  nv.cloutBonus += 8;
+  nv.value += 95;
+  next.player.clout += 8;
+  next.feed.unshift({
+    id: uid('f'),
+    turn: next.turn,
+    month: next.month,
+    year: next.timeline_year,
+    category: 'life',
+    location: 'Main St Auto Shop',
+    title: `Tuned ${nv.name} (Stage ${nv.tuneLevel})`,
+    body: 'Bolted intake, fresh injectors, and staggered rubber. Faster corner exits and race odds.',
+    deltas: [{ label: `-$${fee}`, tone: 'neg' }, { label: '+1 speed', tone: 'blue' }, { label: '+7% esc', tone: 'pos' }],
+  });
+  return { state: next, ok: true, msg: `${nv.name} tuned to Stage ${nv.tuneLevel}!` };
+}
+
+export function reclaimImpound(prev: GameState, vehicleId: string): { state: GameState; ok: boolean; msg: string } {
+  if (prev.prison) return { state: prev, ok: false, msg: 'Cannot clear impound while locked up.' };
+  const v = prev.player.vehicles.find((x) => x.id === vehicleId);
+  if (!v || !v.impounded) return { state: prev, ok: false, msg: 'Vehicle not impounded.' };
+  const fee = 240;
+  if (prev.player.cash + prev.player.bank < fee) return { state: prev, ok: false, msg: `Need $${fee} tow & lot release fee.` };
+  const next = structuredClone(prev);
+  const nv = next.player.vehicles.find((x) => x.id === vehicleId)!;
+  const fromBank = Math.min(next.player.bank, fee);
+  next.player.bank -= fromBank;
+  next.player.cash -= fee - fromBank;
+  nv.impounded = false;
+  next.player.activeVehicleId = nv.id;
+  next.player.hasCar = true;
+  next.feed.unshift({
+    id: uid('f'),
+    turn: next.turn,
+    month: next.month,
+    year: next.timeline_year,
+    category: 'money',
+    location: 'City Impound / Main St Auto',
+    title: `Reclaimed ${nv.name} From Impound`,
+    body: 'Paid off the tow boot and drove back onto Commercial.',
+    deltas: [{ label: `-$${fee}`, tone: 'neg' }, { label: 'keys restored', tone: 'pos' }],
+  });
+  return { state: next, ok: true, msg: `Reclaimed ${nv.name}!` };
+}
+
 export function sellVehicle(prev: GameState, vehicleId: string): GameState {
   if (prev.prison) return prev;
   const next = structuredClone(prev);
   const v = next.player.vehicles.find((x) => x.id === vehicleId);
-  if (!v) return prev;
+  if (!v || v.impounded) return prev;
+  const payout = Math.max(50, Math.round(v.value * clamp((v.condition ?? 100) / 100, 0.4, 1)));
   next.player.vehicles = next.player.vehicles.filter((x) => x.id !== vehicleId);
-  next.player.cash += v.value;
+  next.player.cash += payout;
   if (next.player.activeVehicleId === vehicleId) {
-    next.player.activeVehicleId = next.player.vehicles[0]?.id ?? null;
+    const validNext = next.player.vehicles.find((x) => !x.impounded);
+    next.player.activeVehicleId = validNext?.id ?? null;
     next.player.hasCar = Boolean(next.player.activeVehicleId);
   }
   return next;
+}
+
+export function togglePropertyFront(prev: GameState, tileId: string): { state: GameState; ok: boolean; msg: string } {
+  if (prev.prison) return { state: prev, ok: false, msg: 'Locked in county.' };
+  const pr = prev.properties.find((x) => x.tileId === tileId);
+  if (!pr) return { state: prev, ok: false, msg: 'Property not owned.' };
+  if (pr.isFront) return { state: prev, ok: false, msg: 'Already operating as a Business Front.' };
+  const fee = 180;
+  if (prev.player.cash + prev.player.bank < fee) return { state: prev, ok: false, msg: `Need $${fee} setup filing fee.` };
+  const next = structuredClone(prev);
+  const fromBank = Math.min(next.player.bank, fee);
+  next.player.bank -= fromBank;
+  next.player.cash -= fee - fromBank;
+  const nPr = next.properties.find((x) => x.tileId === tileId)!;
+  const nTile = next.tiles.find((t) => t.id === tileId);
+  nPr.isFront = true;
+  if (nTile) nTile.isFront = true;
+  next.banners.unshift({ id: uid('bn'), title: 'Business Front Live', detail: `${nPr.label}: clean bank deposits unlocked`, tone: 'blue' });
+  next.feed.unshift({
+    id: uid('f'),
+    turn: next.turn,
+    month: next.month,
+    year: next.timeline_year,
+    category: 'money',
+    location: nPr.label,
+    title: `Opened Front: ${nPr.label}`,
+    body: 'Registered an LLC and cash register receipts. Bank deposits waive the 12% clean fee and shave -3 heat/mo.',
+    deltas: [{ label: `-$${fee}`, tone: 'neg' }, { label: 'clean deposits', tone: 'blue' }],
+  });
+  return { state: next, ok: true, msg: `${nPr.label} is now an active Business Front!` };
 }
 
 /* ============================================================================
@@ -1071,18 +1260,21 @@ export function resolveCourtTrial(
   let months = trial.baseMonths;
   let beatCase = false;
   let fee = 0;
+  const lawSkillBonus = (p.skills?.law ?? 0) * 0.0045;
+  const karmaLawMod = (p.karma ?? 0) >= 25 ? 0.08 : (p.karma ?? 0) <= -30 ? -0.06 : 0;
+  const recordPenalty = Math.min(0.2, (p.criminalRecord?.length ?? 0) * 0.04);
 
   if (choice === 'private_lawyer') {
-    fee = 260;
+    fee = getKarmaPrice(260, p.karma ?? 0, 'clean');
     if (p.cash + p.bank >= fee) {
       const fromBank = Math.min(p.bank, fee);
       p.bank -= fromBank;
       p.cash -= fee - fromBank;
-      beatCase = rng() < clamp(0.75 - trial.evidence * 0.005, 0.25, 0.72);
+      beatCase = rng() < clamp(0.75 - trial.evidence * 0.005 + lawSkillBonus + karmaLawMod - recordPenalty, 0.2, 0.86);
       months = Math.max(1, Math.round(months * 0.5));
     }
   } else if (choice === 'public_defender') {
-    beatCase = rng() < clamp(0.32 - trial.evidence * 0.003, 0.08, 0.28);
+    beatCase = rng() < clamp(0.32 - trial.evidence * 0.003 + lawSkillBonus * 0.8 + karmaLawMod - recordPenalty * 0.5, 0.08, 0.45);
   } else {
     months = Math.max(1, Math.round(months * 0.7));
   }
@@ -1170,34 +1362,40 @@ export function executePrisonAction(prev: GameState, action: PrisonActionId): Ga
   let title = '';
   let body = '';
   const deltas: StatDelta[] = [];
+  const isSouth = pr.gangId === 'south_yard';
+  const isIron = pr.gangId === 'iron_block';
+  const isEast = pr.gangId === 'east_pod';
 
   if (action === 'yard_gym') {
     if (!p.body) p.body = defaultBodyState();
     const mGroup = pick(['chest', 'lats', 'arms', 'legs', 'core'] as const, rng);
-    p.body.pending[mGroup] = Number(((p.body.pending[mGroup] ?? 0) + 2.4).toFixed(1));
+    const stim = isSouth ? 3.4 : 2.4;
+    p.body.pending[mGroup] = Number(((p.body.pending[mGroup] ?? 0) + stim).toFixed(1));
     p.body.fatigue = clamp(p.body.fatigue + 12, 0, 100);
     p.maxHp = Math.min(130, p.maxHp + 1);
     p.hp = clamp(p.hp + 4, 0, p.maxHp);
     p.clout += 4;
     p.food = clamp(p.food - 8, 0, 100);
     title = 'Pushed Iron on the Yard';
-    body = `Worked ${mGroup} on dip bars in the cold drizzle until guards blew the whistle.`;
+    body = `Worked ${mGroup} on dip bars in the cold drizzle${isSouth ? ' with South Yard heavyweights spotting' : ''} until guards blew the whistle.`;
     deltas.push({ label: `+${mGroup} stim`, tone: 'pos' }, { label: '+4 clout', tone: 'gold' });
   } else if (action === 'commissary_food') {
-    if (pr.commissaryBalance < 15) return prev;
-    pr.commissaryBalance -= 15;
+    const cost = isIron ? 11 : 15;
+    if (pr.commissaryBalance < cost) return prev;
+    pr.commissaryBalance -= cost;
     p.food = clamp(p.food + 35, 0, 100);
     p.stress = clamp(p.stress - 10, 0, 100);
     title = 'Commissary Ramen & Honeybuns';
-    body = 'Hot water cup inside the cell eased the night hunger.';
-    deltas.push({ label: '-$15 comm', tone: 'neg' }, { label: '+35 food', tone: 'pos' });
+    body = `Hot water cup inside the cell eased the night hunger${isIron ? ' (Iron Block discount)' : ''}.`;
+    deltas.push({ label: `-$${cost} comm`, tone: 'neg' }, { label: '+35 food', tone: 'pos' });
   } else if (action === 'commissary_fresh') {
-    if (pr.commissaryBalance < 12) return prev;
-    pr.commissaryBalance -= 12;
+    const cost = isIron ? 8 : 12;
+    if (pr.commissaryBalance < cost) return prev;
+    pr.commissaryBalance -= cost;
     p.fresh = 85;
     title = 'Soap & Deodorant Pack';
-    body = 'Kept yourself sharp inside Pod B.';
-    deltas.push({ label: '-$12 comm', tone: 'neg' }, { label: 'fresh 85', tone: 'blue' });
+    body = `Kept yourself sharp inside Pod B${isIron ? ' (Iron Block discount)' : ''}.`;
+    deltas.push({ label: `-$${cost} comm`, tone: 'neg' }, { label: 'fresh 85', tone: 'blue' });
   } else if (action === 'infirmary_visit') {
     const isEmergency = p.hp <= 45;
     const fee = isEmergency ? 0 : 15;
@@ -1233,6 +1431,7 @@ export function executePrisonAction(prev: GameState, action: PrisonActionId): Ga
     if (fee > 0 && pr.commissaryBalance < fee) return prev;
     pr.commissaryBalance -= fee;
     p.stress = clamp(p.stress - 24, 0, 100);
+    if (isEast) pr.goodBehavior = clamp(pr.goodBehavior + 4, 0, 100);
     const mental = (p.conditions ?? []).find((c) => c.kind === 'mental');
     let note = 'Talked through the bid with the county pod counselor.';
     if (mental) {
@@ -1256,7 +1455,7 @@ export function executePrisonAction(prev: GameState, action: PrisonActionId): Ga
     if (!p.injuries) p.injuries = [];
     const active = p.injuries.filter((i) => i.monthsLeft > 0);
     if (active.length === 0) return prev;
-    const fee = 20;
+    const fee = isIron ? 16 : 20;
     if (pr.commissaryBalance < fee) return prev;
     pr.commissaryBalance -= fee;
     for (const inj of active) {
@@ -1268,7 +1467,7 @@ export function executePrisonAction(prev: GameState, action: PrisonActionId): Ga
     body = 'County medic braced active injuries and issued ice packs (-2m healing time, prevents permanent wear).';
     deltas.push({ label: `-$${fee} comm`, tone: 'neg' }, { label: '-2m injury recovery', tone: 'pos' });
   } else if (action === 'craft_shank') {
-    if (rng() < 0.34) {
+    if (rng() < (isIron ? 0.16 : 0.34)) {
       pr.solitaryMonths = 2;
       pr.monthsLeft += 2;
       pr.goodBehavior = clamp(pr.goodBehavior - 22, 0, 100);
@@ -1283,17 +1482,18 @@ export function executePrisonAction(prev: GameState, action: PrisonActionId): Ga
         p.carryWeaponId = shank.id;
       }
       title = 'Crafted Prison Shank';
-      body = 'Filed scrap metal down inside a rolled towel and tucked it tight.';
+      body = `Filed scrap metal down inside a rolled towel${isIron ? ' with Iron Block lookout cover' : ''} and tucked it tight.`;
       deltas.push({ label: '+Prison Shank', tone: 'gold' });
     }
   } else if (action === 'cellmate_talk') {
     pr.cellmateBond = clamp(pr.cellmateBond + 16, -100, 100);
     p.stress = clamp(p.stress - 8, 0, 100);
+    if (isEast) pr.goodBehavior = clamp(pr.goodBehavior + 4, 0, 100);
     title = `Talked With ${pr.cellmateName}`;
     body = 'Traded stories about outside neighborhoods while lights buzzed low.';
     deltas.push({ label: '+16 bond', tone: 'pos' });
   } else if (action === 'cellmate_fight') {
-    const win = rng() < 0.55 + (pr.hasShank ? 0.25 : 0);
+    const win = rng() < 0.55 + (pr.hasShank ? 0.25 : 0) + (isSouth ? 0.18 : 0);
     p.hp = clamp(p.hp - (win ? 10 : 22), 0, p.maxHp);
     if (!win && rng() < 0.4) {
       if (!p.injuries) p.injuries = [];
@@ -1307,17 +1507,27 @@ export function executePrisonAction(prev: GameState, action: PrisonActionId): Ga
     title = win ? `Dropped ${pr.cellmateName}` : 'Brawl on Pod Floor';
     body = 'COs broke it up fast with pepper spray hanging in the air.';
     deltas.push({ label: win ? '+14 clout' : '-22 hp', tone: win ? 'gold' : 'neg' });
+    if (p.hp <= 0) {
+      p.dead = true;
+      p.causeOfDeath = `Killed in a County pod brawl with ${pr.cellmateName}`;
+      recordDeath(next);
+    }
   } else if (action === 'file_appeal') {
     if (pr.appealUsed) return prev;
     pr.appealUsed = true;
-    const ok = rng() < (pr.goodBehavior >= 60 ? 0.48 : 0.24);
+    const lawBonus = (p.skills?.law ?? 0) * 0.004;
+    const karmaBonus = (p.karma ?? 0) >= 25 ? 0.08 : 0;
+    const ok = rng() < clamp((pr.goodBehavior >= 60 ? 0.46 : 0.24) + lawBonus + karmaBonus, 0.15, 0.78);
     if (ok) {
       next.prison = null;
       p.prisonMonths = 0;
       p.heat = clamp(p.heat - 20, 0, 100);
+      const cw = p.carryWeaponId ? p.weapons.find((w) => w.id === p.carryWeaponId) : undefined;
+      if (cw && cw.defId === 'shank' && cw.origin === 'crafted') p.carryWeaponId = null;
+      p.weapons = p.weapons.filter((w) => !(w.defId === 'shank' && w.origin === 'crafted'));
       next.banners.unshift({ id: uid('bn'), title: 'Appeal Won', detail: 'Walked free early!', tone: 'emerald' });
       title = 'Appeal Granted!';
-      body = 'Appellate court tossed the sentencing enhancement. Walking out today.';
+      body = 'Appellate court tossed the sentencing enhancement and cleared you out through property gate.';
       deltas.push({ label: 'free', tone: 'pos' });
     } else {
       title = 'Appeal Denied';
@@ -1325,7 +1535,8 @@ export function executePrisonAction(prev: GameState, action: PrisonActionId): Ga
       deltas.push({ label: 'denied', tone: 'neg' });
     }
   } else if (action === 'attempt_escape') {
-    if (rng() < 0.26 + (pr.hasShank ? 0.08 : 0)) {
+    const escOdds = 0.26 + (pr.hasShank ? 0.08 : 0) + (isSouth ? 0.12 : 0) + (isIron ? 0.1 : 0);
+    if (rng() < escOdds) {
       next.prison = null;
       p.prisonMonths = 0;
       p.wantedFugitive = true;
@@ -1391,7 +1602,16 @@ export type LifeActivityId =
   | 'shoplift'
   | 'porch_pirate'
   | 'burglary'
-  | 'boost_car';
+  | 'boost_car'
+  | 'drug_corner'
+  | 'extortion'
+  | 'street_race'
+  | 'armored_heist'
+  | 'card_skimming'
+  | 'crypto_flip'
+  | 'front_skim'
+  | 'bribe_heat'
+  | 'lay_low_clean';
 
 export function executeLifeActivity(prev: GameState, act: LifeActivityId): GameState {
   if (prev.prison) return prev;
@@ -1401,6 +1621,11 @@ export function executeLifeActivity(prev: GameState, act: LifeActivityId): GameS
   const carry = getCarryWeapon(next);
   const wepBonus = carry ? carry.damage * 0.004 : 0;
   const studioMod = next.city.activeModifier === 'studio_boom' ? 1.4 : 1;
+  const perc = getPerceptionBonus(p);
+  const k = p.karma ?? 0;
+  const streetBonus = (p.skills?.street ?? 0) * 0.003;
+  const techBonus = (p.skills?.tech ?? 0) * 0.0032;
+  const bizBonus = (p.skills?.business ?? 0) * 0.0032;
 
   let title = '';
   let body = '';
@@ -1411,27 +1636,69 @@ export function executeLifeActivity(prev: GameState, act: LifeActivityId): GameS
     case 'meditate':
       p.stress = clamp(p.stress - 22, 0, 100);
       p.heat = clamp(p.heat - 4, 0, 100);
+      p.karma = clamp(k + 2, -100, 100);
       title = 'Quiet Hour & Breathing';
       body = 'Turned your phone facedown and cleared your head away from street noise.';
       deltas.push({ label: '-22 stress', tone: 'pos' }, { label: '-4 heat', tone: 'pos' });
       break;
-    case 'doctor':
-      if (p.cash + p.bank < 65) return prev;
-      p.cash >= 65 ? (p.cash -= 65) : (p.bank -= 65);
+    case 'doctor': {
+      const fee = getKarmaPrice(65, k, 'clean');
+      if (p.cash + p.bank < fee) return prev;
+      p.cash >= fee ? (p.cash -= fee) : (p.bank -= fee);
       p.hp = p.maxHp;
       p.bruises = 0;
-      title = 'Full Clinic Checkup';
-      body = 'Stitches checked, blood pressure solid, walked out restored.';
-      deltas.push({ label: '-$65', tone: 'neg' }, { label: 'full HP', tone: 'pos' });
+      const cleared: string[] = [];
+      for (const c of [...(p.conditions ?? [])]) {
+        if (c.kind === 'physical') {
+          if (c.treated && (c.id === 'cold' || c.id === 'flu')) {
+            p.conditions = (p.conditions ?? []).filter((x) => x.id !== c.id);
+            cleared.push(`${c.label} cleared`);
+          } else {
+            c.treated = true;
+            cleared.push(`${c.label} treated`);
+          }
+        }
+      }
+      if (p.injuries && p.injuries.length > 0) {
+        for (const inj of p.injuries) {
+          if (inj.monthsLeft > 0) {
+            inj.monthsLeft = Math.max(0, inj.monthsLeft - 1);
+            inj.rehabbed = true;
+          }
+        }
+        p.injuries = p.injuries.filter((i) => i.monthsLeft > 0 || i.permanent);
+      }
+      title = 'Full Mercy Clinic Checkup';
+      body =
+        cleared.length > 0
+          ? `Doctor ran full labs, patched bruises, and treated ${cleared.join(', ')}.`
+          : fee < 65
+            ? 'Nurse applied your community discount, checked vitals, and patched you clean.'
+            : 'Stitches checked, blood pressure solid, walked out restored.';
+      deltas.push({ label: `-$${fee}`, tone: 'neg' }, { label: 'full HP', tone: 'pos' });
+      if (cleared.length > 0) deltas.push({ label: 'meds given', tone: 'blue' });
       break;
-    case 'therapy':
-      if (p.cash + p.bank < 80) return prev;
-      p.cash >= 80 ? (p.cash -= 80) : (p.bank -= 80);
+    }
+    case 'therapy': {
+      const fee = getKarmaPrice(80, k, 'clean');
+      if (p.cash + p.bank < fee) return prev;
+      p.cash >= fee ? (p.cash -= fee) : (p.bank -= fee);
       p.stress = 0;
+      p.karma = clamp(k + 3, -100, 100);
+      for (const c of [...(p.conditions ?? [])]) {
+        if (c.kind === 'mental') {
+          if (c.treated) {
+            p.conditions = (p.conditions ?? []).filter((x) => x.id !== c.id);
+          } else {
+            c.treated = true;
+          }
+        }
+      }
       title = 'Talked With a Counselor';
       body = 'Dropped heavy noise off your chest and reset stress to zero.';
-      deltas.push({ label: '-$80', tone: 'neg' }, { label: 'stress 0', tone: 'pos' });
+      deltas.push({ label: `-$${fee}`, tone: 'neg' }, { label: 'stress 0', tone: 'pos' });
       break;
+    }
     case 'gym':
       if (p.cash < 20) return prev;
       p.cash -= 20;
@@ -1452,28 +1719,32 @@ export function executeLifeActivity(prev: GameState, act: LifeActivityId): GameS
       body = 'Loud bass, warm lights, and fresh faces across the lounge.';
       deltas.push({ label: '-$40', tone: 'neg' }, { label: '-24 stress', tone: 'pos' }, { label: '+6 clout', tone: 'gold' });
       break;
-    case 'delivery':
+    case 'delivery': {
       category = 'money';
       const pay = p.hasCar ? 95 : 55;
       p.cash += pay;
       p.food = clamp(p.food - 8, 0, 100);
       p.stress = clamp(p.stress + 5, 0, 100);
+      p.karma = clamp(k + 2, -100, 100);
       title = p.hasCar ? 'Late-Night Delivery Route' : 'Bike Courier Run';
-      body = `Ran bags across Commercial and Suburbs without catching heat.`;
+      body = 'Ran bags across Commercial and Suburbs without catching heat.';
       deltas.push({ label: `+$${pay}`, tone: 'pos' });
       break;
-    case 'mixtape':
+    }
+    case 'mixtape': {
       category = 'money';
-      const sales = Math.round((45 + Math.floor(rng() * 90)) * studioMod);
+      const sales = Math.round((45 + Math.floor(rng() * 90) + (p.skills?.music ?? 0) * 1.4) * studioMod);
       p.cash += sales;
       p.clout += 9;
       title = 'Sold Mixtape Copies';
       body = 'Handed out burned USBs outside the barbershop and recording studio.';
       deltas.push({ label: `+$${sales}`, tone: 'pos' }, { label: '+9 clout', tone: 'gold' });
       break;
+    }
     case 'pickpocket':
       category = 'conflict';
-      if (rng() < 0.62) {
+      p.karma = clamp(k - 4, -100, 100);
+      if (rng() < 0.62 + streetBonus) {
         const take = 35 + Math.floor(rng() * 75);
         p.cash += take;
         p.heat = clamp(p.heat + 8, 0, 100);
@@ -1489,7 +1760,8 @@ export function executeLifeActivity(prev: GameState, act: LifeActivityId): GameS
       break;
     case 'shoplift':
       category = 'conflict';
-      if (rng() < 0.68) {
+      p.karma = clamp(k - 4, -100, 100);
+      if (rng() < 0.68 + streetBonus) {
         const take = 45 + Math.floor(rng() * 65);
         p.cash += take;
         p.heat = clamp(p.heat + 6, 0, 100);
@@ -1505,7 +1777,8 @@ export function executeLifeActivity(prev: GameState, act: LifeActivityId): GameS
       break;
     case 'porch_pirate':
       category = 'conflict';
-      if (rng() < 0.66) {
+      p.karma = clamp(k - 6, -100, 100);
+      if (rng() < 0.66 + streetBonus) {
         const haul = 60 + Math.floor(rng() * 110);
         p.cash += haul;
         p.heat = clamp(p.heat + 10, 0, 100);
@@ -1521,13 +1794,14 @@ export function executeLifeActivity(prev: GameState, act: LifeActivityId): GameS
       break;
     case 'burglary':
       category = 'conflict';
-      if (rng() < 0.48 + wepBonus) {
+      p.karma = clamp(k - 10, -100, 100);
+      if (rng() < 0.46 + wepBonus + streetBonus + techBonus * 0.75) {
         const haul = 220 + Math.floor(rng() * 280);
         p.cash += haul;
         p.heat = clamp(p.heat + 22, 0, 100);
         p.clout += 14;
         title = 'Hit a Vacant Duplex';
-        body = 'Pried the back screen quietly and cleared jewelry + cash.';
+        body = (p.skills?.tech ?? 0) >= 20 ? 'Looped the keypad sensor cleanly and cleared jewelry + cash.' : 'Pried the back screen quietly and cleared jewelry + cash.';
         deltas.push({ label: `+$${haul}`, tone: 'pos' }, { label: '+22 heat', tone: 'heat' }, { label: '+14 clout', tone: 'gold' });
       } else {
         p.hp = clamp(p.hp - 18, 1, p.maxHp);
@@ -1539,13 +1813,15 @@ export function executeLifeActivity(prev: GameState, act: LifeActivityId): GameS
       break;
     case 'boost_car':
       category = 'conflict';
-      if (rng() < 0.42 + (p.hasCar ? 0.1 : 0)) {
+      p.karma = clamp(k - 12, -100, 100);
+      if (rng() < 0.4 + (p.hasCar ? 0.1 : 0) + streetBonus + techBonus) {
         const haul = 340 + Math.floor(rng() * 380);
         p.cash += haul;
         p.heat = clamp(p.heat + 26, 0, 100);
         p.clout += 16;
+        if (p.skills) p.skills.tech = clamp((p.skills.tech ?? 8) + 2, 0, 100);
         title = 'Boosted & Chopped a Whip';
-        body = 'Moved keys quietly through a back bay off Main St.';
+        body = 'Bypassed the key fob signal and moved plates through a back bay off Main St.';
         deltas.push({ label: `+$${haul}`, tone: 'pos' }, { label: '+26 heat', tone: 'heat' });
       } else {
         p.heat = clamp(p.heat + 32, 0, 100);
@@ -1554,9 +1830,206 @@ export function executeLifeActivity(prev: GameState, act: LifeActivityId): GameS
         deltas.push({ label: '+32 heat', tone: 'heat' });
       }
       break;
+    case 'drug_corner':
+      category = 'conflict';
+      p.karma = clamp(k - 8, -100, 100);
+      if (rng() < 0.7 + streetBonus) {
+        const haul = 95 + Math.floor(rng() * 95) + (p.gangId ? 30 : 0);
+        p.cash += haul;
+        p.heat = clamp(p.heat + 14, 0, 100);
+        p.clout += 6;
+        if (!p.skills) p.skills = defaultSkills();
+        p.skills.street = clamp(p.skills.street + 2, 0, 100);
+        title = 'Worked the Trap Corner';
+        body = 'Moved hand-to-hands cleanly near the laundromat vents until dusk.';
+        deltas.push({ label: `+$${haul}`, tone: 'pos' }, { label: '+14 heat', tone: 'heat' }, { label: '+6 clout', tone: 'gold' });
+      } else {
+        p.heat = clamp(p.heat + 24, 0, 100);
+        p.stress = clamp(p.stress + 12, 0, 100);
+        title = 'Undercover Spooked the Block';
+        body = 'Tossed the stash over a chain-link fence when an unmarked Crown Vic slowed down.';
+        deltas.push({ label: '+24 heat', tone: 'heat' });
+      }
+      break;
+    case 'extortion':
+      category = 'conflict';
+      if (!carry && perc.intimidateBonus < 10 && !p.gangId) return prev;
+      p.karma = clamp(k - 12, -100, 100);
+      if (rng() < 0.62 + perc.fightBonus + wepBonus) {
+        const haul = 120 + Math.floor(rng() * 110);
+        p.cash += haul;
+        p.clout += 11;
+        p.heat = clamp(p.heat + 18, 0, 100);
+        title = 'Collected Protection Envelope';
+        body = 'Walked out the back door of the storefront with folded twenties.';
+        deltas.push({ label: `+$${haul}`, tone: 'pos' }, { label: '+11 clout', tone: 'gold' }, { label: '+18 heat', tone: 'heat' });
+      } else {
+        p.heat = clamp(p.heat + 26, 0, 100);
+        p.hp = clamp(p.hp - 12, 1, p.maxHp);
+        title = 'Clerk Pulled a Bat';
+        body = 'Shop owner slammed the panic button and swung straight across the counter.';
+        deltas.push({ label: '-12 hp', tone: 'neg' }, { label: '+26 heat', tone: 'heat' });
+      }
+      break;
+    case 'street_race': {
+      const veh = p.vehicles.find((v) => v.id === p.activeVehicleId && !v.impounded);
+      if (!veh || p.cash < 40) return prev;
+      category = 'money';
+      p.cash -= 40;
+      damageActiveVehicle(next, 12);
+      const crashed = veh.condition <= 0 || (veh.condition <= 20 && rng() < 0.28);
+      if (crashed) {
+        const wreckedName = veh.name;
+        p.vehicles = p.vehicles.filter((x) => x.id !== veh.id);
+        const backup = p.vehicles.find((x) => !x.impounded);
+        p.activeVehicleId = backup?.id ?? null;
+        p.hasCar = Boolean(p.activeVehicleId);
+        p.hp = clamp(p.hp - 24, 0, p.maxHp);
+        p.bruises = Math.min(3, p.bruises + 2);
+        p.heat = clamp(p.heat + 18, 0, 100);
+        if (!p.injuries) p.injuries = [];
+        p.injuries.push(createInjury('ambush', rng));
+        next.banners.unshift({ id: uid('bn'), title: 'Whip Totaled!', detail: `${wreckedName} wrapped around a light pole.`, tone: 'brick' });
+        title = `Totaled ${wreckedName} in Race Crash!`;
+        body = 'Clipped a wet curb at 95 MPH and rolled sparks across Commercial. Walked away busted before sirens arrived.';
+        deltas.push({ label: `${wreckedName} totaled`, tone: 'neg' }, { label: '-24 hp', tone: 'neg' }, { label: '+18 heat', tone: 'heat' });
+        break;
+      }
+      const winChance = clamp(0.42 + veh.speedBonus * 0.14 + (veh.condition < 40 ? -0.15 : 0), 0.2, 0.9);
+      if (rng() < winChance) {
+        const pot = 160 + veh.speedBonus * 48;
+        p.cash += pot;
+        p.clout += 14;
+        p.heat = clamp(p.heat + 12, 0, 100);
+        title = `Won Underground Race (${veh.name})`;
+        body = `Pulled three car lengths down Commercial under sodium streetlights (+$${pot - 40} net).`;
+        deltas.push({ label: `+$${pot - 40}`, tone: 'pos' }, { label: '+14 clout', tone: 'gold' }, { label: '-12% car', tone: 'neutral' });
+      } else {
+        p.heat = clamp(p.heat + 10, 0, 100);
+        title = `Lost Sprint (${veh.name})`;
+        body = 'Spun tires off the line and watched taillights disappear down the avenue.';
+        deltas.push({ label: '-$40', tone: 'neg' }, { label: '-12% car', tone: 'neutral' });
+      }
+      break;
+    }
+    case 'armored_heist': {
+      if (!carry || carry.maxAmmo <= 0 || (p.streetRankIndex < 2 && p.clout < 75 && (p.skills?.street ?? 0) < 35)) {
+        return prev;
+      }
+      category = 'conflict';
+      p.karma = clamp(k - 22, -100, 100);
+      if (carry.ammo > 0) carry.ammo = Math.max(0, carry.ammo - Math.min(3, carry.ammo));
+      const wear = damageCarryWeapon(next, 14, rng);
+      const odds = clamp(0.38 + wepBonus + streetBonus + techBonus * 0.6 + (p.hasCar ? 0.1 : 0) - (wear.jammed ? 0.2 : 0), 0.15, 0.86);
+      if (!wear.jammed && rng() < odds) {
+        const haul = 460 + Math.floor(rng() * 390);
+        p.cash += haul;
+        p.clout += 28;
+        p.heat = clamp(p.heat + 36, 0, 100);
+        next.banners.unshift({ id: uid('bn'), title: 'Armored Score!', detail: `+$${haul} cash`, tone: 'gold' });
+        title = `Hit Armored Courier (${carry.name})`;
+        body = 'Boxed the van near the freight ramp, cracked two dye-free bags, and vanished.';
+        deltas.push({ label: `+$${haul}`, tone: 'pos' }, { label: '+28 clout', tone: 'gold' }, { label: '+36 heat', tone: 'heat' });
+      } else {
+        p.hp = clamp(p.hp - 28, 0, p.maxHp);
+        p.heat = clamp(p.heat + 42, 0, 100);
+        p.bruises = Math.min(3, p.bruises + 2);
+        title = wear.jammed ? `${wear.name ?? 'Weapon'} Jammed on the Score!` : 'Heist Went Sideways!';
+        body = 'Guards returned fire immediately off the loading dock. Limped away empty-handed.';
+        deltas.push({ label: '-28 hp', tone: 'neg' }, { label: '+42 heat', tone: 'heat' });
+      }
+      break;
+    }
+    case 'card_skimming': {
+      category = 'conflict';
+      p.karma = clamp(k - 8, -100, 100);
+      if (!p.skills) p.skills = defaultSkills();
+      if (rng() < 0.56 + techBonus) {
+        const take = 80 + Math.round((p.skills.tech ?? 8) * 2.4 + rng() * 65);
+        p.cash += take;
+        p.heat = clamp(p.heat + 12, 0, 100);
+        p.skills.tech = clamp((p.skills.tech ?? 8) + 3, 0, 100);
+        title = 'Swiped & Cloned ATM Cards';
+        body = 'Pulled mag-stripe dumps off a Commercial pump and cashed out before dawn.';
+        deltas.push({ label: `+$${take}`, tone: 'pos' }, { label: '+3 tech', tone: 'blue' }, { label: '+12 heat', tone: 'heat' });
+      } else {
+        p.heat = clamp(p.heat + 20, 0, 100);
+        p.stress = clamp(p.stress + 8, 0, 100);
+        title = 'Skimmer Hardware Flagged';
+        body = 'Bank camera zoomed right past the hood. Burned the reader and walked off.';
+        deltas.push({ label: '+20 heat', tone: 'heat' });
+      }
+      break;
+    }
+    case 'crypto_flip': {
+      if (p.cash + p.bank < 60) return prev;
+      category = 'money';
+      const fromBank = Math.min(p.bank, 60);
+      p.bank -= fromBank;
+      p.cash -= 60 - fromBank;
+      if (!p.skills) p.skills = defaultSkills();
+      const winOdds = clamp(0.42 + techBonus * 0.7 + bizBonus * 0.7, 0.35, 0.78);
+      if (rng() < winOdds) {
+        const gain = 115 + Math.round((p.skills.tech + p.skills.business) * 1.1 + rng() * 80);
+        p.bank += gain;
+        p.skills.tech = clamp((p.skills.tech ?? 8) + 2, 0, 100);
+        p.skills.business = clamp((p.skills.business ?? 8) + 2, 0, 100);
+        title = 'Clean On-Chain Token Flip';
+        body = `Entered early liquidity and cashed out +$${gain - 60} net profit straight to First Civic Bank.`;
+        deltas.push({ label: `+$${gain - 60} net`, tone: 'blue' }, { label: '+tech/biz', tone: 'pos' });
+      } else {
+        p.stress = clamp(p.stress + 10, 0, 100);
+        title = 'Dev Rugged the Liquidity Pool';
+        body = 'Watched charts candle straight to zero while coffee got cold (-$60).';
+        deltas.push({ label: '-$60', tone: 'neg' }, { label: '+10 stress', tone: 'neutral' });
+      }
+      break;
+    }
+    case 'front_skim': {
+      const hasFront = next.properties.some((pr) => pr.isFront);
+      if (!hasFront && (p.skills?.business ?? 0) < 25) return prev;
+      category = 'money';
+      if (!p.skills) p.skills = defaultSkills();
+      const cut = 110 + Math.round((p.skills.business ?? 8) * 2.1 + (hasFront ? 45 : 0));
+      p.cash += cut;
+      p.heat = clamp(p.heat + 10, 0, 100);
+      p.skills.business = clamp((p.skills.business ?? 8) + 3, 0, 100);
+      title = hasFront ? 'Skimmed Off-Book Invoices' : 'Ghost Consulting Billing';
+      body = 'Padded clean vendor invoices and pocketed unrecorded surplus off the books.';
+      deltas.push({ label: `+$${cut}`, tone: 'pos' }, { label: '+3 business', tone: 'blue' }, { label: '+10 heat', tone: 'heat' });
+      break;
+    }
+    case 'bribe_heat': {
+      if (p.cash < 130) return prev;
+      category = 'law';
+      p.cash -= 130;
+      p.heat = clamp(p.heat - 28, 0, 100);
+      p.karma = clamp(k - 4, -100, 100);
+      if (p.wantedFugitive && p.heat < 48) p.wantedFugitive = false;
+      title = 'Greased Precinct Sergeant';
+      body = 'Dropped a thick white envelope beside the diner booth. Certain files vanished off the clipboard.';
+      deltas.push({ label: '-$130', tone: 'neg' }, { label: '-28 heat', tone: 'pos' });
+      break;
+    }
+    case 'lay_low_clean': {
+      if (p.cash < 35) return prev;
+      p.cash -= 35;
+      p.heat = clamp(p.heat - 16, 0, 100);
+      p.stress = clamp(p.stress - 14, 0, 100);
+      p.hp = clamp(p.hp + 8, 0, p.maxHp);
+      title = 'Stayed Indoors Off Radar';
+      body = 'Stocked groceries, killed porch lights, and let patrol rotations move elsewhere.';
+      deltas.push({ label: '-$35', tone: 'neg' }, { label: '-16 heat', tone: 'pos' }, { label: '-14 stress', tone: 'pos' });
+      break;
+    }
   }
 
   p.peakCash = Math.max(p.peakCash, p.cash + p.bank);
+  if (p.hp <= 0) {
+    p.dead = true;
+    p.causeOfDeath = `Fatally injured during ${title || 'street activity'}`;
+    recordDeath(next);
+  }
   next.feed.unshift({
     id: uid('f'),
     turn: next.turn,
@@ -1718,6 +2191,10 @@ export function advanceTurnState(prev: GameState): GameState {
   };
 
   const prevRank = next.player.streetRankIndex;
+  ensureLifeFields(next);
+  if (isPluginActive(next, 'gangs')) {
+    tickLivingGangWars(next, rng, createNpc, addFeed, addBanner);
+  }
   runTurnPlugins({ state: next, rng, addFeed, addBanner });
   if (!next.player.dead) {
     tickBodyRecovery(next, rng, addFeed);
@@ -1789,6 +2266,8 @@ export const RELATIONSHIP_ACTIONS: NpcActionMeta[] = [
   { id: 'job_plug', label: 'Job Plug', group: 'support' },
   { id: 'borrow_car', label: 'Borrow Car', group: 'support' },
   { id: 'lay_low', label: 'Lay Low', group: 'support' },
+  { id: 'post_bail', label: 'Post Bail', group: 'support' },
+  { id: 'breakout_npc', label: 'Break Out', group: 'crew', dangerous: true },
   { id: 'flirt', label: 'Flirt', group: 'romance' },
   { id: 'date', label: 'Date ($45)', group: 'romance' },
   { id: 'make_love', label: 'Intimate', group: 'romance' },
@@ -1866,6 +2345,24 @@ export function getRelationshipActionRule(
     if (action === 'talk') return { visible: true, enabled: true, label: 'Jail Visit' };
     if (action === 'compliment') return { visible: true, enabled: true, label: 'Send Letter' };
     if (action === 'gift') return { visible: true, enabled: p.cash >= 35, label: 'Put $35 on Books', reason: p.cash < 35 ? 'Need $35 cash' : undefined };
+    if (action === 'post_bail' && !isMinor) {
+      const bailCost = Math.max(200, (npc.prisonMonths || 3) * 90);
+      return {
+        visible: true,
+        enabled: p.cash + p.bank >= bailCost,
+        label: `Bail ($${bailCost})`,
+        reason: p.cash + p.bank < bailCost ? `Need $${bailCost} funds` : undefined,
+      };
+    }
+    if (action === 'breakout_npc' && !isMinor) {
+      const canBreak = (p.skills?.street ?? 0) >= 25 || Boolean(p.gangId) || Boolean(getCarryWeapon(state));
+      return {
+        visible: true,
+        enabled: canBreak,
+        label: 'Break Out',
+        reason: !canBreak ? 'Need Street 25+, crew, or carry' : undefined,
+      };
+    }
     if (action === 'argue') return !isBaby ? { visible: true, enabled: true, label: 'Argue (Visit)' } : { visible: false, enabled: false };
     if (action === 'break_up') return isPartner && !npc.married && !isMinor ? { visible: true, enabled: true } : { visible: false, enabled: false };
     if (action === 'divorce') return npc.married ? { visible: true, enabled: true } : { visible: false, enabled: false };
@@ -1891,6 +2388,10 @@ export function getRelationshipActionRule(
     return { visible: false, enabled: false, reason: 'Minor' };
   }
 
+  if (action === 'post_bail' || action === 'breakout_npc') {
+    return { visible: false, enabled: false };
+  }
+
   // Romance state gates
   if (action === 'flirt' || action === 'date') {
     if (isFamily) return { visible: false, enabled: false };
@@ -1906,6 +2407,8 @@ export function getRelationshipActionRule(
   }
   if (action === 'marry') {
     if (!npc.engaged || npc.married) return { visible: false, enabled: false };
+    const alreadyMarried = state.npcs.some((x) => x.alive && x.married && x.id !== npc.id);
+    if (alreadyMarried) return { visible: true, enabled: false, label: 'Marry', reason: 'Divorce current spouse first' };
     return { visible: true, enabled: true, label: 'Marry' };
   }
   if (action === 'break_up') {
@@ -1917,17 +2420,18 @@ export function getRelationshipActionRule(
     return { visible: true, enabled: true, label: 'Divorce' };
   }
 
-  // Adult support gates
+  // Adult support & trust gates (locked under Blood grudge)
+  const isBloodGrudge = npc.grudge === 'blood';
   if (action === 'gift') return { visible: true, enabled: p.cash >= 35, label: baseLabel, reason: p.cash < 35 ? 'Need $35 cash' : undefined };
-  if (action === 'crash_couch') return { visible: true, enabled: npc.bond >= 15, label: baseLabel, reason: npc.bond < 15 ? 'Need +15 bond' : undefined };
-  if (action === 'job_plug') return { visible: true, enabled: npc.bond >= 20, label: baseLabel, reason: npc.bond < 20 ? 'Need +20 bond' : undefined };
-  if (action === 'borrow_car') return { visible: true, enabled: npc.bond >= 25, label: baseLabel, reason: npc.bond < 25 ? 'Need +25 bond' : undefined };
-  if (action === 'intro') return { visible: true, enabled: npc.bond >= 20, label: baseLabel, reason: npc.bond < 20 ? 'Need +20 bond' : undefined };
+  if (action === 'crash_couch') return { visible: true, enabled: !isBloodGrudge && npc.bond >= 15, label: baseLabel, reason: isBloodGrudge ? 'Blood grudge' : npc.bond < 15 ? 'Need +15 bond' : undefined };
+  if (action === 'job_plug') return { visible: true, enabled: !isBloodGrudge && npc.bond >= 20, label: baseLabel, reason: isBloodGrudge ? 'Blood grudge' : npc.bond < 20 ? 'Need +20 bond' : undefined };
+  if (action === 'borrow_car') return { visible: true, enabled: !isBloodGrudge && npc.bond >= 25, label: baseLabel, reason: isBloodGrudge ? 'Blood grudge' : npc.bond < 25 ? 'Need +25 bond' : undefined };
+  if (action === 'intro') return { visible: true, enabled: !isBloodGrudge && npc.bond >= 20, label: baseLabel, reason: isBloodGrudge ? 'Blood grudge' : npc.bond < 20 ? 'Need +20 bond' : undefined };
 
   // Crew gates
   if (action === 'recruit') {
     if (!p.gangId || isFamily || npc.gangId === p.gangId) return { visible: false, enabled: false };
-    return { visible: true, enabled: npc.bond >= 20, label: baseLabel, reason: npc.bond < 20 ? 'Need +20 bond' : undefined };
+    return { visible: true, enabled: !isBloodGrudge && npc.bond >= 20, label: baseLabel, reason: isBloodGrudge ? 'Blood grudge' : npc.bond < 20 ? 'Need +20 bond' : undefined };
   }
   if (action === 'promote') {
     if (!p.gangId || npc.gangId !== p.gangId || npc.crewRank >= 4) return { visible: false, enabled: false };
@@ -1938,7 +2442,7 @@ export function getRelationshipActionRule(
     return { visible: true, enabled: true, label: baseLabel };
   }
   if (action === 'call_backup') {
-    return { visible: true, enabled: npc.bond >= 18, label: baseLabel, reason: npc.bond < 18 ? 'Need +18 bond' : undefined };
+    return { visible: true, enabled: !isBloodGrudge && npc.bond >= 18, label: baseLabel, reason: isBloodGrudge ? 'Blood grudge' : npc.bond < 18 ? 'Need +18 bond' : undefined };
   }
 
   return { visible: true, enabled: true, label: baseLabel };
@@ -1971,8 +2475,177 @@ export function executeRelationshipAction(prev: GameState, npcId: string, action
   let body = '';
   let quote = npc.age < 6 ? '...' : randomQuote(npc, rng);
   let category: FeedCategory = 'social';
+  let handledByGrudge = false;
 
-  switch (action) {
+  const grudgeFriendlyActions: RelationshipActionId[] = [
+    'talk',
+    'hang_out',
+    'compliment',
+    'gift',
+    'ask_cash',
+    'lay_low',
+    'flirt',
+    'date',
+    'intro',
+    'recruit',
+  ];
+
+  // Prison pod confrontation if both locked up with beef/blood
+  if (isJailed && npcJailed && grudgeFriendlyActions.includes(action) && (npc.grudge === 'beef' || npc.grudge === 'blood')) {
+    const blowChance = npc.grudge === 'blood' ? 0.65 : 0.45;
+    if (rng() < blowChance) {
+      handledByGrudge = true;
+      category = 'conflict';
+      const dmg = (npc.grudge === 'blood' ? 18 : 12) + Math.floor(rng() * 10);
+      p.hp = clamp(p.hp - dmg, 0, p.maxHp);
+      p.bruises = Math.min(3, p.bruises + 2);
+      if (next.prison && rng() < 0.35) {
+        next.prison.solitaryMonths = Math.max(next.prison.solitaryMonths, 1);
+        deltas.push({ label: '1m solitary', tone: 'heat' });
+      }
+      title = `Pod Scrap With ${npc.name}`;
+      body = `Tried talking to ${npc.name} by the tier phone—${pr.subj} swung straight off the wall instead.`;
+      quote = npc.grudge === 'blood' ? 'Even behind bars it’s on sight.' : 'Keep my name out your mouth on this tier.';
+      deltas.push({ label: `-${dmg} hp`, tone: 'neg' }, { label: npc.grudge, tone: 'heat' });
+    }
+  }
+
+  // Free-world grudge cointoss: beef / blood / tension makes walking up genuinely risky
+  if (!handledByGrudge && !isJailed && !npcJailed && npc.age >= 15 && grudgeFriendlyActions.includes(action)) {
+    const perc = getPerceptionBonus(p);
+    if (npc.grudge === 'blood') {
+      handledByGrudge = true;
+      let giftCost = 0;
+      if (action === 'gift') {
+        if (p.cash < 35) return prev;
+        p.cash -= 35;
+        giftCost = 35;
+      }
+      const fadeChance = clamp(
+        (action === 'gift' ? 0.48 : 0.64) - Math.min(0.14, p.clout * 0.0012) + (perc.limp ? 0.08 : 0),
+        0.32,
+        0.78
+      );
+      if (rng() < fadeChance) {
+        category = 'conflict';
+        const playerOffense = clamp(0.32 + perc.fightBonus + (carry ? Math.min(0.24, carry.damage * 0.004) : 0), 0.15, 0.8);
+        if (carry && carry.maxAmmo > 0 && carry.ammo > 0) carry.ammo -= 1;
+        if (carry) damageCarryWeapon(next, 6, rng);
+        if (rng() < playerOffense) {
+          const dmg = 10 + Math.floor(rng() * 10);
+          p.hp = clamp(p.hp - dmg, 0, p.maxHp);
+          p.clout += 10;
+          p.heat = clamp(p.heat + 14, 0, 100);
+          npc.bruises = Math.min(3, npc.bruises + 2);
+          npc.bond = clamp(npc.bond - 6, -100, 100);
+          title = `${npc.name} Swung — Scrap Outside ${spot}`;
+          body = `You walked up to ${npc.name} despite blood beef. Hands flew immediately—you held your ground and clipped ${pr.obj} hard.`;
+          quote = 'Don’t ever step within arms reach again!';
+          deltas.push({ label: `-${dmg} hp`, tone: 'neg' }, { label: '+10 clout', tone: 'gold' }, { label: '+14 heat', tone: 'heat' });
+        } else {
+          const dmg = 20 + Math.floor(rng() * 16);
+          const stolen = Math.min(p.cash, 25 + Math.floor(rng() * 55));
+          p.cash -= stolen;
+          p.hp = clamp(p.hp - dmg, 0, p.maxHp);
+          p.bruises = Math.min(3, p.bruises + 2);
+          if (p.hp < 65 && p.scars < 3) p.scars += 1;
+          p.heat = clamp(p.heat + 10, 0, 100);
+          npc.bond = clamp(npc.bond - 10, -100, 100);
+          if (!p.injuries) p.injuries = [];
+          if (rng() < 0.5) {
+            const inj = createInjury('fight', rng);
+            p.injuries.push(inj);
+            deltas.push({ label: inj.label, tone: 'neg' });
+          }
+          title = `${npc.name} Ran the Fade on Sight`;
+          body = `${npc.name} didn’t let you finish a syllable outside ${spot}—caught you slipping and stomped you out.`;
+          quote = 'You knew what time it was walking over here!';
+          deltas.push(
+            { label: `-${dmg} hp`, tone: 'neg' },
+            ...(stolen > 0 ? [{ label: `-$${stolen}`, tone: 'neg' as const }] : []),
+            ...(giftCost > 0 ? [{ label: '-$35 gift lost', tone: 'neg' as const }] : [])
+          );
+        }
+      } else {
+        upgradeGrudge(npc, action === 'gift' ? -10 : -4);
+        npc.bond = clamp(npc.bond + (action === 'gift' ? 4 : 1), -100, 100);
+        p.stress = clamp(p.stress + 8, 0, 100);
+        title = `Ice-Cold Standoff With ${npc.name}`;
+        body = `${npc.name} kept one hand inside ${pr.poss} jacket the whole thirty seconds outside ${spot}. Nobody swung, barely.`;
+        quote = action === 'gift' ? 'Keep your peace offering cheap—I still ain’t forgot.' : 'Say what you gotta say from across the hood.';
+        deltas.push(
+          ...(giftCost > 0 ? [{ label: `-$${giftCost}`, tone: 'neg' as const }] : []),
+          { label: '+8 stress', tone: 'neutral' },
+          { label: 'barely held peace', tone: 'bone' }
+        );
+      }
+    } else if (npc.grudge === 'beef') {
+      handledByGrudge = true;
+      let giftCost = 0;
+      if (action === 'gift') {
+        if (p.cash < 35) return prev;
+        p.cash -= 35;
+        giftCost = 35;
+      }
+      const roll = rng() + (action === 'gift' ? 0.14 : 0) + (p.clout >= 50 ? 0.06 : 0);
+      if (roll < 0.38) {
+        category = 'conflict';
+        const dmg = 12 + Math.floor(rng() * 14);
+        p.hp = clamp(p.hp - dmg, 0, p.maxHp);
+        p.bruises = Math.min(3, p.bruises + 1);
+        p.heat = clamp(p.heat + 10, 0, 100);
+        npc.bond = clamp(npc.bond - 6, -100, 100);
+        if (!p.injuries) p.injuries = [];
+        if (rng() < 0.32) {
+          const inj = createInjury('fight', rng);
+          p.injuries.push(inj);
+          deltas.push({ label: inj.label, tone: 'neg' });
+        }
+        title = `Beef Erupted With ${npc.name}`;
+        body = `Tried squashing words outside ${spot}, but ${npc.name} snapped and ran the fade right by the curb.`;
+        quote = 'Wrong day to step up like everything sweet.';
+        deltas.push(
+          { label: `-${dmg} hp`, tone: 'neg' },
+          { label: '-6 bond', tone: 'neg' },
+          { label: '+10 heat', tone: 'heat' },
+          ...(giftCost > 0 ? [{ label: '-$35', tone: 'neg' as const }] : [])
+        );
+      } else if (roll < 0.64) {
+        npc.bond = clamp(npc.bond - 3, -100, 100);
+        p.stress = clamp(p.stress + 6, 0, 100);
+        title = `${npc.name} Shut You Down`;
+        body = `${npc.name} mugged you off hard outside ${spot} and turned ${pr.poss} back.`;
+        quote = 'Save the fake love—we got real static.';
+        deltas.push(
+          { label: '-3 bond', tone: 'neg' },
+          { label: '+6 stress', tone: 'neutral' },
+          ...(giftCost > 0 ? [{ label: '-$35', tone: 'neg' as const }] : [])
+        );
+      } else {
+        const gain = action === 'gift' ? 10 : 4;
+        npc.bond = clamp(npc.bond + gain, -100, 100);
+        upgradeGrudge(npc, action === 'gift' ? -14 : -7);
+        title = `Tense Talk With ${npc.name}`;
+        body = `Kept your tone steady outside ${spot}. ${npc.name} cooled down a notch, though the beef isn’t gone.`;
+        quote = 'Alright. Keep moving smart and maybe we squash this later.';
+        deltas.push(
+          ...(giftCost > 0 ? [{ label: `-$${giftCost}`, tone: 'neg' as const }] : []),
+          { label: `+${gain} bond`, tone: 'pos' },
+          { label: 'beef cooled', tone: 'blue' }
+        );
+      }
+    } else if ((npc.grudge === 'tension' || npc.bond <= -20) && action !== 'gift' && rng() < 0.34) {
+      handledByGrudge = true;
+      npc.bond = clamp(npc.bond - 2, -100, 100);
+      p.stress = clamp(p.stress + 4, 0, 100);
+      title = `${npc.name} Brushed You Off`;
+      body = `Stepped up outside ${spot}, but ${npc.name} kept responses one-word cold.`;
+      quote = 'Not really in the mood right now.';
+      deltas.push({ label: '-2 bond', tone: 'neg' }, { label: '+4 stress', tone: 'neutral' });
+    }
+  }
+
+  if (!handledByGrudge) switch (action) {
     case 'talk': {
       const rum = pick(RUMOR_POOL, rng);
       npc.rumor = rum;
@@ -2110,20 +2783,77 @@ export function executeRelationshipAction(prev: GameState, npcId: string, action
       body = `Phones off behind the blinds at ${spot}.`;
       deltas.push({ label: '-18 heat', tone: 'pos' });
       break;
-    case 'flirt':
+    case 'post_bail': {
+      const bailCost = Math.max(200, (npc.prisonMonths || 3) * 90);
+      if (p.cash + p.bank < bailCost) return prev;
+      const fromBank = Math.min(p.bank, bailCost);
+      p.bank -= fromBank;
+      p.cash -= bailCost - fromBank;
+      npc.inPrison = false;
+      npc.prisonMonths = 0;
+      npc.bond = clamp(npc.bond + 28, -100, 100);
+      upgradeGrudge(npc, -20);
+      p.clout += 10;
+      title = `Bailed Out ${npc.name} ($${bailCost})`;
+      body = `Signed the bond desk slip at County Courthouse and picked up ${npc.name} outside Gate B.`;
+      quote = 'You came through when nobody else answered the phone.';
+      deltas.push({ label: `-$${bailCost}`, tone: 'neg' }, { label: '+28 bond', tone: 'pos' }, { label: 'released', tone: 'blue' });
+      break;
+    }
+    case 'breakout_npc': {
+      category = 'conflict';
+      const odds = clamp(0.38 + (p.skills?.street ?? 0) * 0.004 + (p.gangId ? 0.14 : 0) + (carry ? 0.12 : 0), 0.25, 0.85);
+      if (rng() < odds) {
+        npc.inPrison = false;
+        npc.prisonMonths = 0;
+        npc.bond = clamp(npc.bond + 40, -100, 100);
+        p.heat = clamp(p.heat + 34, 0, 100);
+        p.clout += 26;
+        p.wantedFugitive = true;
+        title = `Broke ${npc.name} Out of Transfer Van!`;
+        body = `Boxed the county transport van on Oak & 5th and pulled ${npc.name} into the back seat.`;
+        quote = 'Drive! Don’t slow down till the highway!';
+        deltas.push({ label: 'jailbreak!', tone: 'gold' }, { label: '+34 heat', tone: 'heat' }, { label: '+40 bond', tone: 'pos' });
+      } else {
+        const dmg = 20;
+        p.hp = clamp(p.hp - dmg, 0, p.maxHp);
+        p.heat = clamp(p.heat + 36, 0, 100);
+        p.bruises = Math.min(3, p.bruises + 2);
+        title = `Jailbreak Attempt Blown (${npc.name})`;
+        body = 'Escort deputies fired warning shots over the bumper; peeled out under sirens.';
+        deltas.push({ label: `-${dmg} hp`, tone: 'neg' }, { label: '+36 heat', tone: 'heat' });
+      }
+      break;
+    }
+    case 'flirt': {
       if (npc.group === 'family') return prev;
+      const committed = getPrimaryCommittedPartner(next);
       npc.romance = clamp(npc.romance + 16, 0, 100);
+      if (committed && committed.id !== npc.id) {
+        npc.affairWithPlayer = true;
+        committed.suspicion = clamp((committed.suspicion ?? 0) + 12, 0, 100);
+        p.cheatingCount = (p.cheatingCount ?? 0) + 1;
+        deltas.push({ label: 'side flirt', tone: 'heat' });
+      }
       title = `Flirted With ${npc.name}`;
       body = `Shared quiet laughs under the warm awning outside ${spot}.`;
       deltas.push({ label: '+16 romance', tone: 'purple' });
       break;
+    }
     case 'date': {
       if (npc.group === 'family') return prev;
+      const committed = getPrimaryCommittedPartner(next);
       const pay = Math.min(p.cash, 45);
       p.cash -= pay;
       npc.romance = clamp(npc.romance + 22, 0, 100);
       npc.bond = clamp(npc.bond + 14, -100, 100);
-      if (npc.romance >= 40) {
+      if (committed && committed.id !== npc.id) {
+        npc.affairWithPlayer = true;
+        committed.suspicion = clamp((committed.suspicion ?? 0) + 20, 0, 100);
+        p.cheatingCount = (p.cheatingCount ?? 0) + 1;
+        if (npc.romance >= 40) npc.group = 'partner';
+        deltas.push({ label: 'affair secret', tone: 'heat' });
+      } else if (npc.romance >= 40) {
         npc.group = 'partner';
         p.partnerNpcId = npc.id;
       }
@@ -2134,8 +2864,15 @@ export function executeRelationshipAction(prev: GameState, npcId: string, action
     }
     case 'make_love': {
       if (npc.group === 'family' || npc.romance < 35) return prev;
+      const committed = getPrimaryCommittedPartner(next);
       npc.romance = clamp(npc.romance + 15, 0, 100);
       p.stress = clamp(p.stress - 24, 0, 100);
+      if (committed && committed.id !== npc.id) {
+        npc.affairWithPlayer = true;
+        committed.suspicion = clamp((committed.suspicion ?? 0) + 28, 0, 100);
+        p.cheatingCount = (p.cheatingCount ?? 0) + 1;
+        deltas.push({ label: 'cheated', tone: 'heat' });
+      }
       title = `Night With ${npc.name}`;
       body = `Locked the door early while city hummed below.`;
       deltas.push({ label: '-24 stress', tone: 'pos' });
@@ -2144,7 +2881,7 @@ export function executeRelationshipAction(prev: GameState, npcId: string, action
         const pLast = p.name.trim().split(/\s+/).slice(-1)[0];
         const child = createNpc(
           uid('child'),
-          'Your Kid',
+          committed && committed.id !== npc.id ? 'Outside Child' : 'Your Kid',
           'family',
           null,
           p.homeTileId,
@@ -2159,26 +2896,38 @@ export function executeRelationshipAction(prev: GameState, npcId: string, action
           pLast
         );
         next.npcs.unshift(child);
+        if (committed && committed.id !== npc.id) {
+          committed.suspicion = 95;
+          deltas.push({ label: 'affair child!', tone: 'heat' });
+        } else {
+          deltas.push({ label: '+child', tone: 'gold' });
+        }
         next.banners.unshift({ id: uid('bn'), title: 'New Child', detail: `${child.name} joined the family.`, tone: 'emerald' });
-        deltas.push({ label: '+child', tone: 'gold' });
       }
       break;
     }
-    case 'propose':
+    case 'propose': {
       if (npc.group === 'family' || npc.romance < 70) return prev;
+      const committed = getPrimaryCommittedPartner(next);
+      if (committed && committed.id !== npc.id) {
+        committed.suspicion = clamp((committed.suspicion ?? 0) + 35, 0, 100);
+      }
       npc.engaged = true;
+      npc.affairWithPlayer = false;
       npc.group = 'partner';
       p.partnerNpcId = npc.id;
       title = `Engaged to ${npc.name}`;
       body = `${npc.name} said yes under the streetlights outside ${spot}.`;
       deltas.push({ label: 'engaged', tone: 'gold' });
       break;
+    }
     case 'marry': {
       if (!npc.engaged || npc.married) return prev;
       const cost = Math.min(p.cash, 180);
       p.cash -= cost;
       npc.married = true;
       npc.engaged = false;
+      npc.affairWithPlayer = false;
       npc.group = 'partner';
       npc.bond = clamp(npc.bond + 24, -100, 100);
       npc.romance = 100;
@@ -2195,9 +2944,14 @@ export function executeRelationshipAction(prev: GameState, npcId: string, action
       if (npc.group !== 'partner' || npc.married) return prev;
       npc.romance = 0;
       npc.engaged = false;
+      npc.affairWithPlayer = false;
+      npc.suspicion = 0;
       npc.group = 'homie';
       npc.bond = clamp(npc.bond - 32, -100, 100);
-      if (p.partnerNpcId === npc.id) p.partnerNpcId = null;
+      if (p.partnerNpcId === npc.id) {
+        const nextMain = next.npcs.find((x) => x.alive && x.id !== npc.id && x.group === 'partner');
+        p.partnerNpcId = nextMain?.id ?? null;
+      }
       p.stress = clamp(p.stress + 12, 0, 100);
       title = `Broke Up With ${npc.name}`;
       body = `Packed the extra hoodie by the door and called it quits.`;
@@ -2211,6 +2965,8 @@ export function executeRelationshipAction(prev: GameState, npcId: string, action
       p.bank -= splitBank;
       npc.married = false;
       npc.engaged = false;
+      npc.affairWithPlayer = false;
+      npc.suspicion = 0;
       npc.romance = 0;
       npc.group = 'homie';
       npc.bond = clamp(npc.bond - 55, -100, 100);
@@ -2265,6 +3021,8 @@ export function executeRelationshipAction(prev: GameState, npcId: string, action
       npc.bruises = Math.min(3, npc.bruises + 2);
       upgradeGrudge(npc, 36);
       if (carry && carry.maxAmmo > 0 && carry.ammo > 0) carry.ammo -= 1;
+      const wear = damageCarryWeapon(next, 6, rng);
+      if (wear.broke && wear.name) deltas.push({ label: `${wear.name} broke`, tone: 'neg' });
       if (dmg >= 10 && rng() < 0.35) {
         if (!p.injuries) p.injuries = [];
         const inj = createInjury('fight', rng);
@@ -2301,8 +3059,12 @@ export function executeRelationshipAction(prev: GameState, npcId: string, action
     case 'kill': {
       category = 'conflict';
       if (carry && carry.maxAmmo > 0 && carry.ammo > 0) carry.ammo -= 1;
+      damageCarryWeapon(next, 9, rng);
       npc.alive = false;
       npc.hp = 0;
+      npc.married = false;
+      npc.engaged = false;
+      if (p.partnerNpcId === npc.id) p.partnerNpcId = null;
       npc.grudge = 'blood';
       npc.grudgeScore = 100;
       p.kills += 1;
@@ -2857,7 +3619,12 @@ export function resolveEventChoiceState(prev: GameState, choiceId: string): Game
         deltas.push({ label: `-$${fine}`, tone: 'neg' }, { label: '+10 heat', tone: 'heat' });
       }
       break;
-    default:
+    default: {
+      const autoBody = resolveWorldDramaChoice(next, evt, choiceId, rng, deltas);
+      if (autoBody !== null) {
+        body = autoBody;
+        break;
+      }
       if (choiceId === 'work') {
         p.bank += 110;
         p.food = clamp(p.food - 10, 0, 100);
@@ -2874,6 +3641,7 @@ export function resolveEventChoiceState(prev: GameState, choiceId: string): Game
         deltas.push({ label: '-10 stress', tone: 'pos' });
       }
       break;
+    }
   }
 
   p.peakCash = Math.max(p.peakCash, p.cash + p.bank);
@@ -2939,6 +3707,8 @@ export function continueAsHeir(prev: GameState, heirNpcId: string): GameState {
     activeInitiation: null,
     streetRankIndex: 0,
     jobId: null,
+    scars: 0,
+    bruises: 0,
     karma: 0,
     body: defaultBodyState(),
     injuries: [],
@@ -2948,34 +3718,85 @@ export function continueAsHeir(prev: GameState, heirNpcId: string): GameState {
     bank: Math.max(0, Math.round(inherited * 0.5)),
     peakCash: Math.max(180, inherited),
     hp: 100,
+    maxHp: 100,
     food: 85,
-    heat: 10,
-    stress: 16,
+    clout: 8,
+    heat: 8,
+    stress: 14,
     fresh: 78,
     kills: 0,
     arrests: 0,
     prisonMonths: 0,
     wantedFugitive: false,
+    carLoanNpcId: null,
+    carryWeaponId: null,
+    weapons: [],
+    vehicles: [],
+    activeVehicleId: null,
+    hasCar: false,
+    partnerNpcId: null,
+    education: 'none',
+    skills: defaultSkills(),
+    enrolled: null,
+    criminalRecord: [],
+    conditions: [],
+    loanDebt: 0,
+    debtMonths: 0,
+    evictionStrikes: 0,
+    rentedTileId: null,
+    cheatingCount: 0,
+    activeMission: null,
     tileCol: 1,
     tileRow: 1,
+    homeTileId: '1,1',
     hasStarted: true,
     dead: false,
     causeOfDeath: '',
     timelineGen: prev.player.timelineGen + 1,
   };
-  next.npcs = next.npcs.filter((n) => n.id !== heir.id);
+  next.npcs = next.npcs
+    .filter((n) => n.id !== heir.id)
+    .map((n) => {
+      if (n.group === 'partner' || n.married || n.engaged) {
+        return {
+          ...n,
+          group: heir.isChild ? 'family' : 'homie',
+          role: heir.isChild ? 'Parent' : n.role,
+          married: false,
+          engaged: false,
+          romance: 0,
+        };
+      }
+      return n;
+    });
   next.pendingAmbush = null;
   next.pendingEvent = null;
   next.pendingEncounter = null;
-  return next;
+  next.eventCooldowns = {};
+  next.feed = [
+    {
+      id: uid('f_heir'),
+      turn: next.turn,
+      month: next.month,
+      year: next.timeline_year,
+      category: 'milestone',
+      location: next.city.name,
+      title: `${heirName} Steps Into the Legacy`,
+      body: `Picked up $${inherited} left behind while keeping your own clean sheet and name.`,
+      deltas: [{ label: `+$${inherited}`, tone: 'gold' }, { label: 'new chapter', tone: 'blue' }],
+    },
+  ];
+  return seedAllGangNpcs(next, createNpc, 3);
 }
 
 export function sameTimelineNewRun(prev: GameState): GameState {
   const next = structuredClone(prev);
   const jump = 5 + Math.floor(Math.random() * 6);
-  const rng = createRng(next.city.seed + next.timeline_year * 17);
+  const newGen = prev.player.timelineGen + 1;
+  const rng = createRng(next.city.seed + next.timeline_year * 17 + newGen * 97);
   next.timeline_year += jump;
   next.turn += 1;
+  next.month = 1;
   next.prison = null;
   next.pendingTrial = null;
   next.properties = [];
@@ -2983,9 +3804,10 @@ export function sameTimelineNewRun(prev: GameState): GameState {
     if (t.owner === 'player') {
       t.owner = t.gangId ?? null;
       t.upgradeLevel = 0;
+      t.isFront = false;
     }
   });
-  // Fast-forward background gang simulation across the time skip
+  // Fast-forward background gang simulation across the time skip & reset player-specific hostility
   for (let i = 0; i < 12; i++) {
     for (const g of next.gangs) {
       if (!g.isActive) continue;
@@ -2995,18 +3817,52 @@ export function sameTimelineNewRun(prev: GameState): GameState {
       g.strength = clamp(g.strength + Math.round((rng() - 0.48) * 6), 15, 100);
     }
   }
+  for (const g of next.gangs) {
+    g.grudge = 'none';
+    g.relation = clamp(Math.round((g.relation ?? 0) * 0.25), -18, 16);
+    g.cavalryActive = false;
+  }
+
   const newGender: Gender = rng() < 0.48 ? 'man' : rng() < 0.96 ? 'woman' : 'non-binary';
+  const newOrigin = pick(ORIGINS, rng).id;
   const heritage = generateHeritage(rng);
   const look = nameFromHeritage(heritage, rng, newGender);
-  next.npcs.forEach((n) => {
-    if (n.alive) n.age += jump;
-  });
+  const playerSurname = look.name.split(/\s+/).slice(-1)[0];
+
+  // Keep ONLY living gang-affiliated city NPCs (aged up, with personal ties to the previous player wiped!)
+  const agedGangNpcs: Npc[] = next.npcs
+    .filter((n) => n.alive && n.gangId && n.group !== 'family' && n.group !== 'partner' && !n.isChild)
+    .map((n) => ({
+      ...n,
+      age: n.age + jump,
+      bond: clamp(Math.round((n.bond ?? 0) * 0.1), -12, 12),
+      romance: 0,
+      engaged: false,
+      married: false,
+      cutOff: false,
+      grudge: 'none' as GrudgeTag,
+      grudgeScore: 0,
+      group: 'homie' as const,
+      history: [],
+    }))
+    .filter((n) => n.age < 74);
+
+  // Fresh family + fresh local homies/rivals for this brand new character (no bleed from old character!)
+  const freshPersonalNpcs = generateInitialNpcs(newOrigin, next.gangs, rng, playerSurname).map((n) => ({
+    ...n,
+    id: `tl${newGen}_${n.id}`,
+  }));
+
+  next.npcs = [...freshPersonalNpcs, ...agedGangNpcs];
+
   next.player = {
-    ...next.player,
     name: look.name,
     nickname: undefined,
     gender: newGender,
+    origin: newOrigin,
     heritage,
+    heritageRevealed: true,
+    dnaTestDone: false,
     skinTone: look.skinTone,
     hairStyle: pick(hairPoolForGender(newGender), rng),
     hairColor: pick(NATURAL_HAIR_COLORS, rng),
@@ -3015,43 +3871,79 @@ export function sameTimelineNewRun(prev: GameState): GameState {
     facialHair: 'none',
     earrings: newGender === 'woman' ? rng() < 0.72 : false,
     goldChain: false,
+    glasses: false,
+    shirtColor: '#2d3240',
     gangId: null,
     activeInitiation: null,
     streetRankIndex: 0,
     jobId: null,
+    scars: 0,
+    bruises: 0,
     karma: 0,
     body: defaultBodyState(),
     injuries: [],
     ageYears: 18,
     ageMonths: 0,
-    cash: 220,
-    bank: 0,
-    peakCash: 220,
+    cash: 260,
+    bank: 80,
+    peakCash: 340,
     hp: 100,
-    food: 85,
+    maxHp: 100,
+    food: 86,
     clout: 6,
     heat: 4,
-    stress: 14,
-    fresh: 76,
+    stress: 12,
+    fresh: 78,
     kills: 0,
     arrests: 0,
     prisonMonths: 0,
     wantedFugitive: false,
+    hasCar: false,
+    carLoanNpcId: null,
     carryWeaponId: null,
     weapons: [],
     vehicles: [],
     activeVehicleId: null,
-    hasCar: false,
     tileCol: 1,
     tileRow: 1,
     homeTileId: '1,1',
     hasStarted: true,
     dead: false,
     causeOfDeath: '',
-    timelineGen: prev.player.timelineGen + 1,
+    timelineGen: newGen,
+    partnerNpcId: null,
+    education: 'none',
+    skills: defaultSkills(),
+    enrolled: null,
+    criminalRecord: [],
+    conditions: [],
+    loanDebt: 0,
+    debtMonths: 0,
+    evictionStrikes: 0,
+    rentedTileId: null,
+    cheatingCount: 0,
+    activeMission: null,
   };
+
+  next.pendingAmbush = null;
+  next.pendingEvent = null;
   next.pendingEncounter = null;
-  return next;
+  next.eventCooldowns = {};
+  next.feed = [
+    {
+      id: uid('f_new'),
+      turn: next.turn,
+      month: next.month,
+      year: next.timeline_year,
+      category: 'milestone',
+      location: next.city.name,
+      title: `${look.name} Turns 18 (${next.timeline_year})`,
+      body: `A new generation begins in ${next.city.name}. Old legends still echo in the city graveyard, while turf and crews have shifted.`,
+      deltas: [{ label: 'fresh start', tone: 'gold' }, { label: `${next.timeline_year}`, tone: 'blue' }],
+    },
+  ];
+  next.banners = [{ id: uid('bn_tl'), title: `New Life · ${next.timeline_year}`, detail: `${look.name} hits the block.`, tone: 'gold' }];
+  return seedAllGangNpcs(next, createNpc, 3);
 }
 
 /* ============================================================================
@@ -3099,6 +3991,7 @@ function repairSavedNpc(n: Npc, seed: number, idx: number): Npc {
 
 export function loadSavedGame(): GameState {
   try {
+    localStorage.removeItem('block_to_brick_full_v1');
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return createNewGameState();
     const parsed = JSON.parse(raw) as Partial<GameState>;
@@ -3134,7 +4027,7 @@ export function loadSavedGame(): GameState {
       };
     }
 
-    return {
+    const assembled: GameState = {
       ...base,
       ...parsed,
       city: { ...base.city, ...(parsed.city ?? {}) },
@@ -3147,6 +4040,7 @@ export function loadSavedGame(): GameState {
         aggression: g.aggression ?? 0.55,
         cohesion: g.cohesion ?? 0.8,
         relations: g.relations ?? {},
+        treaties: g.treaties ?? {},
         shotCallerTurnsDown: g.shotCallerTurnsDown ?? 0,
       })),
       player: {
@@ -3169,8 +4063,13 @@ export function loadSavedGame(): GameState {
             }
           : defaultBodyState(),
         injuries: Array.isArray(parsed.player.injuries) ? parsed.player.injuries : [],
-        weapons: parsed.player.weapons ?? [],
-        vehicles: parsed.player.vehicles ?? [],
+        weapons: (parsed.player.weapons ?? []).map((w) => ({ ...w, durability: w.durability ?? 100 })),
+        vehicles: (parsed.player.vehicles ?? []).map((v) => ({
+          ...v,
+          condition: v.condition ?? 100,
+          tuneLevel: v.tuneLevel ?? 0,
+          impounded: v.impounded ?? false,
+        })),
         carryWeaponId: parsed.player.carryWeaponId ?? null,
         activeVehicleId: parsed.player.activeVehicleId ?? null,
         activeInitiation: parsed.player.activeInitiation ?? null,
@@ -3181,7 +4080,10 @@ export function loadSavedGame(): GameState {
         criminalRecord: Array.isArray(parsed.player.criminalRecord) ? parsed.player.criminalRecord : [],
         conditions: Array.isArray(parsed.player.conditions) ? parsed.player.conditions : [],
         loanDebt: parsed.player.loanDebt ?? 0,
+        debtMonths: parsed.player.debtMonths ?? 0,
         evictionStrikes: parsed.player.evictionStrikes ?? 0,
+        rentedTileId: parsed.player.rentedTileId ?? null,
+        cheatingCount: parsed.player.cheatingCount ?? 0,
         activeMission: parsed.player.activeMission ?? null,
       },
       npcs: (parsed.npcs ?? base.npcs).map((n, idx) => repairSavedNpc(n, seed, idx)),
@@ -3195,6 +4097,8 @@ export function loadSavedGame(): GameState {
       eventCooldowns: parsed.eventCooldowns ?? {},
       banners: [],
     };
+    ensureLifeFields(assembled);
+    return seedAllGangNpcs(assembled, createNpc, 3);
   } catch {
     return createNewGameState();
   }

@@ -18,7 +18,7 @@ import type {
 } from './types';
 
 export const GRID_SIZE = 12;
-export const STORAGE_KEY = 'block_to_brick_full_v1';
+export const STORAGE_KEY = 'block_to_brick_full_v2';
 
 export const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
