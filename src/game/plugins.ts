@@ -406,7 +406,11 @@ export const nemesisHuntPlugin: GamePlugin = {
     const warGangIds = new Set(
       pGang
         ? state.gangs
-            .filter((g) => g.isActive && g.id !== pGang.id && getGangTreatyStatus(pGang, g.id) === 'war')
+            .filter((g) => {
+              if (!g.isActive || g.id === pGang.id) return false;
+              const st = getGangTreatyStatus(pGang, g.id);
+              return st === 'blood' || st === 'war';
+            })
             .map((g) => g.id)
         : []
     );

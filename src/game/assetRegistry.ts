@@ -1239,3 +1239,45 @@ export function logAssetManifestToConsole(
   }
   return manifest;
 }
+
+export interface GangTurfVisualTokens {
+  primary: string;
+  secondary: string;
+  accent: string;
+  tagStyle: 'solid' | 'split' | 'outline' | 'flipped' | 'slash' | 'ring';
+  roofStroke: string;
+  overlayAlpha: number;
+  showSecondaryTrim: boolean;
+  isFlippedBetrayal: boolean;
+}
+
+export function getGangTurfVisualTokens(gang: {
+  color: string;
+  palette?: {
+    primary: string;
+    secondary: string;
+    accent: string;
+    tagStyle: 'solid' | 'split' | 'outline' | 'flipped' | 'slash' | 'ring';
+  };
+  kind?: 'umbrella' | 'set';
+  betrayedParent?: boolean;
+}): GangTurfVisualTokens {
+  const pal = gang.palette ?? {
+    primary: gang.color,
+    secondary: gang.color,
+    accent: gang.color,
+    tagStyle: 'solid' as const,
+  };
+  const isFlippedBetrayal = Boolean(gang.betrayedParent || pal.tagStyle === 'flipped');
+  return {
+    primary: pal.primary || gang.color,
+    secondary: pal.secondary || gang.color,
+    accent: pal.accent || gang.color,
+    tagStyle: pal.tagStyle,
+    roofStroke: isFlippedBetrayal ? pal.accent : pal.primary,
+    overlayAlpha: gang.kind === 'set' ? 0.2 : 0.16,
+    showSecondaryTrim: gang.kind === 'set' || isFlippedBetrayal || pal.tagStyle !== 'solid',
+    isFlippedBetrayal,
+  };
+}
+

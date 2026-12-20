@@ -1,5 +1,6 @@
 import { getPerceptionBonus } from './bodyAndEncounters';
 import { NATURAL_HAIR_COLORS, STREET_RANKS } from './data';
+import { getPairTreaty, mergeFactions, setPairTreaty } from './gangPolitics';
 import type { GangId, GangMission, Gender, Npc, NpcGroup, GameState } from './types';
 
 function clamp(v: number, min: number, max: number): number {
@@ -189,7 +190,10 @@ export type GangOpId =
   | 'cool_heat'
   | 'challenge_leader'
   | 'truce'
+  | 'propose_alliance'
   | 'declare_beef'
+  | 'declare_blood'
+  | 'merge_set'
   | 'order_crew_hit'
   | 'call_cavalry'
   | 'kick_member';
@@ -618,22 +622,30 @@ export function runGangOperation(
     return { state: next, ok: false, msg: 'Coup failed! Took -22 HP & lost face.' };
   }
 
-  if ((op === 'truce' || op === 'declare_beef') && targetGangId) {
-    const other = next.gangs.find((g) => g.id === targetGangId);
+  if (
+    (op === 'truce' ||
+      op === 'propose_alliance' ||
+      op === 'declare_beef' ||
+      op === 'declare_blood' ||
+      op === 'merge_set') &&
+    targetGangId
+  ) {
+    const other = next.gangs.find((g) => g.id === targetGangId && g.isActive);
     if (!other) return { state: prev, ok: false, msg: 'Target gang not found.' };
-    if (!gang.treaties) gang.treaties = {};
-    if (!other.treaties) other.treaties = {};
-    if (!other.relations) other.relations = {};
+    const cur = getPairTreaty(gang, other.id);
+
     if (op === 'truce') {
-      if (p.cash < 80) return { state: prev, ok: false, msg: 'Need $80 sit-down money.' };
-      p.cash -= 80;
+      const cost = cur.status === 'blood' ? 160 : 80;
+      if (p.cash < cost) return { state: prev, ok: false, msg: `Need $${cost} parley money (${cur.status === 'blood' ? 'blood war sit-down' : 'truce tab'}).` };
+      p.cash -= cost;
       other.relation = clamp(other.relation + 30, -100, 100);
       other.grudge = other.relation >= 0 ? 'none' : 'tension';
-      gang.relations[other.id] = clamp((gang.relations[other.id] ?? -15) + 35, -100, 100);
-      other.relations[gang.id] = gang.relations[other.id];
-      const pact = { status: 'ceasefire' as const, untilTurn: next.turn + 4, lastChangeTurn: next.turn };
-      gang.treaties[other.id] = pact;
-      other.treaties[gang.id] = pact;
+      setPairTreaty(gang, other, 'truce', next.turn, {
+        score: clamp(cur.score + 38, -100, 100),
+        disrespect: 0,
+        durationTurns: 4,
+        reason: `Parley payout ($${cost})`,
+      });
       next.feed.unshift({
         id: uid('f'),
         turn: next.turn,
@@ -641,21 +653,95 @@ export function runGangOperation(
         year: next.timeline_year,
         category: 'gang',
         location: 'Neutral Diner',
-        title: `Cease-Fire Sit-Down: ${other.name}`,
-        body: `Paid $80 tab to lock a 4-month cease-fire between ${gang.tag} and ${other.tag}.`,
-        deltas: [{ label: '-$80', tone: 'neg' }, { label: `${other.tag} 4m cease-fire`, tone: 'pos' }],
+        title: `Truce Sit-Down: ${other.name}`,
+        body: `Paid $${cost} to lock a 4-month truce between ${gang.tag} and ${other.tag}.`,
+        deltas: [{ label: `-$${cost}`, tone: 'neg' }, { label: `${other.tag} 4m truce`, tone: 'pos' }],
       });
-      return { state: next, ok: true, msg: `4-month cease-fire settled with ${other.name}!` };
+      return { state: next, ok: true, msg: `4-month truce settled with ${other.name}!` };
     }
-    other.relation = clamp(other.relation - 35, -100, 100);
-    other.grudge = 'beef';
-    gang.relations[other.id] = clamp((gang.relations[other.id] ?? -15) - 40, -100, 100);
-    other.relations[gang.id] = gang.relations[other.id];
-    const warPact = { status: 'war' as const, lastChangeTurn: next.turn };
-    gang.treaties[other.id] = warPact;
-    other.treaties[gang.id] = warPact;
-    p.clout += 8;
-    p.heat = clamp(p.heat + 10, 0, 100);
+
+    if (op === 'propose_alliance') {
+      if (cur.status === 'blood' || cur.status === 'beef') {
+        return { state: prev, ok: false, msg: 'Settle beef/blood war with a truce before proposing an alliance.' };
+      }
+      if (cur.score < 12 && p.cash < 150) {
+        return { state: prev, ok: false, msg: 'Need better standing or $150 goodwill tribute.' };
+      }
+      if (cur.score < 12) p.cash -= 150;
+      setPairTreaty(gang, other, 'alliance', next.turn, {
+        score: Math.max(cur.score + 30, 68),
+        disrespect: 0,
+        reason: 'Mutual turf alliance',
+      });
+      other.relation = clamp(other.relation + 35, -100, 100);
+      other.grudge = 'none';
+      next.feed.unshift({
+        id: uid('f'),
+        turn: next.turn,
+        month: next.month,
+        year: next.timeline_year,
+        category: 'gang',
+        location: 'Neutral Diner',
+        title: `Alliance Formed: ${gang.tag} + ${other.tag}`,
+        body: `${gang.name} and ${other.name} locked in shared defense and safe passage across bordering districts.`,
+        deltas: [{ label: `${other.tag} alliance`, tone: 'pos' }],
+      });
+      return { state: next, ok: true, msg: `Allied with ${other.name}!` };
+    }
+
+    if (op === 'merge_set') {
+      if (gang.leaderName !== p.name) {
+        return { state: prev, ok: false, msg: 'Shot Caller seat required to merge factions.' };
+      }
+      if (cur.status !== 'alliance') {
+        return { state: prev, ok: false, msg: 'Form an alliance first before consolidating sets.' };
+      }
+      mergeFactions(
+        next,
+        gang,
+        other,
+        rng,
+        (entry) => next.feed.unshift({ id: uid('f'), turn: next.turn, month: next.month, year: next.timeline_year, ...entry }),
+        (bn) => next.banners.unshift({ id: uid('bn'), ...bn }),
+        'Player-led consolidation'
+      );
+      return { state: next, ok: true, msg: `${other.name} merged into ${gang.name}!` };
+    }
+
+    if (op === 'declare_beef') {
+      other.relation = clamp(other.relation - 24, -100, 100);
+      other.grudge = 'beef';
+      setPairTreaty(gang, other, 'beef', next.turn, {
+        score: clamp(cur.score - 28, -100, 100),
+        disrespect: clamp(cur.disrespect + 35, 35, 100),
+        reason: 'Player called static',
+      });
+      p.clout += 6;
+      p.heat = clamp(p.heat + 6, 0, 100);
+      next.feed.unshift({
+        id: uid('f'),
+        turn: next.turn,
+        month: next.month,
+        year: next.timeline_year,
+        category: 'conflict',
+        location: `${other.name} Turf`,
+        title: `Beef Started With ${other.name}`,
+        body: `Static flared — ${gang.tag} and ${other.tag} are pressing each other's corners.`,
+        deltas: [{ label: '+6 clout', tone: 'gold' }, { label: `${other.tag} beef`, tone: 'heat' }],
+      });
+      return { state: next, ok: true, msg: `Beef started with ${other.name}.` };
+    }
+
+    // declare_blood
+    other.relation = clamp(other.relation - 45, -100, 100);
+    other.grudge = 'blood';
+    setPairTreaty(gang, other, 'blood', next.turn, {
+      score: clamp(cur.score - 52, -100, 100),
+      disrespect: 90,
+      reason: 'Player green-lit on-sight blood war',
+    });
+    p.clout += 12;
+    p.heat = clamp(p.heat + 14, 0, 100);
     next.feed.unshift({
       id: uid('f'),
       turn: next.turn,
@@ -663,11 +749,11 @@ export function runGangOperation(
       year: next.timeline_year,
       category: 'conflict',
       location: `${other.name} Turf`,
-      title: `Open War Declared on ${other.name}`,
-      body: `Word hit the whole avenue — ${gang.tag} and ${other.tag} are officially at war.`,
-      deltas: [{ label: '+8 clout', tone: 'gold' }, { label: `${other.tag} war`, tone: 'neg' }],
+      title: `BLOOD WAR: ${gang.tag} vs ${other.tag}`,
+      body: `Word hit the whole avenue — ${gang.tag} and ${other.tag} are officially on sight.`,
+      deltas: [{ label: '+12 clout', tone: 'gold' }, { label: `${other.tag} blood war`, tone: 'heat' }],
     });
-    return { state: next, ok: true, msg: `Open war declared on ${other.name}!` };
+    return { state: next, ok: true, msg: `Blood war declared on ${other.name}!` };
   }
 
   return { state: prev, ok: false, msg: 'Operation unavailable.' };

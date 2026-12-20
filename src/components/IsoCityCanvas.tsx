@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LocateFixed, Minus, Plus } from 'lucide-react';
-import { getAsset, getLoadedAssetImage } from '../game/assetRegistry';
+import { getAsset, getGangTurfVisualTokens, getLoadedAssetImage } from '../game/assetRegistry';
 import { getTile } from '../game/cityGenerator';
 import { GRID_SIZE } from '../game/data';
 import type {
@@ -122,6 +122,7 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
   });
   const dragRef = useRef({ active: false, moved: false, startX: 0, startY: 0, origX: 0, origY: 0 });
   const hoverTileRef = useRef<string | null>(null);
+  const offscreenBtnRef = useRef({ active: false, x: 0, y: 0, r: 28 });
   const [zoomPct, setZoomPct] = useState(72);
 
   const carsRef = useRef<AmbientCar[]>([]);
@@ -583,8 +584,9 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
             );
           }
 
-          // Gang turf tint & pattern overlay
+          // Gang turf tint, palette inheritance trim & pattern overlay (decoupled via assetRegistry tokens)
           if (gang) {
+            const tokens = getGangTurfVisualTokens(gang);
             ctx.save();
             ctx.beginPath();
             ctx.moveTo(sx, sy);
@@ -592,30 +594,46 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
             ctx.lineTo(sx, sy + tileH);
             ctx.lineTo(sx - halfW, sy + halfH);
             ctx.closePath();
-            ctx.globalAlpha = 0.16;
-            ctx.fillStyle = gang.color;
+            ctx.globalAlpha = tokens.overlayAlpha;
+            ctx.fillStyle = tokens.primary;
             ctx.fill();
-            ctx.globalAlpha = 0.5;
-            ctx.strokeStyle = gang.color;
-            ctx.lineWidth = 1.2;
+            ctx.globalAlpha = tokens.isFlippedBetrayal ? 0.72 : 0.54;
+            ctx.strokeStyle = tokens.isFlippedBetrayal ? tokens.accent : tokens.primary;
+            ctx.lineWidth = tokens.isFlippedBetrayal ? 1.5 : 1.2;
             ctx.stroke();
 
-            if (settings.colorBlindPatterns) {
+            if (tokens.showSecondaryTrim && zoom >= 0.48) {
               ctx.clip();
-              ctx.strokeStyle = gang.color;
-              ctx.globalAlpha = 0.34;
+              // Secondary/accent inner corner chevron marking splinter sets & flipped betrayals
+              ctx.beginPath();
+              ctx.moveTo(sx - halfW * 0.5, sy + halfH);
+              ctx.lineTo(sx, sy + tileH - 4 * zoom);
+              ctx.lineTo(sx + halfW * 0.5, sy + halfH);
+              ctx.strokeStyle = tokens.isFlippedBetrayal ? tokens.secondary : tokens.accent;
+              ctx.globalAlpha = tokens.isFlippedBetrayal ? 0.65 : 0.42;
+              ctx.lineWidth = Math.max(0.9, 1.3 * zoom);
+              ctx.stroke();
+            }
+
+            if (settings.colorBlindPatterns || tokens.isFlippedBetrayal) {
+              ctx.clip();
+              ctx.strokeStyle = tokens.isFlippedBetrayal ? tokens.secondary : tokens.primary;
+              ctx.globalAlpha = tokens.isFlippedBetrayal ? 0.36 : 0.34;
               ctx.lineWidth = 0.9;
-              if (gang.pattern === 'diag' || gang.pattern === 'slash') {
+              if (gang.pattern === 'diag' || gang.pattern === 'slash' || tokens.isFlippedBetrayal) {
                 for (let k = -halfW; k < halfW; k += 6 * zoom) {
                   ctx.beginPath();
                   ctx.moveTo(sx + k, sy);
-                  ctx.lineTo(sx + k + (gang.pattern === 'diag' ? 12 : -12) * zoom, sy + tileH);
+                  ctx.lineTo(
+                    sx + k + (tokens.isFlippedBetrayal ? -12 : gang.pattern === 'diag' ? 12 : -12) * zoom,
+                    sy + tileH
+                  );
                   ctx.stroke();
                 }
               } else {
                 for (let dx = -halfW * 0.55; dx <= halfW * 0.55; dx += 7 * zoom) {
                   for (let dy = 4 * zoom; dy <= tileH - 4 * zoom; dy += 6 * zoom) {
-                    ctx.fillStyle = gang.color;
+                    ctx.fillStyle = tokens.primary;
                     ctx.fillRect(sx + dx, sy + dy, 1.6 * zoom, 1.6 * zoom);
                   }
                 }
@@ -624,23 +642,40 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
             ctx.restore();
           }
 
-          // Parcel border / selection / owned ring
+          const isPlayerHere = player.tileCol === tile.col && player.tileRow === tile.row;
           ctx.beginPath();
           ctx.moveTo(sx, sy);
           ctx.lineTo(sx + halfW, sy + halfH);
           ctx.lineTo(sx, sy + tileH);
           ctx.lineTo(sx - halfW, sy + halfH);
           ctx.closePath();
+          if (isPlayerHere) {
+            ctx.fillStyle =
+              player.prisonMonths > 0
+                ? `rgba(255, 146, 60, ${0.18 + pulse * 0.14})`
+                : `rgba(88, 242, 156, ${0.16 + pulse * 0.14})`;
+            ctx.fill();
+          }
           ctx.strokeStyle = isAmbushHere
             ? `rgba(178,58,58,${0.6 + pulse * 0.4})`
-            : isSelected
-              ? '#ecebe4'
-              : isHovered
-                ? '#5a5a6e'
-                : tile.owner === 'player'
-                  ? '#4fb477'
-                  : '#22222c';
-          ctx.lineWidth = isSelected || isAmbushHere ? 1.8 : tile.owner === 'player' ? 1.2 : 0.7;
+            : isPlayerHere
+              ? player.prisonMonths > 0
+                ? '#ff923c'
+                : '#58f29c'
+              : isSelected
+                ? '#ecebe4'
+                : isHovered
+                  ? '#5a5a6e'
+                  : tile.owner === 'player'
+                    ? '#4fb477'
+                    : '#22222c';
+          ctx.lineWidth = isPlayerHere
+            ? 2.2
+            : isSelected || isAmbushHere
+              ? 1.8
+              : tile.owner === 'player'
+                ? 1.2
+                : 0.7;
           ctx.stroke();
         }
 
@@ -698,21 +733,6 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
         const sy = (tile.col + tile.row) * halfH + camY;
 
         if (tile.isRoad || (tile.isWater && !tile.bridgeOverWater)) {
-          // Still render player beacon if walking through road/bridge
-          if (player.tileCol === tile.col && player.tileRow === tile.row) {
-            const py = sy + halfH - (tile.bridgeOverWater ? 8 : 5) * zoom;
-            ctx.beginPath();
-            ctx.arc(sx, py, (7 + pulse * 3) * zoom, 0, Math.PI * 2);
-            ctx.fillStyle = 'rgba(236, 235, 228, 0.2)';
-            ctx.fill();
-            ctx.beginPath();
-            ctx.arc(sx, py, 4.3 * zoom, 0, Math.PI * 2);
-            ctx.fillStyle = player.prisonMonths > 0 ? '#c86a2b' : '#ecebe4';
-            ctx.fill();
-            ctx.strokeStyle = '#0a0a0c';
-            ctx.lineWidth = 1.4;
-            ctx.stroke();
-          }
           return;
         }
 
@@ -739,7 +759,7 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
           tile.owner === 'player'
             ? '#58c083'
             : gang
-              ? gang.color
+              ? getGangTurfVisualTokens(gang).roofStroke
               : proc.strokeColor;
 
         const customImg = getLoadedAssetImage(asset.imageSrc);
@@ -959,25 +979,6 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
           ctx.stroke();
         }
 
-        // Player beacon
-        if (player.tileCol === tile.col && player.tileRow === tile.row) {
-          const baseLift =
-            proc.shape === 'court' || proc.shape === 'park' || proc.shape === 'dock'
-              ? 7 * zoom
-              : h * (proc.shape === 'tower' ? 1.22 : 1.0) + 10 * zoom;
-          const py = cy - baseLift;
-          ctx.beginPath();
-          ctx.arc(sx, py, (7 + pulse * 3) * zoom, 0, Math.PI * 2);
-          ctx.fillStyle = 'rgba(236, 235, 228, 0.22)';
-          ctx.fill();
-          ctx.beginPath();
-          ctx.arc(sx, py, 4.4 * zoom, 0, Math.PI * 2);
-          ctx.fillStyle = player.prisonMonths > 0 ? '#c86a2b' : '#ecebe4';
-          ctx.fill();
-          ctx.strokeStyle = '#0a0a0c';
-          ctx.lineWidth = 1.4;
-          ctx.stroke();
-        }
       });
 
       // Macro District Floating Labels when zoomed out or comfortably framed
@@ -1001,6 +1002,236 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
           ctx.fillText(txt, dx, dy);
         }
         ctx.textBaseline = 'alphabetic';
+      }
+
+      // PASS C: Unoccluded Player Beacon & Off-Screen Edge Pointer
+      const pTile = getTile(tiles, player.tileCol, player.tileRow, gridSize);
+      const px = (player.tileCol - player.tileRow) * halfW + camX;
+      const pyTileTop = (player.tileCol + player.tileRow) * halfH + camY;
+      const pGroundY = pyTileTop + halfH;
+      const isJailed = player.prisonMonths > 0;
+      const accent = isJailed ? '#ff923c' : '#58f29c';
+      const accentRgb = isJailed ? '255, 146, 60' : '88, 242, 156';
+
+      // Compute exact top anchor above whatever tile/structure the player occupies
+      let pAnchorY = pGroundY;
+      if (pTile && !pTile.isRoad && !(pTile.isWater && !pTile.bridgeOverWater)) {
+        const pAsset = getAsset(
+          pTile.assetKey,
+          pTile.zoneType ?? pTile.zone,
+          pTile.poiType ?? pTile.landmark
+        );
+        const pProc = pAsset.procedural;
+        const pLotScale = (pTile.lotWidth ?? 1) > 1 || (pTile.lotHeight ?? 1) > 1 ? 1.08 : 1.0;
+        const pWingScale = pTile.isLotAnchor === false ? 0.72 : 1.0;
+        const pBh = tileH * 0.32 * pLotScale;
+        const pH = Math.max(2, pTile.height * zoom * 0.88 * (pProc.heightScale ?? 1) * pWingScale);
+        const pCy = pGroundY + 2 * zoom;
+        if (pProc.shape === 'court' || pProc.shape === 'park' || pProc.shape === 'dock') {
+          pAnchorY = pGroundY - 2 * zoom;
+        } else if (pProc.shape === 'hill') {
+          pAnchorY = pCy - Math.max(3, pH * 0.38);
+        } else if (pProc.shape === 'courtyard') {
+          pAnchorY = pCy - pH * 0.8;
+        } else if (pProc.shape === 'gable') {
+          pAnchorY = pCy - pH * 0.68 - pBh * 0.7;
+        } else if (pProc.shape === 'plaza') {
+          pAnchorY = pCy - Math.max(4, pH * 0.45);
+        } else if (pProc.shape === 'tower') {
+          pAnchorY = pCy - pH * 1.22;
+        } else if (pProc.shape === 'warehouse') {
+          pAnchorY = pCy - pH * 0.85;
+        } else {
+          pAnchorY = pCy - pH;
+        }
+      } else if (pTile?.bridgeOverWater) {
+        pAnchorY = pGroundY - 5 * zoom;
+      }
+
+      // Scale clamps keep beacon unmistakable at 34% zoom and balanced at 200% zoom
+      const mScale = clamp(0.86 + zoom * 0.28, 0.94, 1.3);
+      const bob = Math.sin(now * 0.0048) * 2.4;
+      const pinR = 11.5 * mScale;
+      const pinTipY = pAnchorY - 5 * mScale + bob;
+      const pinCenterY = pinTipY - 19 * mScale;
+
+      const isOffscreen =
+        px < 20 ||
+        px > rect.width - 20 ||
+        pinCenterY - pinR - 18 < 12 ||
+        pGroundY + 12 > rect.height - 12;
+
+      if (!isOffscreen) {
+        offscreenBtnRef.current.active = false;
+
+        // 1. Highlighted tile diamond drawn on top of ground edges / subtle xray outline
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(px, pyTileTop);
+        ctx.lineTo(px + halfW, pyTileTop + halfH);
+        ctx.lineTo(px, pyTileTop + tileH);
+        ctx.lineTo(px - halfW, pyTileTop + halfH);
+        ctx.closePath();
+        ctx.strokeStyle = `rgba(${accentRgb}, ${0.55 + pulse * 0.4})`;
+        ctx.lineWidth = 2.0;
+        ctx.stroke();
+
+        // 2. Dual animated radar pulse rings centered on anchor point (screen-sized so visible when zoomed out)
+        const wave1 = (now * 0.00085) % 1;
+        const wave2 = (wave1 + 0.5) % 1;
+        for (const w of [wave1, wave2]) {
+          const rx = (12 + w * 30) * mScale;
+          const ry = rx * 0.52;
+          ctx.beginPath();
+          ctx.ellipse(px, pAnchorY, rx, ry, 0, 0, Math.PI * 2);
+          ctx.strokeStyle = `rgba(${accentRgb}, ${(1 - w) * 0.78})`;
+          ctx.lineWidth = 2.0 * (1 - w * 0.45);
+          ctx.stroke();
+        }
+
+        // 3. Soft vertical light beam shaft rising straight up from the tile
+        const beamH = Math.max(46, 56 * mScale);
+        const beamGrad = ctx.createLinearGradient(px, pAnchorY, px, pAnchorY - beamH);
+        beamGrad.addColorStop(0, `rgba(${accentRgb}, 0.42)`);
+        beamGrad.addColorStop(0.55, `rgba(${accentRgb}, 0.14)`);
+        beamGrad.addColorStop(1, `rgba(${accentRgb}, 0)`);
+        ctx.fillStyle = beamGrad;
+        ctx.fillRect(px - 5 * mScale, pAnchorY - beamH, 10 * mScale, beamH);
+
+        // Anchor dot
+        ctx.beginPath();
+        ctx.arc(px, pAnchorY, 3.2 * mScale, 0, Math.PI * 2);
+        ctx.fillStyle = accent;
+        ctx.fill();
+        ctx.strokeStyle = '#09090b';
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+
+        // 4. Outer halo glow behind pin
+        const pinGlow = ctx.createRadialGradient(px, pinCenterY, pinR * 0.5, px, pinCenterY, pinR * 2.2);
+        pinGlow.addColorStop(0, `rgba(${accentRgb}, 0.45)`);
+        pinGlow.addColorStop(1, `rgba(${accentRgb}, 0)`);
+        ctx.fillStyle = pinGlow;
+        ctx.beginPath();
+        ctx.arc(px, pinCenterY, pinR * 2.2, 0, Math.PI * 2);
+        ctx.fill();
+
+        // 5. High-contrast map pin silhouette
+        ctx.beginPath();
+        ctx.arc(px, pinCenterY, pinR, Math.PI * 0.18, Math.PI * 0.82, true);
+        ctx.lineTo(px, pinTipY);
+        ctx.closePath();
+        ctx.fillStyle = '#09090b';
+        ctx.fill();
+        ctx.lineWidth = 3.2;
+        ctx.strokeStyle = '#09090b';
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(px, pinCenterY, pinR - 1.2, Math.PI * 0.18, Math.PI * 0.82, true);
+        ctx.lineTo(px, pinTipY - 1.6);
+        ctx.closePath();
+        ctx.fillStyle = accent;
+        ctx.fill();
+
+        // Dark inner circle medallion inside pin
+        ctx.beginPath();
+        ctx.arc(px, pinCenterY, pinR * 0.66, 0, Math.PI * 2);
+        ctx.fillStyle = '#09090b';
+        ctx.fill();
+
+        // Crisp player head-and-shoulders figure icon inside medallion
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(px, pinCenterY - 2.1 * mScale, 2.7 * mScale, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(px, pinCenterY + 5.2 * mScale, 4.4 * mScale, Math.PI, 0, false);
+        ctx.fill();
+
+        // 6. Sharp high-contrast floating YOU tag above pin (matches brutalist mono UI)
+        const tagText = isJailed ? 'YOU • JAIL' : 'YOU';
+        ctx.font = `700 ${Math.round(10 * mScale)}px "JetBrains Mono", monospace`;
+        const tw = ctx.measureText(tagText).width;
+        const bwTag = tw + 12 * mScale;
+        const bhTag = 16 * mScale;
+        const tagX = px - bwTag / 2;
+        const tagY = pinCenterY - pinR - bhTag - 4 * mScale;
+
+        ctx.fillStyle = '#09090b';
+        ctx.fillRect(tagX, tagY, bwTag, bhTag);
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 1.6;
+        ctx.strokeRect(tagX, tagY, bwTag, bhTag);
+
+        ctx.fillStyle = '#ffffff';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(tagText, px, tagY + bhTag / 2 + 0.5);
+        ctx.textBaseline = 'alphabetic';
+        ctx.restore();
+      } else {
+        // Off-screen clickable edge pointer pointing back toward player
+        const padLeft = 42;
+        const padRight = 64;
+        const padTop = 58;
+        const padBottom = 38;
+        const cxMid = rect.width / 2;
+        const cyMid = rect.height / 2;
+        const dx = px - cxMid;
+        const dy = pinCenterY - cyMid;
+        const angle = Math.atan2(dy, dx);
+        const halfWBox = Math.max(40, (rect.width - padLeft - padRight) / 2);
+        const halfHBox = Math.max(40, (rect.height - padTop - padBottom) / 2);
+        const boxCenterX = padLeft + halfWBox;
+        const boxCenterY = padTop + halfHBox;
+        const cos = Math.cos(angle);
+        const sin = Math.sin(angle);
+        const txEdge = Math.abs(cos) > 0.001 ? halfWBox / Math.abs(cos) : 9999;
+        const tyEdge = Math.abs(sin) > 0.001 ? halfHBox / Math.abs(sin) : 9999;
+        const tEdge = Math.min(txEdge, tyEdge);
+        const ix = boxCenterX + cos * tEdge;
+        const iy = boxCenterY + sin * tEdge;
+
+        offscreenBtnRef.current = { active: true, x: ix, y: iy, r: 30 };
+
+        ctx.save();
+        // Pulsing ring
+        ctx.beginPath();
+        ctx.arc(ix, iy, 18 + pulse * 5, 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(${accentRgb}, ${0.35 + pulse * 0.45})`;
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+
+        // Directional chevron arrow
+        ctx.save();
+        ctx.translate(ix, iy);
+        ctx.rotate(angle);
+        ctx.beginPath();
+        ctx.moveTo(22, 0);
+        ctx.lineTo(10, -8);
+        ctx.lineTo(10, 8);
+        ctx.closePath();
+        ctx.fillStyle = accent;
+        ctx.fill();
+        ctx.strokeStyle = '#09090b';
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+        ctx.restore();
+
+        // Badge box
+        ctx.fillStyle = '#09090b';
+        ctx.fillRect(ix - 18, iy - 10, 36, 20);
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 1.8;
+        ctx.strokeRect(ix - 18, iy - 10, 36, 20);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '700 10px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('YOU', ix, iy + 0.5);
+        ctx.textBaseline = 'alphabetic';
+        ctx.restore();
       }
 
       rafId = requestAnimationFrame(draw);
@@ -1058,6 +1289,22 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
     const d = dragRef.current;
     dragRef.current.active = false;
     if (!d.moved) {
+      const btn = offscreenBtnRef.current;
+      const canvas = canvasRef.current;
+      if (btn.active && canvas) {
+        const rect = canvas.getBoundingClientRect();
+        const mx = e.clientX - rect.left;
+        const my = e.clientY - rect.top;
+        if (Math.hypot(mx - btn.x, my - btn.y) <= btn.r) {
+          focusTile(player.tileCol, player.tileRow, true);
+          try {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          } catch {
+            // ignore
+          }
+          return;
+        }
+      }
       const hit = hitTestTile(e.clientX, e.clientY);
       if (hit) onSelectTile(hit.id);
     }
@@ -1121,9 +1368,16 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
             {g.tag}
           </span>
         ))}
+        <span className="inline-flex items-center gap-1 whitespace-nowrap font-semibold text-[#ecebe4]">
+          <span
+            className="inline-block h-2.5 w-2.5 rounded-full border border-[#09090b]"
+            style={{ backgroundColor: player.prisonMonths > 0 ? '#ff923c' : '#58f29c' }}
+          />
+          You
+        </span>
         <span className="inline-flex items-center gap-1 whitespace-nowrap">
           <span className="inline-block h-2 w-2 border border-[#58c083] bg-[#2e8b57]" />
-          You
+          Owned
         </span>
         <span className="text-[#6fa2d4] tabular-nums">{gridSize}×{gridSize}</span>
         <span className="capitalize text-[#c8963e]">{timeOfDay}</span>

@@ -75,6 +75,12 @@ import {
   trainMuscleState,
 } from './game/bodyAndEncounters';
 import {
+  exportGangPoliticsJson,
+  foundPlayerGang,
+  getGangPoliticsSummary,
+  type FoundGangOptions,
+} from './game/gangPolitics';
+import {
   advanceTurnState,
   attemptJoinGang,
   buyVehicle,
@@ -1220,6 +1226,13 @@ export default function App() {
     playSfx(res.ok ? 'milestone' : 'click', state.settings.muted);
   };
 
+  const handleFoundGang = (opts: FoundGangOptions) => {
+    const res = foundPlayerGang(state, opts, createNpc);
+    setState(res.state);
+    setToast(res.msg);
+    playSfx(res.ok ? 'milestone' : 'click', state.settings.muted);
+  };
+
   const handleGangOp = (op: GangOpId, targetGangId?: GangId, targetNpcId?: string) => {
     const res = runGangOperation(state, op, targetGangId, targetNpcId);
     setState(res.state);
@@ -1427,7 +1440,7 @@ export default function App() {
             <div>
               <h1 className="font-pixel text-4xl leading-none text-[#ecebe4] sm:text-5xl">Block to Brick</h1>
               <p className="mt-1.5 text-xs text-[#9896a3]">
-                12×12 living isometric city · persistent nemesis grudges · dual-lane life sim · seed {state.city.seed}
+                {state.city.gridSize ?? 24}×{state.city.gridSize ?? 24} living isometric city{state.city.geographyType ? ` · ${state.city.geographyType}` : ''} · persistent nemesis grudges · seed {state.city.seed}
               </p>
             </div>
             <PixelPortrait
@@ -3490,6 +3503,7 @@ export default function App() {
                     <SelfGangTab
                       state={state}
                       onAttemptJoin={handleAttemptJoinGang}
+                      onFoundGang={handleFoundGang}
                       onStepDown={() => {
                         setState((p) => stepDownFromGang(p));
                         setToast('Stepped down from crew.');
@@ -4255,7 +4269,7 @@ export default function App() {
                   <div className="flex items-center justify-between border-b border-[#262632] pb-2">
                     <h2 className="text-sm font-semibold text-[#ecebe4]">City Districts ({state.districts.length})</h2>
                     <span className="text-[10px] text-[#6c6a76] tabular-nums">
-                      Seed #{state.city.seed} · {state.city.gridSize ?? 24}×{state.city.gridSize ?? 24}
+                      Seed #{state.city.seed} · {state.city.geographyType ? `${state.city.geographyType} · ` : ''}{state.city.gridSize ?? 24}×{state.city.gridSize ?? 24}
                     </span>
                   </div>
                   <div className="mt-2 divide-y divide-[#262632]">
@@ -4285,6 +4299,87 @@ export default function App() {
                       );
                     })}
                   </div>
+                </section>
+
+                <section className="border border-[#262632] bg-[#111115] p-4 space-y-3">
+                  {(() => {
+                    const summary = getGangPoliticsSummary(state);
+                    return (
+                      <>
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#262632] pb-2">
+                          <h2 className="text-sm font-semibold text-[#ecebe4]">
+                            Street Politics &amp; Lineages ({summary.totalActive})
+                          </h2>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              try {
+                                navigator.clipboard?.writeText(exportGangPoliticsJson(state));
+                                setToast('Copied gang politics JSON!');
+                              } catch {
+                                setToast('Ready via exportGangPoliticsJson().');
+                              }
+                            }}
+                            className="h-7 border border-[#262632] bg-[#0a0a0c] px-2 text-[10px] text-[#d8d4c8] hover:border-[#d6a754]"
+                          >
+                            Copy JSON
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2 text-[10px] tabular-nums sm:grid-cols-5">
+                          <div className="border border-[#262632] bg-[#0a0a0c] p-2">
+                            <div className="text-[#6c6a76]">Umbrellas</div>
+                            <div className="font-semibold text-[#ecebe4]">{summary.umbrellas}</div>
+                          </div>
+                          <div className="border border-[#262632] bg-[#0a0a0c] p-2">
+                            <div className="text-[#6c6a76]">Sets</div>
+                            <div className="font-semibold text-[#a385e0]">{summary.sets}</div>
+                          </div>
+                          <div className="border border-[#262632] bg-[#0a0a0c] p-2">
+                            <div className="text-[#6c6a76]">Blood Wars</div>
+                            <div className="font-semibold text-[#d96363]">{summary.bloodWars.length}</div>
+                          </div>
+                          <div className="border border-[#262632] bg-[#0a0a0c] p-2">
+                            <div className="text-[#6c6a76]">Active Beefs</div>
+                            <div className="font-semibold text-[#c8963e]">{summary.activeBeefs.length}</div>
+                          </div>
+                          <div className="border border-[#262632] bg-[#0a0a0c] p-2">
+                            <div className="text-[#6c6a76]">Alliances</div>
+                            <div className="font-semibold text-[#6fa2d4]">{summary.alliances.length}</div>
+                          </div>
+                        </div>
+                        <div className="divide-y divide-[#262632]">
+                          {summary.colorLineages.map((l) => (
+                            <div key={l.id} className={`flex items-center justify-between gap-2 py-1.5 text-[11px] ${l.parentGangId ? 'pl-4' : ''}`}>
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="inline-flex h-3 w-3 shrink-0 overflow-hidden border border-[#0a0a0c]">
+                                  <span className="h-full w-2/3" style={{ backgroundColor: l.palette.primary }} />
+                                  <span className="h-full w-1/3" style={{ backgroundColor: l.palette.accent }} />
+                                </span>
+                                <span className="truncate font-semibold text-[#ecebe4]">{l.name}</span>
+                                <span className="text-[10px] text-[#6c6a76]">[{l.tag}]</span>
+                                {l.kind === 'set' && (
+                                  <span className={`text-[9px] uppercase ${l.betrayedParent ? 'text-[#d96363]' : 'text-[#9896a3]'}`}>
+                                    {l.betrayedParent ? 'betrayed' : 'set'}
+                                  </span>
+                                )}
+                              </div>
+                              <span className="shrink-0 text-[10px] text-[#9896a3] tabular-nums">{l.turfCount} blks</span>
+                            </div>
+                          ))}
+                        </div>
+                        {summary.eventsLog.length > 0 && (
+                          <div className="border-t border-[#262632] pt-2 space-y-1">
+                            <div className="text-[10px] uppercase text-[#6c6a76]">Recent Politics Log</div>
+                            {summary.eventsLog.slice(0, 5).map((ev) => (
+                              <div key={ev.id} className="text-[11px] text-[#9896a3]">
+                                <span className="text-[#ecebe4] font-medium">{ev.title}</span> · T{ev.turn}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
                 </section>
 
                 <section className="border border-[#262632] bg-[#111115] p-4">

@@ -1,5 +1,14 @@
+import { getTurfValueScore } from './cityGenerator';
 import { STREET_RANKS } from './data';
 import { createInjury, getPerceptionBonus } from './bodyAndEncounters';
+import {
+  getPairTreaty,
+  hydrateGangPolitics,
+  normalizeTreatyStatus,
+  recordPoliticsEvent,
+  setPairTreaty,
+  tickDynamicGangPolitics,
+} from './gangPolitics';
 import type { CreateNpcFn } from './gangOps';
 import type {
   FeedEntry,
@@ -53,19 +62,12 @@ export function setGangTreaty(
   turn: number,
   durationTurns?: number
 ): void {
-  if (!a.treaties) a.treaties = {};
-  if (!b.treaties) b.treaties = {};
-  const payload = {
-    status,
-    untilTurn: durationTurns ? turn + durationTurns : undefined,
-    lastChangeTurn: turn,
-  };
-  a.treaties[b.id] = { ...payload };
-  b.treaties[a.id] = { ...payload };
+  const canonical = normalizeTreatyStatus(status);
+  setPairTreaty(a, b, canonical, turn, { durationTurns });
 }
 
 export function getGangTreatyStatus(a: Gang, bId: GangId): GangTreatyStatus {
-  return a.treaties?.[bId]?.status ?? 'neutral';
+  return getPairTreaty(a, bId).status;
 }
 
 /* ============================================================================
@@ -90,11 +92,12 @@ export function seedAllGangNpcs(state: GameState, createNpcFn: CreateNpcFn, minP
         a.relations[b.id] = rel;
         b.relations[a.id] = rel;
         const initStatus: GangTreatyStatus =
-          rel <= -52 ? 'war' : rel <= -20 ? 'beef' : 'neutral';
+          rel <= -52 ? 'blood' : rel <= -20 ? 'beef' : 'neutral';
         setGangTreaty(a, b, initStatus, state.turn);
       }
     }
   }
+  hydrateGangPolitics(state, rng);
 
   for (const g of activeGangs) {
     const gangTiles = state.tiles.filter((t) => !t.isRoad && !t.isWater && t.gangId === g.id);
@@ -196,19 +199,26 @@ export function tickLivingGangWars(
   // Reset cavalry banners for this turn before resolving new moves
   for (const g of activeGangs) g.cavalryActive = false;
 
-  // 1. Resolve treaty expirations (cease-fires cooling down)
+  // 1. Resolve treaty expirations (truces cooling down; blood wars never decay passively!)
   for (let i = 0; i < activeGangs.length; i++) {
     const a = activeGangs[i];
     if (!a.treaties) continue;
     for (let j = i + 1; j < activeGangs.length; j++) {
       const b = activeGangs[j];
-      const tr = a.treaties[b.id];
-      if (tr && tr.status === 'ceasefire' && tr.untilTurn && state.turn >= tr.untilTurn) {
+      const tr = getPairTreaty(a, b.id);
+      if (tr.status === 'truce' && tr.untilTurn && state.turn >= tr.untilTurn) {
         setGangTreaty(a, b, 'neutral', state.turn);
+        recordPoliticsEvent(state, {
+          kind: 'truce',
+          title: `Truce Ended: ${a.tag} & ${b.tag}`,
+          detail: `The temporary truce expired between ${a.name} and ${b.name}.`,
+          primaryGangId: a.id,
+          secondaryGangId: b.id,
+        });
         addFeed({
           category: 'gang',
           location: state.city.name,
-          title: `Cease-Fire Expired: ${a.tag} & ${b.tag}`,
+          title: `Truce Expired: ${a.tag} & ${b.tag}`,
           body: `The handshake between ${a.name} and ${b.name} ran its course. Lookouts are back on edge along bordering corners.`,
           deltas: [{ label: 'truce ended', tone: 'neutral' }],
         });
@@ -311,25 +321,32 @@ export function tickLivingGangWars(
     const g2 = pick(others, rng);
     const curStatus = getGangTreatyStatus(g1, g2.id);
 
-    if ((curStatus === 'war' || curStatus === 'beef') && (g1.heat >= 44 || g2.heat >= 44 || g1.treasury < 1100)) {
-      // Broker a 4-month cease-fire
-      setGangTreaty(g1, g2, 'ceasefire', state.turn, 4);
+    if ((curStatus === 'blood' || curStatus === 'beef') && curStatus !== 'blood' && (g1.heat >= 44 || g2.heat >= 44 || g1.treasury < 1100)) {
+      // Broker a 4-month truce from beef (blood wars require explicit parley/wipeout!)
+      setGangTreaty(g1, g2, 'truce', state.turn, 4);
       g1.relations[g2.id] = clamp((g1.relations[g2.id] ?? -30) + 28, -100, 100);
       g2.relations[g1.id] = g1.relations[g2.id];
       g1.heat = Math.max(0, g1.heat - 10);
       g2.heat = Math.max(0, g2.heat - 10);
       const repA = state.npcs.find((n) => n.alive && !n.inPrison && n.gangId === g1.id);
       const repB = state.npcs.find((n) => n.alive && !n.inPrison && n.gangId === g2.id);
-      g1.lastMove = `Cease-fire agreed with ${g2.tag} (4m).`;
-      g2.lastMove = `Cease-fire agreed with ${g1.tag} (4m).`;
+      g1.lastMove = `Truce agreed with ${g2.tag} (4m).`;
+      g2.lastMove = `Truce agreed with ${g1.tag} (4m).`;
+      recordPoliticsEvent(state, {
+        kind: 'truce',
+        title: `Truce Settled: ${g1.tag} & ${g2.tag}`,
+        detail: `${g1.name} and ${g2.name} cooled a beef for 4 months.`,
+        primaryGangId: g1.id,
+        secondaryGangId: g2.id,
+      });
       addFeed({
         category: 'gang',
         location: '4th St Diner',
-        title: `Cease-Fire: ${g1.name} & ${g2.name}`,
+        title: `Truce: ${g1.name} & ${g2.name}`,
         body: `${repA?.name ?? g1.leaderName} and ${repB?.name ?? g2.leaderName} locked hands over black coffee. Corners go quiet between ${g1.tag} and ${g2.tag} for 4 months.`,
         speakerName: repA?.name,
         speakerId: repA?.id,
-        deltas: [{ label: '4m cease-fire', tone: 'pos' }, { label: '-10 heat', tone: 'pos' }],
+        deltas: [{ label: '4m truce', tone: 'pos' }, { label: '-10 heat', tone: 'pos' }],
       });
     } else if (curStatus === 'neutral' && rng() < (g1.aggression ?? 0.55) * 0.45) {
       setGangTreaty(g1, g2, 'beef', state.turn);
@@ -337,16 +354,23 @@ export function tickLivingGangWars(
       g2.relations[g1.id] = g1.relations[g2.id];
       g1.lastMove = `Static flaring with ${g2.name}.`;
     } else if (curStatus === 'beef' && rng() < (g1.aggression ?? 0.55) * 0.48) {
-      setGangTreaty(g1, g2, 'war', state.turn);
+      setGangTreaty(g1, g2, 'blood', state.turn);
       g1.relations[g2.id] = clamp((g1.relations[g2.id] ?? -30) - 30, -100, 100);
       g2.relations[g1.id] = g1.relations[g2.id];
-      g1.lastMove = `Open turf war with ${g2.name}!`;
-      g2.lastMove = `Open turf war with ${g1.name}!`;
+      g1.lastMove = `Blood war with ${g2.name}!`;
+      g2.lastMove = `Blood war with ${g1.name}!`;
+      recordPoliticsEvent(state, {
+        kind: 'blood',
+        title: `Blood War: ${g1.tag} vs ${g2.tag}`,
+        detail: `Negotiations collapsed overnight between ${g1.name} and ${g2.name}.`,
+        primaryGangId: g1.id,
+        secondaryGangId: g2.id,
+      });
       addFeed({
         category: 'conflict',
         location: state.city.name,
-        title: `Open War: ${g1.tag} vs ${g2.tag}`,
-        body: `Negotiations collapsed overnight. ${g1.leaderName} green-lit open smoke against ${g2.name} across bordering avenues.`,
+        title: `Blood War: ${g1.tag} vs ${g2.tag}`,
+        body: `Negotiations collapsed overnight. ${g1.leaderName} green-lit on-sight smoke against ${g2.name} across bordering avenues.`,
         deltas: [{ label: `${g1.tag} vs ${g2.tag}`, tone: 'heat' }],
       });
     }
@@ -378,13 +402,17 @@ export function tickLivingGangWars(
   );
 
   if (candidateAdj.length > 0) {
-    const target = pick(candidateAdj, rng);
+    // Prioritize highest-value POI / high footTraffic border blocks
+    const rankedTargets = [...candidateAdj].sort((a, b) => getTurfValueScore(b) - getTurfValueScore(a));
+    const topPool = rankedTargets.slice(0, Math.min(4, rankedTargets.length));
+    const target = pick(topPool, rng);
     const prevGang = target.gangId ? state.gangs.find((g) => g.id === target.gangId) : null;
 
     if (prevGang) {
       const treaty = getGangTreatyStatus(actor, prevGang.id);
-      if (treaty === 'ceasefire' || treaty === 'allied') {
+      if (treaty === 'truce' || treaty === 'ceasefire' || treaty === 'alliance' || treaty === 'allied') {
         actor.lastMove = `Honored ${treaty} pact with ${prevGang.tag}.`;
+        tickDynamicGangPolitics(state, rng, createNpcFn, addFeed, addBanner);
         return;
       }
 
@@ -392,15 +420,23 @@ export function tickLivingGangWars(
       if (!actor.relations) actor.relations = {};
       actor.relations[prevGang.id] = clamp(rel, -100, 100);
 
-      // Cavalry Convoy roll if at war / high treasury / intense beef
-      const isCavalry = (treaty === 'war' || rel <= -45) && (actor.treasury ?? 0) >= 1100 && actor.heat < 74 && rng() < 0.42;
+      // Cavalry Convoy roll if at blood war / high treasury / intense beef
+      const isCavalry = (treaty === 'blood' || treaty === 'war' || rel <= -45) && (actor.treasury ?? 0) >= 1100 && actor.heat < 74 && rng() < 0.42;
       if (isCavalry) {
         actor.cavalryActive = true;
         actor.treasury = Math.max(0, actor.treasury - 280);
-        setGangTreaty(actor, prevGang, 'war', state.turn);
+        setGangTreaty(actor, prevGang, 'blood', state.turn);
         target.gangId = actor.id;
         target.turfOwnerId = actor.id;
         target.hasGraffiti = true;
+
+        // Joint Alliance Retaliation: allies of prevGang step into beef/blood against actor!
+        for (const ally of state.gangs) {
+          if (!ally.isActive || ally.id === prevGang.id || ally.id === actor.id) continue;
+          if (getPairTreaty(prevGang, ally.id).status === 'alliance') {
+            setPairTreaty(ally, actor, 'beef', state.turn, { disrespect: 58, reason: `Retaliated for ally ${prevGang.tag}` });
+          }
+        }
 
         // Try taking a second adjacent block owned by same enemy
         const secondBlock = candidateAdj.find((t) => t.id !== target.id && t.gangId === prevGang.id);
@@ -502,6 +538,7 @@ export function tickLivingGangWars(
   }
 
   actor.lastMove = 'Patrolled corners quietly.';
+  tickDynamicGangPolitics(state, rng, createNpcFn, addFeed, addBanner);
 }
 
 /* ============================================================================
@@ -613,6 +650,37 @@ export function rollAutoProgressionEvent(state: GameState, rng: () => number): P
         ],
       }, 4);
     }
+
+    push(1.8, {
+      id: `auto_prison_care_pkg_${state.turn}`,
+      templateId: 'auto_prison_care_pkg',
+      title: 'Mail Call: Care Package Arrived',
+      location: 'County Mail Room',
+      category: 'social',
+      body: `The CO slid a taped box through the hatch — fresh thermal socks, snacks, and a stack of handwritten cards from outside.`,
+      quote: 'Sign the slip and take it back to your bunk.',
+      speakerName: adultFam[0]?.name ?? 'Family',
+      speakerNpcId: adultFam[0]?.id,
+      choices: [
+        { id: 'keep', label: 'Keep Snacks & Read Cards', preview: '+$25 comm · +18 food · -16 stress', risk: 'low' },
+        { id: 'share', label: 'Share Half With Cellmate', preview: '+18 mate bond · -12 stress · +6 karma', risk: 'low' },
+      ],
+    }, 5);
+
+    push(1.7, {
+      id: `auto_prison_hoops_${state.turn}`,
+      templateId: 'auto_prison_hoops',
+      title: 'Friendly Yard Run & Spades',
+      location: 'County Yard',
+      category: 'social',
+      body: `The heavyweights kept the rim open and someone pulled a worn deck of cards onto the concrete table. For an hour, nobody’s trippin’.`,
+      quote: 'You got next game or you running point?',
+      speakerName: pr.cellmateName,
+      choices: [
+        { id: 'hoop', label: 'Run Full-Court Five', preview: '-16 stress · +8 clout · +4 behavior', risk: 'low' },
+        { id: 'cards', label: 'Play Spades at the Bench', preview: '-14 stress · +14 mate bond', risk: 'low' },
+      ],
+    }, 4);
 
     // Partner steps out while you serve a bid
     const lockedCommitted =
@@ -733,7 +801,13 @@ export function rollAutoProgressionEvent(state: GameState, rng: () => number): P
       }
     }
 
-    const activeWar = pGang && state.gangs.some((g) => g.isActive && g.id !== pGang.id && getGangTreatyStatus(pGang, g.id) === 'war');
+    const activeWar =
+      pGang &&
+      state.gangs.some((g) => {
+        if (!g.isActive || g.id === pGang.id) return false;
+        const st = getGangTreatyStatus(pGang, g.id);
+        return st === 'blood' || st === 'war';
+      });
     if (activeWar || livingRivals.some((r) => r.grudge === 'blood')) {
       const shooter = livingRivals.find((r) => r.grudge === 'blood') ?? livingRivals[0];
       push(2.1, {
@@ -886,7 +960,7 @@ export function rollAutoProgressionEvent(state: GameState, rng: () => number): P
     }
 
     // 6. Classic BitLife moral / street luck dilemma
-    push(1.6, {
+    push(1.4, {
       id: `auto_street_luck_${state.turn}`,
       templateId: 'auto_street_luck',
       title: 'Dropped Leather Wallet by the Curb',
@@ -901,6 +975,184 @@ export function rollAutoProgressionEvent(state: GameState, rng: () => number): P
         { id: 'leave', label: 'Leave It on the Bench', preview: '+2 karma · neutral', risk: 'low' },
       ],
     }, 8);
+
+    /* ---------------- WHOLESOME / POSITIVE SLICE-OF-LIFE EVENTS ---------------- */
+    const warmFam = livingFam.filter((n) => n.bond >= -5);
+    const homies = state.npcs.filter(
+      (n) => n.alive && !n.inPrison && !n.cutOff && (n.group === 'homie' || (n.group === 'crew' && n.bond >= 0)) && n.bond >= 0
+    );
+
+    if (warmFam.length > 0) {
+      const fGift = pick(warmFam, rng);
+      const giftPool = [
+        { item: 'a crisp new pair of sneakers', cash: 75, fresh: 16 },
+        { item: 'a clean silver chain & cologne box', cash: 90, fresh: 18 },
+        { item: 'a folded envelope with gas & grocery money', cash: 120, fresh: 8 },
+        { item: 'a fresh winter jacket right off the rack', cash: 85, fresh: 14 },
+      ];
+      const gPick = pick(giftPool, rng);
+      push(2.4, {
+        id: `auto_fam_gift_${state.turn}`,
+        templateId: 'auto_fam_gift',
+        title: `${fGift.name} Bought You a Gift`,
+        location: 'Front Porch',
+        category: 'social',
+        body: `${fGift.name} (${fGift.role}) pulled up smiling with a retail bag — picked up ${gPick.item} just because they were thinking about you.`,
+        quote: 'Don’t even ask what I spent. Just wear it and stay safe.',
+        speakerNpcId: fGift.id,
+        speakerName: fGift.name,
+        choices: [
+          { id: `keep_${gPick.cash}_${gPick.fresh}`, label: 'Hug Them & Keep It', preview: `+${gPick.fresh} fresh · +22 bond · -14 stress`, risk: 'low' },
+          { id: 'share_back', label: 'Take Them Out to Eat (-$30)', preview: '-$30 · +30 bond · +12 karma', risk: 'low' },
+          { id: `cash_in_${gPick.cash}`, label: `Ask for Receipt Cash (+$${gPick.cash})`, preview: `+$${gPick.cash} · -6 bond`, risk: 'low' },
+        ],
+      }, 5);
+
+      const fDin = pick(warmFam, rng);
+      push(2.3, {
+        id: `auto_fam_dinner_${state.turn}`,
+        templateId: 'auto_fam_dinner',
+        title: `Sunday Dinner With ${fDin.name}`,
+        location: 'Kitchen Table',
+        category: 'social',
+        body: `The whole hallway smells like fried chicken, greens, and sweet tea. ${fDin.name} already set your favorite plate out on the table.`,
+        quote: 'Pull up a chair before it gets cold — I packed leftovers too.',
+        speakerNpcId: fDin.id,
+        speakerName: fDin.name,
+        choices: [
+          { id: 'help_clean', label: 'Eat & Help Clean Up', preview: '+28 food · +22 bond · -18 stress', risk: 'low' },
+          { id: 'bring_dessert', label: 'Bring Dessert (-$25)', preview: '+30 bond · +12 karma · +24 food', risk: 'low' },
+          { id: 'chill', label: 'Grab a Plate & Watch TV', preview: '+24 food · +14 bond · -14 stress', risk: 'low' },
+        ],
+      }, 5);
+
+      const fHang = pick(warmFam, rng);
+      push(2.1, {
+        id: `auto_fam_hangout_${state.turn}`,
+        templateId: 'auto_fam_hangout',
+        title: `${fHang.name} Wants to Hang Out`,
+        location: 'Neighborhood Park',
+        category: 'social',
+        body: `${fHang.name} texted asking if you’re free to grab iced coffee, walk the greenbelt, and catch up away from street noise.`,
+        quote: 'We never just kick it anymore. Come ride shotgun for an hour.',
+        speakerNpcId: fHang.id,
+        speakerName: fHang.name,
+        choices: [
+          { id: 'hang', label: 'Spend the Afternoon Together', preview: '+22 bond · -16 stress · +10 fresh', risk: 'low' },
+          { id: 'treat', label: 'Pay for Coffee & Lunch (-$25)', preview: '+30 bond · +10 karma · -14 stress', risk: 'low' },
+          { id: 'raincheck', label: 'Raincheck Till Next Week', preview: '+4 bond · quick call', risk: 'low' },
+        ],
+      }, 5);
+    }
+
+    if (homies.length > 0) {
+      const hHang = pick(homies, rng);
+      push(2.5, {
+        id: `auto_homie_hangout_${state.turn}`,
+        templateId: 'auto_homie_hangout',
+        title: `${hHang.name} Texts to Link Up`,
+        location: 'Streetball Court',
+        category: 'social',
+        body: `${hHang.name} hit your phone with two words — "hoop & diner?" The weather’s finally clean and nobody’s looking for static tonight.`,
+        quote: 'Pull up to the court, loser buys fries.',
+        speakerNpcId: hHang.id,
+        speakerName: hHang.name,
+        choices: [
+          { id: 'hoop', label: 'Pull Up & Run Games', preview: '+20 bond · -16 stress · +8 clout', risk: 'low' },
+          { id: 'diner', label: 'Split Late-Night Diner (-$20)', preview: '+26 bond · +24 food · -18 stress', risk: 'low' },
+          { id: 'cruising', label: 'Cruise & Blast Music', preview: '+16 bond · -14 stress · +6 fresh', risk: 'low' },
+        ],
+      }, 4);
+
+      const hGift = pick(homies, rng);
+      push(2.1, {
+        id: `auto_homie_gift_${state.turn}`,
+        templateId: 'auto_homie_gift',
+        title: `${hGift.name} Looks Out for You`,
+        location: tileLabel,
+        category: 'social',
+        body: `${hGift.name} swung by with an extra takeout box, a fresh fitted cap, and $45 they owed from last summer — unprompted.`,
+        quote: 'You always held it down for me. My turn.',
+        speakerNpcId: hGift.id,
+        speakerName: hGift.name,
+        choices: [
+          { id: 'accept', label: 'Appreciate It & Dap Up', preview: '+$45 · +20 food · +20 bond', risk: 'low' },
+          { id: 'refuse_cash', label: 'Keep Food, Tell Em Keep Cash', preview: '+28 bond · +10 karma', risk: 'low' },
+          { id: 'buy_drinks', label: 'Grab Drinks Next Round (-$20)', preview: '+30 bond · +6 clout · -12 stress', risk: 'low' },
+        ],
+      }, 6);
+    }
+
+    if (committed && committed.bond >= 10 && !sideAffair) {
+      push(2.2, {
+        id: `auto_partner_date_${state.turn}`,
+        templateId: 'auto_partner_date',
+        title: `${committed.name} Planned a Surprise Date`,
+        location: 'Downtown Lounge',
+        category: 'social',
+        body: `${committed.name} booked a corner booth, dressed up sharp, and brought a small wrapped box just to celebrate making it through another month together.`,
+        quote: 'Put your phone face-down tonight. It’s just us.',
+        speakerNpcId: committed.id,
+        speakerName: committed.name,
+        choices: [
+          { id: 'all_out', label: 'Go All Out & Enjoy It', preview: '+28 romance · +22 bond · -22 stress', risk: 'low' },
+          { id: 'cozy', label: 'Takeout & Movie Night In', preview: '+22 romance · +18 food · -20 stress', risk: 'low' },
+          { id: 'flowers', label: 'Stop for Flowers First (-$35)', preview: '+36 romance · +28 bond · +8 karma', risk: 'low' },
+        ],
+      }, 5);
+    }
+
+    if (state.month === 1 && (warmFam.length > 0 || homies.length > 0 || committed)) {
+      const host = committed ?? warmFam[0] ?? homies[0];
+      push(3.8, {
+        id: `auto_birthday_love_${state.turn}`,
+        templateId: 'auto_birthday_love',
+        title: `Birthday Surprise (${p.ageYears} Years Old!)`,
+        location: 'Home',
+        category: 'milestone',
+        body: `You walked in to balloons on the ceiling, a store-bought cake with your name on it, and everybody dropping cards and envelopes on the counter.`,
+        quote: 'Make a real wish this year — you deserve a good one.',
+        speakerNpcId: host?.id,
+        speakerName: host?.name ?? 'Loved Ones',
+        choices: [
+          { id: 'family_party', label: 'Celebrate With Everyone', preview: '+$85 gifts · +22 bond · -20 stress', risk: 'low' },
+          { id: 'homie_night', label: 'Hit the Town With Crew', preview: '+$45 · +16 clout · -16 stress', risk: 'low' },
+          { id: 'chill_day', label: 'Peaceful Day & Good Sleep', preview: '+24 hp · -24 stress · +15 fresh', risk: 'low' },
+        ],
+      }, 10);
+    }
+
+    push(p.karma >= 5 ? 2.2 : 1.5, {
+      id: `auto_community_win_${state.turn}`,
+      templateId: 'auto_community_win',
+      title: 'Block Shows You Love',
+      location: tileLabel,
+      category: 'life',
+      body: 'The barber waved off your fee and the corner store clerk tossed an extra cold drink in your bag — folks around here remember who treats people right.',
+      quote: 'Your money’s no good today. Keep doing your thing.',
+      speakerName: 'Neighborhood',
+      choices: [
+        { id: 'thank', label: 'Thank Them & Enjoy the Day', preview: '+24 food · +16 fresh · -14 stress', risk: 'low' },
+        { id: 'pay_forward', label: 'Pay Next Kid’s Meal (-$20)', preview: '+18 karma · +10 clout · -10 stress', risk: 'low' },
+        { id: 'shoutout', label: 'Shout Them Out on the Block', preview: '+12 clout · +10 karma', risk: 'low' },
+      ],
+    }, 6);
+
+    push(1.7, {
+      id: `auto_good_vibe_day_${state.turn}`,
+      templateId: 'auto_good_vibe_day',
+      title: 'Everything Hits Green Lights',
+      location: tileLabel,
+      category: 'money',
+      body: 'Found forty-five crumpled inside an old coat pocket, hit a $60 scratch-off at the counter, and caught zero traffic or drama all afternoon.',
+      quote: 'Sometimes the city actually lets you breathe.',
+      speakerName: 'Good Day',
+      choices: [
+        { id: 'treat', label: 'Pocket Cash & Unwind', preview: '+$65 · -18 stress · +12 hp', risk: 'low' },
+        { id: 'save', label: 'Stash Straight in Bank (+$85)', preview: '+$85 bank · -12 stress', risk: 'low' },
+        { id: 'donate', label: 'Tip Local Pantry ($20)', preview: '+$45 · +14 karma · -14 stress', risk: 'low' },
+      ],
+    }, 6);
   }
 
   if (candidates.length === 0) return null;
@@ -1519,6 +1771,268 @@ export function resolveWorldDramaChoice(
       if (sp && sp.age >= 13) p.heat = clamp(p.heat + 6, 0, 100);
       deltas.push({ label: '-12 bond', tone: 'neg' });
       return `${sp?.name ?? 'Your kid'} slammed the bedroom door and texted older kids down the block.`;
+    }
+
+    case 'auto_prison_care_pkg': {
+      const pr = next.prison;
+      if (!pr) return 'Mail room closed cleanly.';
+      if (choiceId === 'share') {
+        pr.cellmateBond = clamp(pr.cellmateBond + 18, -100, 100);
+        p.stress = clamp(p.stress - 12, 0, 100);
+        p.karma = clamp((p.karma ?? 0) + 6, -100, 100);
+        p.food = clamp(p.food + 12, 0, 100);
+        deltas.push({ label: '+18 mate bond', tone: 'pos' }, { label: '-12 stress', tone: 'pos' });
+        return 'Split the honey buns and coffee packs across the bunk—made a solid ally in Pod B.';
+      }
+      pr.commissaryBalance += 25;
+      p.food = clamp(p.food + 18, 0, 100);
+      p.stress = clamp(p.stress - 16, 0, 100);
+      deltas.push({ label: '+$25 comm', tone: 'pos' }, { label: '+18 food', tone: 'pos' }, { label: '-16 stress', tone: 'pos' });
+      return 'Read every card twice before lights out. Warm socks and snacks changed the whole week.';
+    }
+
+    case 'auto_prison_hoops': {
+      const pr = next.prison;
+      if (!pr) return 'Whistle called yard in.';
+      if (choiceId === 'cards') {
+        if (pr) pr.cellmateBond = clamp(pr.cellmateBond + 14, -100, 100);
+        p.stress = clamp(p.stress - 14, 0, 100);
+        deltas.push({ label: '+14 mate bond', tone: 'pos' }, { label: '-14 stress', tone: 'pos' });
+        return 'Ran three straight spades books laughing till guards blinked the lights.';
+      }
+      p.clout += 8;
+      p.stress = clamp(p.stress - 16, 0, 100);
+      if (pr) pr.goodBehavior = clamp(pr.goodBehavior + 4, 0, 100);
+      deltas.push({ label: '+8 clout', tone: 'gold' }, { label: '-16 stress', tone: 'pos' });
+      return 'Hit the game-winning pull-up jumper on the concrete court—earned clean respect across the pod.';
+    }
+
+    case 'auto_fam_gift': {
+      if (choiceId.startsWith('keep_')) {
+        const [, , freshStr] = choiceId.split('_');
+        const freshGain = Number(freshStr) || 14;
+        p.fresh = clamp(p.fresh + freshGain, 0, 100);
+        p.stress = clamp(p.stress - 14, 0, 100);
+        p.clout += 4;
+        if (sp) sp.bond = clamp(sp.bond + 22, -100, 100);
+        deltas.push({ label: `+${freshGain} fresh`, tone: 'pos' }, { label: '+22 bond', tone: 'pos' }, { label: '-14 stress', tone: 'pos' });
+        return `${sp?.name ?? 'Family'} beamed seeing how hyped you were—felt genuinely looked out for.`;
+      }
+      if (choiceId === 'share_back') {
+        const paid = Math.min(p.cash, 30);
+        p.cash -= paid;
+        p.karma = clamp((p.karma ?? 0) + 12, -100, 100);
+        p.stress = clamp(p.stress - 12, 0, 100);
+        if (sp) sp.bond = clamp(sp.bond + 30, -100, 100);
+        deltas.push({ label: `-$${paid}`, tone: 'neg' }, { label: '+30 bond', tone: 'pos' }, { label: '+12 karma', tone: 'blue' });
+        return `Treated ${sp?.name ?? 'them'} to hot plates down the block—best mood they’ve been in all month.`;
+      }
+      const cashAmt = Number(choiceId.split('_')[2]) || 85;
+      p.cash += cashAmt;
+      if (sp) sp.bond = clamp(sp.bond - 6, -100, 100);
+      deltas.push({ label: `+$${cashAmt}`, tone: 'pos' }, { label: '-6 bond', tone: 'neutral' });
+      return `Swapped the gift back at the counter for $${cashAmt} cash—a little awkward, though pockets feel thicker.`;
+    }
+
+    case 'auto_fam_dinner': {
+      if (choiceId === 'bring_dessert') {
+        const paid = Math.min(p.cash, 25);
+        p.cash -= paid;
+        p.food = clamp(p.food + 24, 0, 100);
+        p.karma = clamp((p.karma ?? 0) + 12, -100, 100);
+        p.stress = clamp(p.stress - 16, 0, 100);
+        if (sp) sp.bond = clamp(sp.bond + 30, -100, 100);
+        deltas.push({ label: '+30 bond', tone: 'pos' }, { label: '+24 food', tone: 'pos' }, { label: '+12 karma', tone: 'blue' });
+        return 'Everyone cheered when the peach cobbler hit the table—left with two foil plates for the week.';
+      }
+      if (choiceId === 'help_clean') {
+        p.food = clamp(p.food + 28, 0, 100);
+        p.stress = clamp(p.stress - 18, 0, 100);
+        p.karma = clamp((p.karma ?? 0) + 8, -100, 100);
+        if (sp) sp.bond = clamp(sp.bond + 22, -100, 100);
+        deltas.push({ label: '+28 food', tone: 'pos' }, { label: '+22 bond', tone: 'pos' }, { label: '-18 stress', tone: 'pos' });
+        return 'Washed dishes while trading old family stories—didn’t think about a single street worry all night.';
+      }
+      p.food = clamp(p.food + 24, 0, 100);
+      p.stress = clamp(p.stress - 14, 0, 100);
+      if (sp) sp.bond = clamp(sp.bond + 14, -100, 100);
+      deltas.push({ label: '+24 food', tone: 'pos' }, { label: '+14 bond', tone: 'pos' }, { label: '-14 stress', tone: 'pos' });
+      return 'Kicked back on the couch full as hell watching the late game.';
+    }
+
+    case 'auto_fam_hangout': {
+      if (choiceId === 'treat') {
+        const paid = Math.min(p.cash, 25);
+        p.cash -= paid;
+        p.karma = clamp((p.karma ?? 0) + 10, -100, 100);
+        p.stress = clamp(p.stress - 14, 0, 100);
+        if (sp) sp.bond = clamp(sp.bond + 30, -100, 100);
+        deltas.push({ label: '+30 bond', tone: 'pos' }, { label: '+10 karma', tone: 'blue' }, { label: '-14 stress', tone: 'pos' });
+        return `Picked up coffee and sandwiches—${sp?.name ?? 'they'} talked about how proud they are of you.`;
+      }
+      if (choiceId === 'raincheck') {
+        if (sp) sp.bond = clamp(sp.bond + 4, -100, 100);
+        deltas.push({ label: '+4 bond', tone: 'pos' });
+        return 'Sent a warm voice note promising to catch up next weekend.';
+      }
+      p.stress = clamp(p.stress - 16, 0, 100);
+      p.fresh = clamp(p.fresh + 10, 0, 100);
+      if (sp) sp.bond = clamp(sp.bond + 22, -100, 100);
+      deltas.push({ label: '+22 bond', tone: 'pos' }, { label: '-16 stress', tone: 'pos' }, { label: '+10 fresh', tone: 'pos' });
+      return 'Walked two peaceful laps around the park pond catching up properly.';
+    }
+
+    case 'auto_homie_hangout': {
+      if (choiceId === 'diner') {
+        const paid = Math.min(p.cash, 20);
+        p.cash -= paid;
+        p.food = clamp(p.food + 24, 0, 100);
+        p.stress = clamp(p.stress - 18, 0, 100);
+        if (sp) sp.bond = clamp(sp.bond + 26, -100, 100);
+        deltas.push({ label: '+26 bond', tone: 'pos' }, { label: '+24 food', tone: 'pos' }, { label: '-18 stress', tone: 'pos' });
+        return `Closed down the diner booth laughing over fries and milkshakes with ${sp?.name ?? 'the homie'}.`;
+      }
+      if (choiceId === 'cruising') {
+        p.stress = clamp(p.stress - 14, 0, 100);
+        p.fresh = clamp(p.fresh + 6, 0, 100);
+        if (sp) sp.bond = clamp(sp.bond + 16, -100, 100);
+        deltas.push({ label: '+16 bond', tone: 'pos' }, { label: '-14 stress', tone: 'pos' });
+        return 'Windows down, music loud, cruising the riverfront with zero stress.';
+      }
+      p.clout += 8;
+      p.stress = clamp(p.stress - 16, 0, 100);
+      p.hp = clamp(p.hp + 6, 0, p.maxHp);
+      if (sp) sp.bond = clamp(sp.bond + 20, -100, 100);
+      deltas.push({ label: '+20 bond', tone: 'pos' }, { label: '-16 stress', tone: 'pos' }, { label: '+8 clout', tone: 'gold' });
+      return `Ran pickup games till streetlights kicked on—${sp?.name ?? 'they'} respected the hustle.`;
+    }
+
+    case 'auto_homie_gift': {
+      if (choiceId === 'refuse_cash') {
+        p.food = clamp(p.food + 20, 0, 100);
+        p.karma = clamp((p.karma ?? 0) + 10, -100, 100);
+        if (sp) sp.bond = clamp(sp.bond + 28, -100, 100);
+        deltas.push({ label: '+28 bond', tone: 'pos' }, { label: '+10 karma', tone: 'blue' });
+        return 'Kept the food box and waved off the bills—real loyalty moves both ways.';
+      }
+      if (choiceId === 'buy_drinks') {
+        const paid = Math.min(p.cash, 20);
+        p.cash -= paid;
+        p.clout += 6;
+        p.stress = clamp(p.stress - 12, 0, 100);
+        if (sp) sp.bond = clamp(sp.bond + 30, -100, 100);
+        deltas.push({ label: '+30 bond', tone: 'pos' }, { label: '+6 clout', tone: 'gold' });
+        return 'Covered the next round and capped off a genuinely solid evening.';
+      }
+      p.cash += 45;
+      p.food = clamp(p.food + 20, 0, 100);
+      p.stress = clamp(p.stress - 12, 0, 100);
+      if (sp) sp.bond = clamp(sp.bond + 20, -100, 100);
+      deltas.push({ label: '+$45', tone: 'pos' }, { label: '+20 food', tone: 'pos' }, { label: '+20 bond', tone: 'pos' });
+      return `Took the plate, cap, and forty-five crisp bills—nice to remember who’s really in your corner.`;
+    }
+
+    case 'auto_partner_date': {
+      if (choiceId === 'flowers') {
+        const paid = Math.min(p.cash, 35);
+        p.cash -= paid;
+        p.karma = clamp((p.karma ?? 0) + 8, -100, 100);
+        p.stress = clamp(p.stress - 22, 0, 100);
+        if (sp) {
+          sp.bond = clamp(sp.bond + 28, -100, 100);
+          sp.romance = clamp(sp.romance + 36, 0, 100);
+          sp.suspicion = Math.max(0, (sp.suspicion ?? 0) - 20);
+        }
+        deltas.push({ label: '+36 romance', tone: 'pos' }, { label: '+28 bond', tone: 'pos' }, { label: '-22 stress', tone: 'pos' });
+        return `${sp?.name ?? 'Your partner'} lit up the second you stepped through the door with fresh flowers.`;
+      }
+      if (choiceId === 'cozy') {
+        p.food = clamp(p.food + 18, 0, 100);
+        p.stress = clamp(p.stress - 20, 0, 100);
+        if (sp) {
+          sp.bond = clamp(sp.bond + 18, -100, 100);
+          sp.romance = clamp(sp.romance + 22, 0, 100);
+        }
+        deltas.push({ label: '+22 romance', tone: 'pos' }, { label: '+18 food', tone: 'pos' }, { label: '-20 stress', tone: 'pos' });
+        return 'Takeout boxes, blankets, and zero drama—slept better than you have in months.';
+      }
+      p.stress = clamp(p.stress - 22, 0, 100);
+      p.fresh = clamp(p.fresh + 12, 0, 100);
+      if (sp) {
+        sp.bond = clamp(sp.bond + 22, -100, 100);
+        sp.romance = clamp(sp.romance + 28, 0, 100);
+        sp.suspicion = Math.max(0, (sp.suspicion ?? 0) - 15);
+      }
+      deltas.push({ label: '+28 romance', tone: 'pos' }, { label: '+22 bond', tone: 'pos' }, { label: '-22 stress', tone: 'pos' });
+      return `Spent the whole night laughing over dessert and remembering why you two click.`;
+    }
+
+    case 'auto_birthday_love': {
+      if (choiceId === 'homie_night') {
+        p.cash += 45;
+        p.clout += 16;
+        p.stress = clamp(p.stress - 16, 0, 100);
+        if (sp) sp.bond = clamp(sp.bond + 16, -100, 100);
+        deltas.push({ label: '+$45', tone: 'pos' }, { label: '+16 clout', tone: 'gold' }, { label: '-16 stress', tone: 'pos' });
+        return 'Turned the block up right for your birthday without a single bad incident.';
+      }
+      if (choiceId === 'chill_day') {
+        p.hp = clamp(p.hp + 24, 0, p.maxHp);
+        p.stress = clamp(p.stress - 24, 0, 100);
+        p.fresh = clamp(p.fresh + 15, 0, 100);
+        deltas.push({ label: '+24 hp', tone: 'pos' }, { label: '-24 stress', tone: 'pos' }, { label: '+15 fresh', tone: 'pos' });
+        return 'Ate cake at noon, silenced notifications, and gave yourself a real reset.';
+      }
+      p.cash += 85;
+      p.stress = clamp(p.stress - 20, 0, 100);
+      p.karma = clamp((p.karma ?? 0) + 10, -100, 100);
+      if (sp) sp.bond = clamp(sp.bond + 22, -100, 100);
+      deltas.push({ label: '+$85 gifts', tone: 'pos' }, { label: '+22 bond', tone: 'pos' }, { label: '-20 stress', tone: 'pos' });
+      return 'Opened envelopes, blew out every candle, and felt surrounded by genuine love.';
+    }
+
+    case 'auto_community_win': {
+      if (choiceId === 'pay_forward') {
+        const paid = Math.min(p.cash, 20);
+        p.cash -= paid;
+        p.karma = clamp((p.karma ?? 0) + 18, -100, 100);
+        p.clout += 10;
+        p.stress = clamp(p.stress - 10, 0, 100);
+        deltas.push({ label: '+18 karma', tone: 'blue' }, { label: '+10 clout', tone: 'gold' });
+        return 'Paid for a young kid’s lunch behind you—whole counter smiled wide.';
+      }
+      if (choiceId === 'shoutout') {
+        p.clout += 12;
+        p.karma = clamp((p.karma ?? 0) + 10, -100, 100);
+        deltas.push({ label: '+12 clout', tone: 'gold' }, { label: '+10 karma', tone: 'blue' });
+        return 'Brought them extra business all week and cemented neighborhood respect.';
+      }
+      p.food = clamp(p.food + 24, 0, 100);
+      p.fresh = clamp(p.fresh + 16, 0, 100);
+      p.stress = clamp(p.stress - 14, 0, 100);
+      deltas.push({ label: '+24 food', tone: 'pos' }, { label: '+16 fresh', tone: 'pos' }, { label: '-14 stress', tone: 'pos' });
+      return 'Walked down the avenue feeling sharp, fed, and genuinely appreciated.';
+    }
+
+    case 'auto_good_vibe_day': {
+      if (choiceId === 'save') {
+        p.bank += 85;
+        p.stress = clamp(p.stress - 12, 0, 100);
+        deltas.push({ label: '+$85 bank', tone: 'pos' }, { label: '-12 stress', tone: 'pos' });
+        return 'Dropped the whole windfall straight into savings for a rainy month.';
+      }
+      if (choiceId === 'donate') {
+        p.cash += 45;
+        p.karma = clamp((p.karma ?? 0) + 14, -100, 100);
+        p.stress = clamp(p.stress - 14, 0, 100);
+        deltas.push({ label: '+$45', tone: 'pos' }, { label: '+14 karma', tone: 'blue' });
+        return 'Kept forty-five and passed twenty to the neighborhood pantry—karma beaming.';
+      }
+      p.cash += 65;
+      p.hp = clamp(p.hp + 12, 0, p.maxHp);
+      p.stress = clamp(p.stress - 18, 0, 100);
+      deltas.push({ label: '+$65', tone: 'pos' }, { label: '-18 stress', tone: 'pos' }, { label: '+12 hp', tone: 'pos' });
+      return 'Zero drama, clean skies, and sixty-five extra bills in your pocket.';
     }
 
     default:

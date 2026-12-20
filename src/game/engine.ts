@@ -35,18 +35,38 @@ import {
 import { ensureGangRoster } from './gangOps';
 import {
   generateProceduralCity,
+  getAdjacentGangs,
   getBorderTiles,
+  getContestedBorderTiles,
   getDistrict,
   getFallbackHomeTileId,
+  getGangBorderTiles,
+  getGangTurfTiles,
   getNeighbors,
   getPoiTile,
   getTile,
+  getTurfValueScore,
 } from './cityGenerator';
+import { exportGangPoliticsJson, getGangPoliticsSummary, hydrateGangPolitics } from './gangPolitics';
 import { addHealthCondition, defaultSkills, ensureLifeFields, getPrimaryCommittedPartner, tickAgingBillsAndHealth } from './lifeSim';
 import { ALL_PLUGINS, isPluginActive, runTurnPlugins } from './plugins';
 import { resolveWorldDramaChoice, seedAllGangNpcs, tickLivingGangWars } from './worldDrama';
 
-export { getTile, getNeighbors, getDistrict, getBorderTiles, getPoiTile, getFallbackHomeTileId };
+export {
+  getTile,
+  getNeighbors,
+  getDistrict,
+  getBorderTiles,
+  getPoiTile,
+  getFallbackHomeTileId,
+  getGangTurfTiles,
+  getGangBorderTiles,
+  getContestedBorderTiles,
+  getAdjacentGangs,
+  getTurfValueScore,
+  getGangPoliticsSummary,
+  exportGangPoliticsJson,
+};
 import type {
   FacialHair,
   FeedCategory,
@@ -471,6 +491,8 @@ export function createNewGameState(seed?: number, customCityName?: string, custo
       name: customCityName?.trim() || pick(CITY_NAME_PRESETS, rng),
       seed: worldSeed,
       gridSize: generated.gridSize,
+      geographyType: generated.geographyLabel,
+      waterName: generated.waterName,
       economy: 58,
       heatLevel: 20,
       bankApyPct: openerNews.modifier === 'rate_hike' ? 3 : 1,
@@ -580,10 +602,12 @@ export function createNewGameState(seed?: number, customCityName?: string, custo
     pendingAmbush: null,
     pendingEncounter: null,
     eventCooldowns: {},
+    gangPoliticsLog: [],
     banners: [],
     lastSavedAt: null,
   };
-  return seedAllGangNpcs(initial, createNpc, 3);
+  const seeded = seedAllGangNpcs(initial, createNpc, 3);
+  return hydrateGangPolitics(seeded, rng);
 }
 
 /* ============================================================================
@@ -4029,11 +4053,13 @@ export function loadSavedGame(): GameState {
       graveyard: parsed.graveyard ?? [],
       memorials: parsed.memorials ?? [],
       properties: parsed.properties ?? [],
+      gangPoliticsLog: Array.isArray(parsed.gangPoliticsLog) ? parsed.gangPoliticsLog : [],
       eventCooldowns: parsed.eventCooldowns ?? {},
       banners: [],
     };
     ensureLifeFields(assembled);
-    return seedAllGangNpcs(assembled, createNpc, 3);
+    const seeded = seedAllGangNpcs(assembled, createNpc, 3);
+    return hydrateGangPolitics(seeded, createRng(seed + 421));
   } catch {
     return createNewGameState();
   }

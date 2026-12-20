@@ -11,8 +11,19 @@ import type {
   ZoneType,
 } from './types';
 
+export type GeographyArchetype =
+  | 'horizontal_river'
+  | 'vertical_river'
+  | 'diagonal_river'
+  | 'coastal_bay'
+  | 'split_confluence'
+  | 'central_lake';
+
 export interface GeneratedCity {
   gridSize: number;
+  geographyType: GeographyArchetype;
+  geographyLabel: string;
+  waterName: string;
   tiles: Tile[];
   districts: District[];
   pois: PoiRecord[];
@@ -20,12 +31,28 @@ export interface GeneratedCity {
   homeTileId: string;
 }
 
+const GEOGRAPHY_LABELS: Record<GeographyArchetype, string> = {
+  horizontal_river: 'River Divide',
+  vertical_river: 'North-South Channel',
+  diagonal_river: 'Diagonal Crossing',
+  coastal_bay: 'Coastal Harbor',
+  split_confluence: 'Twin Fork Confluence',
+  central_lake: 'Basin Lagoon',
+};
+
 /* ============================================================================
-   DETERMINISTIC PRNG & 2D NOISE
+   DETERMINISTIC PRNG, SEED MIXING & 2D NOISE
    ============================================================================ */
 
+function mixSeed(seed: number): number {
+  let h = seed >>> 0;
+  h = Math.imul(h ^ (h >>> 16), 0x85ebca6b) >>> 0;
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35) >>> 0;
+  return ((h ^ (h >>> 16)) >>> 0) || 0x9e3779b9;
+}
+
 function createSeededRng(seed: number): () => number {
-  let s = (seed >>> 0) || 1337;
+  let s = mixSeed(seed);
   return () => {
     s = (s + 0x6d2b79f5) >>> 0;
     let t = Math.imul(s ^ (s >>> 15), 1 | s);
@@ -65,8 +92,8 @@ function valueNoise2d(seed: number, x: number, y: number): number {
 function fbm2d(seed: number, x: number, y: number): number {
   return (
     valueNoise2d(seed, x, y) * 0.6 +
-    valueNoise2d(seed + 101, x * 2, y * 2) * 0.28 +
-    valueNoise2d(seed + 211, x * 4, y * 4) * 0.12
+    valueNoise2d(mixSeed(seed + 101), x * 2, y * 2) * 0.28 +
+    valueNoise2d(mixSeed(seed + 211), x * 4, y * 4) * 0.12
   );
 }
 
@@ -78,11 +105,23 @@ function pick<T>(arr: T[], rng: () => number): T {
   return arr[Math.floor(rng() * arr.length)];
 }
 
+function shuffle<T>(arr: T[], rng: () => number): T[] {
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
 /* ============================================================================
-   PUBLIC SPATIAL & DISTRICT HELPER API
+   PUBLIC SPATIAL, DISTRICT & GANG TURF HELPER API
    ============================================================================ */
 
-function resolveTilesAndSize(gridOrState: GameState | Tile[], explicitSize?: number): { tiles: Tile[]; size: number } {
+function resolveTilesAndSize(
+  gridOrState: GameState | Tile[],
+  explicitSize?: number
+): { tiles: Tile[]; size: number } {
   if (Array.isArray(gridOrState)) {
     const inferred = explicitSize ?? Math.max(1, Math.round(Math.sqrt(gridOrState.length)));
     return { tiles: gridOrState, size: inferred };
@@ -144,7 +183,7 @@ export function getDistrict(state: GameState, districtId: string): District | nu
 }
 
 export function getBorderTiles(gridOrState: GameState | Tile[], districtId: string): Tile[] {
-  const { tiles, size } = resolveTilesAndSize(gridOrState);
+  const { tiles } = resolveTilesAndSize(gridOrState);
   const out: Tile[] = [];
   for (const t of tiles) {
     if (t.districtId !== districtId) continue;
@@ -152,9 +191,87 @@ export function getBorderTiles(gridOrState: GameState | Tile[], districtId: stri
     const touchesOther = nbrs.length < 4 || nbrs.some((n) => n.districtId !== districtId || n.isWater);
     if (touchesOther) out.push(t);
   }
-  // Suppress unused warning on size if needed
-  void size;
   return out;
+}
+
+/** Returns all tiles currently owned by a gang (turfOwnerId === gangId). */
+export function getGangTurfTiles(gridOrState: GameState | Tile[], gangId: GangId): Tile[] {
+  const { tiles } = resolveTilesAndSize(gridOrState);
+  return tiles.filter((t) => (t.turfOwnerId ?? t.gangId) === gangId);
+}
+
+/** Returns turf tiles belonging to gangId that touch another gang, neutral block, road frontier, or water edge. */
+export function getGangBorderTiles(gridOrState: GameState | Tile[], gangId: GangId): Tile[] {
+  const { tiles } = resolveTilesAndSize(gridOrState);
+  return tiles.filter((t) => {
+    if ((t.turfOwnerId ?? t.gangId) !== gangId) return false;
+    const nbrs = getNeighbors(tiles, t.col, t.row, false);
+    return nbrs.some((n) => {
+      const nOwner = n.turfOwnerId ?? n.gangId ?? null;
+      return !n.isWater && nOwner !== gangId;
+    });
+  });
+}
+
+/** Returns turf tiles sitting within 1–2 steps of a rival crew's territory — natural turf-war flashpoints. */
+export function getContestedBorderTiles(gridOrState: GameState | Tile[]): Tile[] {
+  const { tiles } = resolveTilesAndSize(gridOrState);
+  return tiles.filter((t) => {
+    const owner = t.turfOwnerId ?? t.gangId ?? null;
+    if (!owner || t.isWater || t.isRoad) return false;
+    const near = getNeighbors(tiles, t.col, t.row, true);
+    if (near.some((n) => {
+      const no = n.turfOwnerId ?? n.gangId ?? null;
+      return no !== null && no !== owner;
+    })) {
+      return true;
+    }
+    // Also detect across a 1-tile road street divider
+    const dirs = [
+      [2, 0],
+      [-2, 0],
+      [0, 2],
+      [0, -2],
+    ];
+    return dirs.some(([dc, dr]) => {
+      const across = getTile(tiles, t.col + dc, t.row + dr);
+      const ao = across?.turfOwnerId ?? across?.gangId ?? null;
+      return ao !== null && ao !== owner;
+    });
+  });
+}
+
+/** Returns rival GangIds sharing a direct or across-street border with gangId. */
+export function getAdjacentGangs(gridOrState: GameState | Tile[], gangId: GangId): GangId[] {
+  const { tiles } = resolveTilesAndSize(gridOrState);
+  const rivals = new Set<GangId>();
+  const myTiles = getGangTurfTiles(tiles, gangId);
+  const offsets = [
+    [1, 0], [-1, 0], [0, 1], [0, -1],
+    [2, 0], [-2, 0], [0, 2], [0, -2],
+  ];
+  for (const t of myTiles) {
+    for (const [dc, dr] of offsets) {
+      const nbr = getTile(tiles, t.col + dc, t.row + dr);
+      const other = nbr?.turfOwnerId ?? nbr?.gangId ?? null;
+      if (other && other !== gangId) rivals.add(other);
+    }
+  }
+  return Array.from(rivals);
+}
+
+/** Strategic turf value heuristic (0..100) for upcoming dynamic gang war AI & raid targeting. */
+export function getTurfValueScore(tile: Tile): number {
+  if (tile.isWater || tile.isRoad) return 0;
+  let score = tile.footTraffic * 0.35 + tile.rep * 0.55 + Math.round((tile.rent || 0) * 0.25);
+  if (tile.poiType === 'stash_house' || tile.poiType === 'warehouse' || tile.poiType === 'dock') score += 32;
+  else if (tile.poiType === 'liquor' || tile.poiType === 'bar' || tile.poiType === 'corner' || tile.poiType === 'pawn') score += 24;
+  else if (tile.poiType === 'strip_mall' || tile.poiType === 'autoshop' || tile.poiType === 'studio' || tile.poiType === 'factory') score += 28;
+  else if (tile.poiType === 'diner' || tile.poiType === 'laundromat' || tile.poiType === 'gas_station') score += 18;
+  else if (tile.poiType === 'precinct' || tile.poiType === 'courthouse' || tile.poiType === 'bank' || tile.poiType === 'home') return 0;
+  if (tile.zoneType === 'commercial' || tile.zoneType === 'projects') score += 12;
+  if (tile.zoneType === 'waterfront' || tile.zoneType === 'industrial') score += 10;
+  return clamp(Math.round(score), 5, 100);
 }
 
 export function getFallbackHomeTileId(state: GameState): string {
@@ -178,31 +295,72 @@ export function getPoiTile(state: GameState, poiType: PoiType): Tile | undefined
 }
 
 /* ============================================================================
-   5-PASS PROCEDURAL CITY PIPELINE
+   PROCEDURAL NAMING POOLS
    ============================================================================ */
 
-interface DistrictSeedSpec {
-  id: string;
-  name: string;
-  zoneType: ZoneType;
-  nx: number; // 0..1 normalized coord
-  ny: number;
-  weight: number;
-}
+const WATER_NAMES_RIVER = [
+  'Marrow River',
+  'Caldera Channel',
+  'Redbank River',
+  'Ironwood Slough',
+  'St. Jude Canal',
+  'Blackwater Creek',
+  'Verona River',
+  'Copper Run',
+  'Sable Waterway',
+  'Oakhaven River',
+];
 
-const DISTRICT_TEMPLATES: DistrictSeedSpec[] = [
-  { id: 'dist_projects_west', name: 'Oak Ct Projects', zoneType: 'projects', nx: 0.16, ny: 0.18, weight: 1.0 },
-  { id: 'dist_projects_south', name: 'Marrow Concrete Tiers', zoneType: 'projects', nx: 0.14, ny: 0.50, weight: 0.92 },
-  { id: 'dist_hood_north', name: 'Brick Row Flats', zoneType: 'hood', nx: 0.36, ny: 0.16, weight: 1.0 },
-  { id: 'dist_hood_low', name: 'Ash Walk Stoops', zoneType: 'hood', nx: 0.25, ny: 0.78, weight: 0.98 },
-  { id: 'dist_park_central', name: 'Willow Greenbelt', zoneType: 'park', nx: 0.52, ny: 0.20, weight: 0.85 },
-  { id: 'dist_comm_strip', name: '4th Ave Market Strip', zoneType: 'commercial', nx: 0.40, ny: 0.45, weight: 1.08 },
-  { id: 'dist_comm_canal', name: 'Canal Corridor', zoneType: 'commercial', nx: 0.56, ny: 0.58, weight: 0.96 },
-  { id: 'dist_downtown_core', name: 'Civic Financial Core', zoneType: 'downtown', nx: 0.74, ny: 0.30, weight: 1.12 },
-  { id: 'dist_downtown_mid', name: 'Midtown Glass Exchange', zoneType: 'downtown', nx: 0.84, ny: 0.52, weight: 0.98 },
-  { id: 'dist_industrial_yard', name: 'Marrow Freight & Mills', zoneType: 'industrial', nx: 0.56, ny: 0.84, weight: 1.04 },
-  { id: 'dist_suburbs_north', name: 'Cedar Ridge Estates', zoneType: 'suburbs', nx: 0.87, ny: 0.14, weight: 0.95 },
-  { id: 'dist_suburbs_south', name: 'Ridgecrest Cul-de-Sacs', zoneType: 'suburbs', nx: 0.84, ny: 0.85, weight: 1.06 },
+const WATER_NAMES_BAY = [
+  'Harbor Bay',
+  'Halcyon Sound',
+  'Mariner Cove',
+  'Cypress Bay',
+  'Pelican Basin',
+  'Bayside Reach',
+  'Saltwind Harbor',
+  'Anchorage Lagoon',
+];
+
+const WATER_NAMES_POND = [
+  'Willow Pond',
+  'Mirror Basin',
+  'Duckweed Pond',
+  'Cedar Reflections',
+  'Meadow Lagoon',
+];
+
+const DISTRICT_PREFIXES: Record<ZoneType, string[]> = {
+  downtown: ['Civic', 'Grand', 'Vanguard', 'Metro', 'Harbor', 'Beacon', 'Sterling', 'Capital', 'Summit', 'Atlas'],
+  commercial: ['4th Ave', 'Mercer', 'Broad St', 'Canal', 'Midtown', 'Arcade', 'Junction', 'Beacon', 'Union', 'Market'],
+  projects: ['Oak Ct', 'Bramwell', 'Kensington', 'Cinder', 'Lowline', 'Stonybrook', 'Tanner', 'Grove', 'Redbrick', 'Alder'],
+  hood: ['Brick Row', 'Ash Walk', 'Linden', 'Elmhurst', 'Sycamore', 'Walnut', 'Magnolia', 'Hollis', 'Marlow', 'Burnside'],
+  suburbs: ['Cedar Ridge', 'Ridgecrest', 'Birchwood', 'Fairview', 'Maple Hill', 'Oakmeadow', 'Westbrook', 'Hawthorne', 'Briarcliff', 'Suncrest'],
+  industrial: ['Foundry', 'Ironworks', 'Eastport', 'Bramwell', 'Creekside', 'Railhead', 'Steelton', 'Millbrook', 'Cargo', 'Smelter'],
+  waterfront: ['Harbor', 'Quayside', 'Dockside', 'Marina', 'Pierpoint', 'Seawall', 'Tidewater', 'Breakwater'],
+  park: ['Willow', 'Greenbelt', 'Emerald', 'Laurel', 'Parkview', 'Fernwood', 'Highland', 'Meadowbrook'],
+};
+
+const DISTRICT_SUFFIXES: Record<ZoneType, string[]> = {
+  downtown: ['Financial Core', 'Glass Exchange', 'Plaza', 'District', 'Skyline', 'Center'],
+  commercial: ['Market Strip', 'Corridor', 'Commons', 'Promenade', 'Crossings', 'Row'],
+  projects: ['Projects', 'Tiers', 'Homes', 'Commons', 'Terraces', 'Courts'],
+  hood: ['Flats', 'Stoops', 'Heights', 'Blocks', 'Ward', 'Corner'],
+  suburbs: ['Estates', 'Cul-de-Sacs', 'Oaks', 'Hollow', 'Knolls', 'Acres'],
+  industrial: ['Freight & Mills', 'Yards', 'Annex', 'Docks & Rail', 'Foundry', 'Works'],
+  waterfront: ['Docks', 'Slip', 'Piers', 'Quay', 'Landing'],
+  park: ['Greenbelt', 'Commons', 'Park', 'Preserve', 'Gardens'],
+};
+
+const APT_LABELS = [
+  'Oak Ct Apt 2B',
+  'Brickline Apt 3A',
+  'Linden Ct Apt 1D',
+  'Cinder Walk Apt 4B',
+  'Redbrick Apt 2F',
+  'Bramwell Apt 3C',
+  'Elmhurst Apt 2A',
+  'Tanner Block 5B',
 ];
 
 const ZONE_BUILDING_KEYS: Record<ZoneType, string[]> = {
@@ -217,19 +375,19 @@ const ZONE_BUILDING_KEYS: Record<ZoneType, string[]> = {
 };
 
 const ZONE_STREET_NAMES: Record<ZoneType, string[]> = {
-  downtown: ['Glass Exchange', 'Civic Plaza', 'Metro Tower', 'Harbor Spire', 'Exchange Ct'],
-  commercial: ['Market Strip', 'Canal Ave Shop', 'Neon Arcade', 'Midtown Mart', '4th Ave Storefront'],
-  projects: ['Oak Ct Block', 'Section-8 Tier', 'Lowline Brick', 'Cinder Walk', 'Redbrick Flats'],
-  hood: ['Brick Row', 'Ash Walk Flat', 'Stoop Rowhouse', 'Marrow Corner', 'Elm Terrace'],
-  suburbs: ['Cedar Lawn', 'Ridgecrest Dr', 'Maple Cul-de-Sac', 'Quiet Birch', 'Willow Manor'],
-  industrial: ['Freight Depot', 'Foundry Spur', 'Ironworks Shed', 'Rail Yard Lot', 'Cargo Annex'],
-  waterfront: ['Pier Slip', 'Harbor Boathouse', 'Dockside Lot', 'Container Quay', 'Canal Slip'],
-  park: ['Willow Lawn', 'Greenbelt Grove', 'Pebble Clearing', 'Oak Meadow', 'Park Commons'],
+  downtown: ['Glass Exchange', 'Civic Plaza', 'Metro Tower', 'Harbor Spire', 'Exchange Ct', 'Sterling Block'],
+  commercial: ['Market Strip', 'Canal Ave Shop', 'Neon Arcade', 'Midtown Mart', 'Storefront Row', 'Mercer Shop'],
+  projects: ['Oak Ct Block', 'Section-8 Tier', 'Lowline Brick', 'Cinder Walk', 'Redbrick Flats', 'Bramwell Tier'],
+  hood: ['Brick Row', 'Ash Walk Flat', 'Stoop Rowhouse', 'Linden Corner', 'Elm Terrace', 'Hollis Flat'],
+  suburbs: ['Cedar Lawn', 'Ridgecrest Dr', 'Maple Cul-de-Sac', 'Quiet Birch', 'Fairview Manor', 'Oakmeadow Ln'],
+  industrial: ['Freight Depot', 'Foundry Spur', 'Ironworks Shed', 'Rail Yard Lot', 'Cargo Annex', 'Steel Works'],
+  waterfront: ['Pier Slip', 'Harbor Boathouse', 'Dockside Lot', 'Container Quay', 'Canal Slip', 'Wharf Shed'],
+  park: ['Willow Lawn', 'Greenbelt Grove', 'Pebble Clearing', 'Oak Meadow', 'Park Commons', 'Fern Glade'],
 };
 
 const POI_ASSET_MAP: Record<PoiType, { assetKey: string; label: string; height: number; price: number; rent: number; owner: 'city' | null; isIndoor: boolean }> = {
   home: { assetKey: 'poi_home_apt', label: 'Oak Ct Apt 2B', height: 20, price: 0, rent: 0, owner: 'city', isIndoor: true },
-  diner: { assetKey: 'poi_restaurant_diner', label: '4th St Diner', height: 15, price: 420, rent: 78, owner: 'city', isIndoor: true },
+  diner: { assetKey: 'poi_restaurant_diner', label: 'Diner & Grill', height: 15, price: 420, rent: 78, owner: 'city', isIndoor: true },
   liquor: { assetKey: 'poi_liquor_store', label: 'Corner Liquor & Lotto', height: 14, price: 320, rent: 64, owner: null, isIndoor: true },
   bar: { assetKey: 'poi_bar_lounge', label: 'Midnight Lounge & Bar', height: 16, price: 460, rent: 88, owner: null, isIndoor: true },
   gas_station: { assetKey: 'poi_gas_station', label: 'Metro Gas & Mini-Mart', height: 11, price: 390, rent: 74, owner: null, isIndoor: true },
@@ -251,106 +409,528 @@ const POI_ASSET_MAP: Record<PoiType, { assetKey: string; label: string; height: 
   corner: { assetKey: 'poi_corner_store', label: '24/7 Corner Store', height: 13, price: 240, rent: 44, owner: null, isIndoor: true },
   dock: { assetKey: 'poi_dock_pier', label: 'Harbor Cargo Pier', height: 8, price: 410, rent: 76, owner: null, isIndoor: false },
   mansion: { assetKey: 'bldg_suburb_mansion_01', label: 'Ridgecrest Mansion', height: 22, price: 1450, rent: 245, owner: null, isIndoor: true },
-  court: { assetKey: 'env_park_court', label: 'East Elm Court', height: 3, price: 0, rent: 0, owner: 'city', isIndoor: false },
-  park: { assetKey: 'env_park_trees', label: 'Willow Park', height: 4, price: 0, rent: 0, owner: 'city', isIndoor: false },
+  court: { assetKey: 'env_park_court', label: 'Streetball Court', height: 3, price: 0, rent: 0, owner: 'city', isIndoor: false },
+  park: { assetKey: 'env_park_trees', label: 'City Park', height: 4, price: 0, rent: 0, owner: 'city', isIndoor: false },
 };
+
+/* ============================================================================
+   PASS 1 HELPER: 6 DISTINCT GEOGRAPHY ARCHETYPES
+   ============================================================================ */
+
+const ARCHETYPES: GeographyArchetype[] = [
+  'horizontal_river',
+  'vertical_river',
+  'diagonal_river',
+  'coastal_bay',
+  'split_confluence',
+  'central_lake',
+];
+
+function carveWaterGeography(
+  citySeed: number,
+  N: number,
+  rng: () => number,
+  isWater: Uint8Array,
+  waterKind: Array<'river' | 'lake' | 'pond' | null>,
+  elevation: Float32Array
+): {
+  archetype: GeographyArchetype;
+  bayCol: number;
+  bayRow: number;
+} {
+  const idxOf = (c: number, r: number) => r * N + c;
+  const archetype = pick(ARCHETYPES, rng);
+  const phase1 = rng() * Math.PI * 2;
+  const phase2 = rng() * Math.PI * 2;
+  const amp = 1.6 + rng() * 2.1;
+  const freq = 0.24 + rng() * 0.16;
+  const riverHalfWidth = 0.78 + rng() * 0.34;
+  const elevSeed = mixSeed(citySeed + 17);
+  const noiseSeedA = mixSeed(citySeed + 59);
+  const noiseSeedB = mixSeed(citySeed + 137);
+
+  let bayCol = Math.round(N * (0.28 + rng() * 0.44));
+  let bayRow = Math.round(N * (0.28 + rng() * 0.44));
+
+  for (let r = 0; r < N; r++) {
+    for (let c = 0; c < N; c++) {
+      elevation[idxOf(c, r)] = fbm2d(elevSeed, c * 0.14, r * 0.14);
+    }
+  }
+
+  if (archetype === 'horizontal_river') {
+    const baseRow = N * (0.28 + rng() * 0.44);
+    const slope = (rng() - 0.5) * 0.38;
+    const hasBay = rng() < 0.75;
+    bayCol = Math.round(N * (0.25 + rng() * 0.5));
+    const baySide = rng() < 0.5 ? 1 : -1;
+    bayRow = clamp(Math.round(baseRow + baySide * 1.4), 2, N - 3);
+
+    for (let r = 0; r < N; r++) {
+      for (let c = 0; c < N; c++) {
+        const i = idxOf(c, r);
+        const meander = Math.sin(c * freq + phase1) * amp + (fbm2d(noiseSeedA, c * 0.18, r * 0.18) - 0.5) * 2.2;
+        const riverY = baseRow + (c - N * 0.5) * slope + meander;
+        if (Math.abs(r - riverY) <= riverHalfWidth) {
+          isWater[i] = 1;
+          waterKind[i] = 'river';
+        }
+        if (hasBay) {
+          const dBay = Math.hypot((c - bayCol) * 0.85, (r - bayRow) * 1.1);
+          if (dBay <= 2.1 + rng() * 0.08 && (baySide > 0 ? r >= riverY - 0.5 : r <= riverY + 0.5)) {
+            isWater[i] = 1;
+            waterKind[i] = 'lake';
+          }
+        }
+      }
+    }
+  } else if (archetype === 'vertical_river') {
+    const baseCol = N * (0.28 + rng() * 0.44);
+    const slope = (rng() - 0.5) * 0.38;
+    const hasBay = rng() < 0.75;
+    bayRow = Math.round(N * (0.25 + rng() * 0.5));
+    const baySide = rng() < 0.5 ? 1 : -1;
+    bayCol = clamp(Math.round(baseCol + baySide * 1.4), 2, N - 3);
+
+    for (let r = 0; r < N; r++) {
+      for (let c = 0; c < N; c++) {
+        const i = idxOf(c, r);
+        const meander = Math.sin(r * freq + phase1) * amp + (fbm2d(noiseSeedA, c * 0.18, r * 0.18) - 0.5) * 2.2;
+        const riverX = baseCol + (r - N * 0.5) * slope + meander;
+        if (Math.abs(c - riverX) <= riverHalfWidth) {
+          isWater[i] = 1;
+          waterKind[i] = 'river';
+        }
+        if (hasBay) {
+          const dBay = Math.hypot((c - bayCol) * 1.1, (r - bayRow) * 0.85);
+          if (dBay <= 2.1 && (baySide > 0 ? c >= riverX - 0.5 : c <= riverX + 0.5)) {
+            isWater[i] = 1;
+            waterKind[i] = 'lake';
+          }
+        }
+      }
+    }
+  } else if (archetype === 'diagonal_river') {
+    const flip = rng() < 0.5;
+    const offset = (rng() - 0.5) * N * 0.34;
+    bayCol = clamp(Math.round(N * 0.5 + (rng() - 0.5) * N * 0.3), 3, N - 4);
+    bayRow = clamp(Math.round(N * 0.5 + (rng() - 0.5) * N * 0.3), 3, N - 4);
+
+    for (let r = 0; r < N; r++) {
+      for (let c = 0; c < N; c++) {
+        const i = idxOf(c, r);
+        const x = flip ? N - 1 - c : c;
+        const along = (x + r) * 0.5;
+        const meander = Math.sin(along * (freq * 1.15) + phase1) * amp + (fbm2d(noiseSeedA, c * 0.16, r * 0.16) - 0.5) * 2.1;
+        const dist = Math.abs((x - r) - offset + meander) / Math.SQRT2;
+        if (dist <= riverHalfWidth) {
+          isWater[i] = 1;
+          waterKind[i] = 'river';
+        }
+      }
+    }
+  } else if (archetype === 'coastal_bay') {
+    // Ocean shoreline on a random cardinal edge (N, S, E, or W) + small tidal inlet
+    const edge = pick(['north', 'south', 'east', 'west'] as const, rng);
+    const coastDepth = 2.6 + rng() * 1.8;
+    const coveCenter = N * (0.28 + rng() * 0.44);
+    const hasInlet = rng() < 0.7;
+    const inletPos = N * (0.26 + rng() * 0.48);
+
+    for (let r = 0; r < N; r++) {
+      for (let c = 0; c < N; c++) {
+        const i = idxOf(c, r);
+        const coord = edge === 'north' || edge === 'south' ? c : r;
+        const edgeDist = edge === 'north' ? r : edge === 'south' ? N - 1 - r : edge === 'west' ? c : N - 1 - c;
+        const wave =
+          Math.sin(coord * 0.32 + phase1) * 1.15 +
+          (fbm2d(noiseSeedA, c * 0.2, r * 0.2) - 0.5) * 2.2;
+        const coveBoost = Math.exp(-Math.pow((coord - coveCenter) / 4.2, 2)) * 2.1;
+        if (edgeDist <= coastDepth + wave + coveBoost) {
+          isWater[i] = 1;
+          waterKind[i] = 'lake';
+        } else if (hasInlet && edgeDist <= coastDepth + 8.5) {
+          const inletMeander = Math.sin(edgeDist * 0.45 + phase2) * 1.25;
+          if (Math.abs(coord - (inletPos + inletMeander)) <= 0.72) {
+            isWater[i] = 1;
+            waterKind[i] = 'river';
+          }
+        }
+      }
+    }
+    bayCol = edge === 'west' ? 3 : edge === 'east' ? N - 4 : Math.round(coveCenter);
+    bayRow = edge === 'north' ? 3 : edge === 'south' ? N - 4 : Math.round(coveCenter);
+  } else if (archetype === 'split_confluence') {
+    // Two tributaries meeting in a harbor basin
+    const jx = N * (0.34 + rng() * 0.32);
+    const jy = N * (0.34 + rng() * 0.32);
+    const angleBase = rng() * Math.PI * 2;
+    const angles = [angleBase, angleBase + 1.8 + rng() * 0.6, angleBase + 4.0 + rng() * 0.6];
+    bayCol = Math.round(jx);
+    bayRow = Math.round(jy);
+
+    for (let r = 0; r < N; r++) {
+      for (let c = 0; c < N; c++) {
+        const i = idxOf(c, r);
+        const dx = c - jx;
+        const dy = r - jy;
+        const distJ = Math.hypot(dx, dy);
+        if (distJ <= 2.1 + (fbm2d(noiseSeedA, c * 0.25, r * 0.25) - 0.5) * 1.1) {
+          isWater[i] = 1;
+          waterKind[i] = 'lake';
+          continue;
+        }
+        for (const a of angles) {
+          const ux = Math.cos(a);
+          const uy = Math.sin(a);
+          const proj = dx * ux + dy * uy;
+          if (proj < 0) continue;
+          const perp = -dx * uy + dy * ux;
+          const wobble = Math.sin(proj * 0.35 + phase1 + a) * 1.2;
+          if (Math.abs(perp - wobble) <= 0.72) {
+            isWater[i] = 1;
+            waterKind[i] = 'river';
+          }
+        }
+      }
+    }
+  } else {
+    // central_lake: organic sculpted lake/lagoon + narrow outlet channel
+    const lx = N * (0.36 + rng() * 0.28);
+    const ly = N * (0.36 + rng() * 0.28);
+    const rx = 3.2 + rng() * 1.4;
+    const ry = 2.7 + rng() * 1.3;
+    const outletAngle = rng() * Math.PI * 2;
+    const ux = Math.cos(outletAngle);
+    const uy = Math.sin(outletAngle);
+    const hasIsland = rng() < 0.35;
+    bayCol = Math.round(lx);
+    bayRow = Math.round(ly);
+
+    for (let r = 0; r < N; r++) {
+      for (let c = 0; c < N; c++) {
+        const i = idxOf(c, r);
+        const dx = c - lx;
+        const dy = r - ly;
+        const normD = Math.hypot(dx / rx, dy / ry);
+        const warp = (fbm2d(noiseSeedB, c * 0.22, r * 0.22) - 0.5) * 0.6;
+        const insideLake = normD + warp <= 1.0;
+        const insideIsland = hasIsland && normD <= 0.28;
+        if (insideLake && !insideIsland) {
+          isWater[i] = 1;
+          waterKind[i] = 'lake';
+          continue;
+        }
+        // Single narrow outlet channel out to the edge
+        const proj = dx * ux + dy * uy;
+        if (proj > Math.min(rx, ry) * 0.65) {
+          const perp = -dx * uy + dy * ux;
+          const wobble = Math.sin(proj * 0.4 + phase2) * 1.15;
+          if (Math.abs(perp - wobble) <= 0.68) {
+            isWater[i] = 1;
+            waterKind[i] = 'river';
+          }
+        }
+      }
+    }
+  }
+
+  return { archetype, bayCol, bayRow };
+}
+
+/* ============================================================================
+   PASS 3 HELPER: VARIABLE ARTERIAL & SECONDARY STREET LINES
+   ============================================================================ */
+
+function buildAxisLines(
+  size: number,
+  preferredCoords: number[],
+  rng: () => number,
+  minGap: number,
+  maxGap: number,
+  targetCount: number
+): number[] {
+  const chosen: number[] = [];
+  const shuffledPrefs = shuffle(preferredCoords, rng);
+
+  // Snap arterial candidates near major district seeds while obeying min spacing
+  for (const p of shuffledPrefs) {
+    if (chosen.length >= targetCount) break;
+    const jittered = clamp(p + Math.round((rng() - 0.5) * 2), 2, size - 3);
+    if (chosen.every((v) => Math.abs(v - jittered) >= minGap)) {
+      chosen.push(jittered);
+    }
+  }
+
+  // Fill any remaining large gaps across the map so no district is isolated
+  chosen.sort((a, b) => a - b);
+  for (let attempt = 0; attempt < 20; attempt++) {
+    let worstStart = 0;
+    let worstEnd = size - 1;
+    let worstGap = -1;
+    const points = [0, ...chosen, size - 1];
+    for (let i = 0; i < points.length - 1; i++) {
+      const gap = points[i + 1] - points[i];
+      if (gap > worstGap) {
+        worstGap = gap;
+        worstStart = points[i];
+        worstEnd = points[i + 1];
+      }
+    }
+    if (worstGap <= maxGap && chosen.length >= 2) break;
+    const mid = Math.round(lerp(worstStart, worstEnd, 0.38 + rng() * 0.24));
+    const clampedMid = clamp(mid, 2, size - 3);
+    if (chosen.every((v) => Math.abs(v - clampedMid) >= minGap)) {
+      chosen.push(clampedMid);
+      chosen.sort((a, b) => a - b);
+    } else {
+      break;
+    }
+  }
+
+  return chosen.sort((a, b) => a - b);
+}
+
+function buildSecondaryLines(size: number, arterials: number[], rng: () => number): number[] {
+  const points = [0, ...arterials, size - 1];
+  const secondary: number[] = [];
+  for (let i = 0; i < points.length - 1; i++) {
+    const start = points[i];
+    const end = points[i + 1];
+    const gap = end - start;
+    if (gap >= 5 && gap <= 8) {
+      // Split gap into 2 uneven, authentic blocks (e.g. 2+3 or 3+4)
+      const split = clamp(Math.round(lerp(start, end, 0.38 + rng() * 0.24)), start + 2, end - 2);
+      secondary.push(split);
+    } else if (gap > 8) {
+      const s1 = clamp(start + 2 + Math.floor(rng() * 2), start + 2, end - 4);
+      const s2 = clamp(s1 + 3 + Math.floor(rng() * 2), s1 + 2, end - 2);
+      secondary.push(s1);
+      if (end - s2 >= 2) secondary.push(s2);
+    } else if (gap === 4 && rng() < 0.65) {
+      secondary.push(start + 2);
+    }
+  }
+  return Array.from(new Set(secondary)).sort((a, b) => a - b);
+}
+
+/* ============================================================================
+   5-PASS PROCEDURAL CITY PIPELINE
+   ============================================================================ */
 
 export function generateProceduralCity(citySeed: number, gridSize = GRID_SIZE): GeneratedCity {
   const rng = createSeededRng(citySeed);
   const N = gridSize;
+  const idxOf = (c: number, r: number) => r * N + c;
 
-  // Per-cell working buffers (row-major: idx = r * N + c)
+  // Per-seed architectural mood knobs
+  const towerDensity = 0.34 + rng() * 0.32;
+  const alleyChance = 0.32 + rng() * 0.30;
+  const lot2x1Chance = 0.30 + rng() * 0.24;
+  const lot1x2Chance = 0.25 + rng() * 0.22;
+
+  // Working buffers
   const isWater = new Uint8Array(N * N);
   const waterKind: Array<'river' | 'lake' | 'pond' | null> = new Array(N * N).fill(null);
-  const setWaterKind = (cellIdx: number, kind: 'river' | 'lake' | 'pond') => {
-    waterKind[cellIdx] = kind;
-  };
   const elevation = new Float32Array(N * N);
   const districtIdx = new Int16Array(N * N).fill(-1);
   const zoneGrid: ZoneType[] = new Array(N * N).fill('hood');
   const roadGrid: Array<RoadType | null> = new Array(N * N).fill(null);
 
-  const idxOf = (c: number, r: number) => r * N + c;
-
   /* ---------------- PASS 1: NATURAL GEOGRAPHY & WATER ---------------- */
-  // Meandering river crossing from West-South-West toward East-Center/South-East bay
-  const riverBaseRow = N * (0.58 + (rng() - 0.5) * 0.14);
-  const riverSlope = (rng() - 0.5) * 0.22;
-  const phase = rng() * Math.PI * 2;
-  const bayCol = Math.round(N * (0.34 + rng() * 0.28));
-  const bayRow = Math.round(N * 0.68);
+  const { archetype, bayCol, bayRow } = carveWaterGeography(
+    citySeed,
+    N,
+    rng,
+    isWater,
+    waterKind,
+    elevation
+  );
 
-  for (let r = 0; r < N; r++) {
-    for (let c = 0; c < N; c++) {
-      const i = idxOf(c, r);
-      const elev = fbm2d(citySeed + 17, c * 0.14, r * 0.14);
-      elevation[i] = elev;
+  const riverName = pick(WATER_NAMES_RIVER, rng);
+  const bayName = pick(WATER_NAMES_BAY, rng);
+  const pondName = pick(WATER_NAMES_POND, rng);
 
-      const meander = Math.sin(c * 0.34 + phase) * 2.1 + (fbm2d(citySeed + 59, c * 0.18, r * 0.18) - 0.5) * 2.2;
-      const riverY = riverBaseRow + (c - N * 0.5) * riverSlope + meander;
-      const distToRiver = Math.abs(r - riverY);
-
-      if (distToRiver <= 0.88) {
-        isWater[i] = 1;
-        setWaterKind(i, 'river');
-      }
-
-      // Small coastal/harbor basin along the lower curve of the river
-      const distToBay = Math.hypot((c - bayCol) * 0.85, (r - bayRow) * 1.15);
-      if (distToBay <= 2.35 && r >= riverY - 0.4) {
-        isWater[i] = 1;
-        setWaterKind(i, 'lake');
-      }
+  // Collect all dry land tiles for randomized seeding
+  const landCoords: Array<[number, number]> = [];
+  for (let r = 1; r < N - 1; r++) {
+    for (let c = 1; c < N - 1; c++) {
+      if (!isWater[idxOf(c, r)]) landCoords.push([c, r]);
     }
   }
 
-  /* ---------------- PASS 2: DISTRICT SEEDING (VORONOI MACRO ZONES) ---------------- */
-  const seeds = DISTRICT_TEMPLATES.map((tpl) => {
-    const jitterC = (rng() - 0.5) * 1.8;
-    const jitterR = (rng() - 0.5) * 1.8;
-    let sc = clamp(Math.round(tpl.nx * (N - 1) + jitterC), 1, N - 2);
-    let sr = clamp(Math.round(tpl.ny * (N - 1) + jitterR), 1, N - 2);
-    // Push seed off water if it landed inside river
-    if (isWater[idxOf(sc, sr)]) {
-      for (let rad = 1; rad <= 4; rad++) {
-        if (sr - rad >= 1 && !isWater[idxOf(sc, sr - rad)]) {
-          sr -= rad;
-          break;
-        }
-        if (sr + rad <= N - 2 && !isWater[idxOf(sc, sr + rad)]) {
-          sr += rad;
-          break;
-        }
+  /* ---------------- PASS 2: FULLY RANDOMIZED DISTRICT SEEDING ---------------- */
+  interface PlacedSeed {
+    id: string;
+    name: string;
+    zoneType: ZoneType;
+    weight: number;
+    seedCol: number;
+    seedRow: number;
+  }
+
+  const usedDistrictNames = new Set<string>();
+  const makeDistrictName = (z: ZoneType): string => {
+    const prefs = DISTRICT_PREFIXES[z];
+    const suffs = DISTRICT_SUFFIXES[z];
+    for (let tries = 0; tries < 25; tries++) {
+      const candidate = `${pick(prefs, rng)} ${pick(suffs, rng)}`;
+      if (!usedDistrictNames.has(candidate)) {
+        usedDistrictNames.add(candidate);
+        return candidate;
       }
     }
-    return { ...tpl, seedCol: sc, seedRow: sr };
-  });
+    return `${pick(prefs, rng)} ${z.charAt(0).toUpperCase() + z.slice(1)}`;
+  };
 
-  // Add 13th Waterfront Docks district descriptor (allocated dynamically along land-water edges)
+  // Randomized district quota (always keeps all playable biomes represented!)
+  const zoneSequence: ZoneType[] = [
+    'downtown',
+    'downtown',
+    'commercial',
+    'commercial',
+    'projects',
+    'projects',
+    'hood',
+    'hood',
+    'industrial',
+    'suburbs',
+    'suburbs',
+    'park',
+  ];
+  if (rng() < 0.55) zoneSequence.push(pick(['industrial', 'park', 'hood'] as ZoneType[], rng));
+
+  const seeds: PlacedSeed[] = [];
+  const sampleBestCandidate = (
+    scoreFn: (c: number, r: number) => number,
+    samples = 28
+  ): [number, number] => {
+    if (landCoords.length === 0) return [Math.floor(N / 2), Math.floor(N / 2)];
+    let bestCoord = pick(landCoords, rng);
+    let bestScore = -Infinity;
+    for (let k = 0; k < samples; k++) {
+      const [c, r] = pick(landCoords, rng);
+      const score = scoreFn(c, r);
+      if (score > bestScore) {
+        bestScore = score;
+        bestCoord = [c, r];
+      }
+    }
+    return bestCoord;
+  };
+
+  const touchesWaterAt = (c: number, r: number, radius = 2): boolean => {
+    for (let dr = -radius; dr <= radius; dr++) {
+      for (let dc = -radius; dc <= radius; dc++) {
+        const nc = c + dc;
+        const nr = r + dr;
+        if (nc >= 0 && nc < N && nr >= 0 && nr < N && isWater[idxOf(nc, nr)]) return true;
+      }
+    }
+    return false;
+  };
+
+  // Randomize anchor rotation/location for the city center each seed
+  const coreColBias = Math.round(N * (0.24 + rng() * 0.52));
+  const coreRowBias = Math.round(N * (0.24 + rng() * 0.52));
+
+  for (let zi = 0; zi < zoneSequence.length; zi++) {
+    const z = zoneSequence[zi];
+    const [sc, sr] = sampleBestCandidate((c, r) => {
+      // Base spacing from existing seeds
+      let minDist = Infinity;
+      for (const s of seeds) {
+        const d = Math.hypot(c - s.seedCol, r - s.seedRow);
+        if (d < minDist) minDist = d;
+      }
+      if (!Number.isFinite(minDist)) minDist = 12;
+
+      let score = minDist * 1.15 + rng() * 2.2;
+      const dtSeeds = seeds.filter((s) => s.zoneType === 'downtown');
+      const indSeeds = seeds.filter((s) => s.zoneType === 'industrial');
+      const edgeDist = Math.min(c, r, N - 1 - c, N - 1 - r);
+
+      if (z === 'downtown') {
+        if (dtSeeds.length === 0) {
+          score -= Math.hypot(c - coreColBias, r - coreRowBias) * 0.9;
+        } else {
+          // Keep 2nd downtown near the 1st downtown (3..6 tiles)
+          const d0 = Math.hypot(c - dtSeeds[0].seedCol, r - dtSeeds[0].seedRow);
+          score -= Math.abs(d0 - 4.5) * 1.4;
+        }
+      } else if (z === 'commercial') {
+        if (dtSeeds.length > 0) {
+          const dCore = Math.hypot(c - dtSeeds[0].seedCol, r - dtSeeds[0].seedRow);
+          score -= Math.abs(dCore - 6.5) * 0.7;
+        }
+      } else if (z === 'industrial') {
+        // Industrial likes waterfront access or outer edges, away from suburbs/core
+        if (touchesWaterAt(c, r, 2)) score += 3.0;
+        score += (N * 0.25 - edgeDist) * 0.45;
+        if (dtSeeds.length > 0) {
+          score += Math.min(8, Math.hypot(c - dtSeeds[0].seedCol, r - dtSeeds[0].seedRow)) * 0.35;
+        }
+      } else if (z === 'suburbs') {
+        // Suburbs prefer outer rings and stay away from industrial
+        score += (N * 0.3 - edgeDist) * 0.65;
+        for (const ind of indSeeds) {
+          score += Math.min(10, Math.hypot(c - ind.seedCol, r - ind.seedRow)) * 0.4;
+        }
+      } else if (z === 'park') {
+        // Parks like slightly elevated or scenic inland tiles
+        score += elevation[idxOf(c, r)] * 2.5;
+      } else if (z === 'projects' || z === 'hood') {
+        // Urban residential clusters sit comfortably near commercial/industrial access
+        if (touchesWaterAt(c, r, 1)) score += 0.6;
+      }
+
+      return score;
+    }, 36);
+
+    const weight =
+      z === 'downtown'
+        ? 0.96 + rng() * 0.22
+        : z === 'park'
+          ? 0.78 + rng() * 0.22
+          : z === 'commercial'
+            ? 0.94 + rng() * 0.24
+            : 0.88 + rng() * 0.26;
+
+    seeds.push({
+      id: `dist_${z}_${zi + 1}`,
+      name: makeDistrictName(z),
+      zoneType: z,
+      weight,
+      seedCol: sc,
+      seedRow: sr,
+    });
+  }
+
+  // Waterfront Docks descriptor (claimed dynamically along water borders)
   const waterfrontDistrictIndex = seeds.length;
-  const allDistrictDefs = [
+  const allDistrictDefs: PlacedSeed[] = [
     ...seeds,
     {
       id: 'dist_waterfront_docks',
-      name: 'Harbor & Docks',
-      zoneType: 'waterfront' as ZoneType,
-      nx: 0.45,
-      ny: 0.65,
+      name: makeDistrictName('waterfront'),
+      zoneType: 'waterfront',
       weight: 1,
-      seedCol: bayCol,
-      seedRow: clamp(bayRow - 3, 1, N - 2),
+      seedCol: clamp(bayCol, 1, N - 2),
+      seedRow: clamp(bayRow, 1, N - 2),
     },
   ];
 
-  // Assign each tile to nearest Voronoi seed with organic fbm warp
+  // Organic warped Voronoi assignment
+  const warpSeed = mixSeed(citySeed + 313);
+  const warpStrength = 1.9 + rng() * 1.4;
   for (let r = 0; r < N; r++) {
     for (let c = 0; c < N; c++) {
       const i = idxOf(c, r);
-      const warp = (fbm2d(citySeed + 313, c * 0.22, r * 0.22) - 0.5) * 2.4;
+      const warp = (fbm2d(warpSeed, c * 0.22, r * 0.22) - 0.5) * warpStrength;
       let bestIdx = 0;
       let bestScore = Infinity;
       for (let s = 0; s < seeds.length; s++) {
-        const d = Math.hypot(c - seeds[s].seedCol, r - seeds[s].seedRow) / seeds[s].weight + warp * 0.35;
+        const d = Math.hypot(c - seeds[s].seedCol, r - seeds[s].seedRow) / seeds[s].weight + warp * 0.38;
         if (d < bestScore) {
           bestScore = d;
           bestIdx = s;
@@ -361,7 +941,7 @@ export function generateProceduralCity(citySeed: number, gridSize = GRID_SIZE): 
     }
   }
 
-  // Smooth district borders (2 cellular majority passes on land) so blocks cohere cleanly
+  // Smooth district borders (2 cellular majority passes on land)
   for (let pass = 0; pass < 2; pass++) {
     const copy = new Int16Array(districtIdx);
     for (let r = 1; r < N - 1; r++) {
@@ -391,8 +971,7 @@ export function generateProceduralCity(citySeed: number, gridSize = GRID_SIZE): 
     }
   }
 
-  // Waterfront / Docks auto-placement on land-water borders adjacent to Industrial / Commercial / Hood
-  const waterfrontBorderIndices: number[] = [];
+  // Waterfront / Docks auto-placement along land-water edges
   for (let r = 0; r < N; r++) {
     for (let c = 0; c < N; c++) {
       const i = idxOf(c, r);
@@ -405,15 +984,12 @@ export function generateProceduralCity(citySeed: number, gridSize = GRID_SIZE): 
       if (!touchesWater) continue;
       const z = zoneGrid[i];
       if (z === 'industrial' || z === 'commercial' || z === 'hood' || z === 'projects') {
-        waterfrontBorderIndices.push(i);
+        districtIdx[i] = waterfrontDistrictIndex;
+        zoneGrid[i] = 'waterfront';
       }
     }
   }
-  for (const wi of waterfrontBorderIndices) {
-    districtIdx[wi] = waterfrontDistrictIndex;
-    zoneGrid[wi] = 'waterfront';
-  }
-  // Ensure water tiles carry waterfront/park zone tagging appropriately
+
   for (let r = 0; r < N; r++) {
     for (let c = 0; c < N; c++) {
       const i = idxOf(c, r);
@@ -424,56 +1000,94 @@ export function generateProceduralCity(citySeed: number, gridSize = GRID_SIZE): 
     }
   }
 
-  // Carve a small scenic pond inside central park if possible
+  // Scenic pond inside a park district
+  let pondPlaced = false;
+  const parkTiles: Array<[number, number]> = [];
   for (let r = 2; r < N - 2; r++) {
     for (let c = 2; c < N - 2; c++) {
-      const i = idxOf(c, r);
-      if (!isWater[i] && zoneGrid[i] === 'park' && waterKind.every((wk) => wk !== 'pond')) {
-        const allPark =
-          zoneGrid[idxOf(c + 1, r)] === 'park' &&
-          zoneGrid[idxOf(c, r + 1)] === 'park' &&
-          zoneGrid[idxOf(c + 1, r + 1)] === 'park';
-        if (allPark) {
-          isWater[i] = 1;
-          setWaterKind(i, 'pond');
-          isWater[idxOf(c + 1, r)] = 1;
-          setWaterKind(idxOf(c + 1, r), 'pond');
-          zoneGrid[i] = 'park';
-          zoneGrid[idxOf(c + 1, r)] = 'park';
-        }
+      if (!isWater[idxOf(c, r)] && zoneGrid[idxOf(c, r)] === 'park') parkTiles.push([c, r]);
+    }
+  }
+  for (const [c, r] of shuffle(parkTiles, rng)) {
+    if (pondPlaced) break;
+    const i = idxOf(c, r);
+    const allPark =
+      zoneGrid[idxOf(c + 1, r)] === 'park' &&
+      zoneGrid[idxOf(c, r + 1)] === 'park' &&
+      zoneGrid[idxOf(c + 1, r + 1)] === 'park';
+    if (allPark) {
+      isWater[i] = 1;
+      waterKind[i] = 'pond';
+      zoneGrid[i] = 'park';
+      if (rng() < 0.8) {
+        const right = idxOf(c + 1, r);
+        isWater[right] = 1;
+        waterKind[right] = 'pond';
+        zoneGrid[right] = 'park';
       }
+      if (rng() < 0.4) {
+        const down = idxOf(c, r + 1);
+        isWater[down] = 1;
+        waterKind[down] = 'pond';
+        zoneGrid[down] = 'park';
+      }
+      pondPlaced = true;
     }
   }
 
-  /* ---------------- PASS 3: ROAD & TRANSIT HIERARCHY ---------------- */
-  // Arterials at clean spaced avenues connecting districts north-south & east-west
-  const arterialCols = new Set([5, 11, 18].filter((v) => v < N - 1));
-  const arterialRows = new Set([5, 11, 18].filter((v) => v < N - 1));
+  /* ---------------- PASS 3: DYNAMIC ROAD & TRANSIT HIERARCHY ---------------- */
+  const majorCols = seeds
+    .filter((s) => s.zoneType === 'downtown' || s.zoneType === 'commercial' || s.zoneType === 'projects')
+    .map((s) => s.seedCol);
+  const majorRows = seeds
+    .filter((s) => s.zoneType === 'downtown' || s.zoneType === 'commercial' || s.zoneType === 'projects')
+    .map((s) => s.seedRow);
 
-  // Secondary streets dividing blocks into ~2-3 tile sections
-  const streetCols = new Set([2, 8, 14, 21].filter((v) => v < N - 1));
-  const streetRows = new Set([2, 8, 14, 21].filter((v) => v < N - 1));
+  const targetArtCols = rng() < 0.55 ? 3 : 4;
+  const targetArtRows = rng() < 0.55 ? 3 : 4;
+
+  const artColList = buildAxisLines(N, majorCols, rng, 4, 8, targetArtCols);
+  const artRowList = buildAxisLines(N, majorRows, rng, 4, 8, targetArtRows);
+  const strColList = buildSecondaryLines(N, artColList, rng);
+  const strRowList = buildSecondaryLines(N, artRowList, rng);
+
+  const arterialCols = new Set(artColList);
+  const arterialRows = new Set(artRowList);
+  const streetCols = new Set(strColList);
+  const streetRows = new Set(strRowList);
+
+  const suburbBreakSeed = mixSeed(citySeed + 521);
 
   for (let r = 0; r < N; r++) {
     for (let c = 0; c < N; c++) {
       const i = idxOf(c, r);
       const isArt = arterialCols.has(c) || arterialRows.has(r);
       const isStr = !isArt && (streetCols.has(c) || streetRows.has(r));
-
       if (!isArt && !isStr) continue;
 
       if (isWater[i]) {
-        // Auto-place bridges along arterial crossings + widely spaced streets (avoid adjacent bridge spam)
+        if (waterKind[i] === 'pond') continue;
+        // Arterials always bridge rivers/narrow channels; secondary streets bridge sparingly
         const prevColBridge = c > 0 && roadGrid[idxOf(c - 1, r)] === 'bridge';
         const prevRowBridge = r > 0 && roadGrid[idxOf(c, r - 1)] === 'bridge';
-        if (isArt || (!prevColBridge && !prevRowBridge && (c === 2 || c === 14 || r === 8 || r === 14))) {
+        const isRiver = waterKind[i] === 'river';
+        if (
+          isArt ||
+          (isRiver && !prevColBridge && !prevRowBridge && (c + r) % 2 === 0 && rng() < 0.55)
+        ) {
+          // Don't draw absurdly long bridges across the middle of a giant ocean edge
+          if (archetype === 'coastal_bay' && waterKind[i] === 'lake') continue;
           roadGrid[i] = 'bridge';
         }
         continue;
       }
 
-      if (zoneGrid[i] === 'park' && !isArt) {
+      const z = zoneGrid[i];
+      if (z === 'park' && !isArt) {
         roadGrid[i] = 'footpath';
+      } else if (z === 'suburbs' && !isArt && hash2d(suburbBreakSeed, c, r) < 0.22) {
+        // Organic suburban breaks / cul-de-sacs instead of a harsh urban grid
+        continue;
       } else {
         roadGrid[i] = isArt ? 'arterial' : 'street';
       }
@@ -481,62 +1095,66 @@ export function generateProceduralCity(citySeed: number, gridSize = GRID_SIZE): 
   }
 
   // Dense project/hood/commercial blocks get select internal alleys & park footpaths
+  const alleySeed = mixSeed(citySeed + 701);
+  const pathSeed = mixSeed(citySeed + 809);
   for (let r = 1; r < N - 1; r++) {
     for (let c = 1; c < N - 1; c++) {
       const i = idxOf(c, r);
       if (isWater[i] || roadGrid[i]) continue;
       const z = zoneGrid[i];
-      if ((z === 'projects' || z === 'hood' || z === 'commercial') && c % 3 === 1 && r % 3 === 0) {
-        // Add alley connector between streets if adjacent to a street/arterial
+      if (z === 'projects' || z === 'hood' || z === 'commercial') {
         const adjRoad =
           roadGrid[idxOf(c - 1, r)] ||
           roadGrid[idxOf(c + 1, r)] ||
           roadGrid[idxOf(c, r - 1)] ||
           roadGrid[idxOf(c, r + 1)];
-        if (adjRoad && hash2d(citySeed + 701, c, r) < 0.45) {
+        if (adjRoad && hash2d(alleySeed, c, r) < alleyChance * 0.45) {
           roadGrid[i] = 'alley';
         }
-      } else if (z === 'park' && (c + r) % 4 === 0 && hash2d(citySeed + 809, c, r) < 0.35) {
+      } else if (z === 'park' && hash2d(pathSeed, c, r) < 0.22) {
         roadGrid[i] = 'footpath';
       }
     }
   }
 
-  // Enforce bridge continuity: if any bridge tile touches water on an axis where a road stops, bridge the remaining 1-2 water tiles across that road line
-  for (let r = 0; r < N; r++) {
-    if (arterialRows.has(r) || streetRows.has(r)) {
-      const hasAnyBridge = Array.from({ length: N }, (_, c) => roadGrid[idxOf(c, r)] === 'bridge').some(Boolean);
-      if (hasAnyBridge || arterialRows.has(r)) {
-        for (let c = 0; c < N; c++) {
-          const i = idxOf(c, r);
-          if (isWater[i] && waterKind[i] !== 'pond' && (arterialRows.has(r) || c === 2 || c === 14)) {
-            roadGrid[i] = 'bridge';
+  // Enforce bridge continuity along arterial water crossings (avoiding ocean edge)
+  if (archetype !== 'coastal_bay') {
+    for (const r of artRowList) {
+      let spanStart = -1;
+      for (let c = 0; c <= N; c++) {
+        const w = c < N && isWater[idxOf(c, r)] && waterKind[idxOf(c, r)] !== 'pond';
+        if (w && spanStart < 0) spanStart = c;
+        else if (!w && spanStart >= 0) {
+          const spanLen = c - spanStart;
+          if (spanLen <= 7) {
+            for (let cc = spanStart; cc < c; cc++) roadGrid[idxOf(cc, r)] = 'bridge';
           }
+          spanStart = -1;
         }
       }
     }
-  }
-  for (let c = 0; c < N; c++) {
-    if (arterialCols.has(c) || streetCols.has(c)) {
-      const hasAnyBridge = Array.from({ length: N }, (_, r) => roadGrid[idxOf(c, r)] === 'bridge').some(Boolean);
-      if (hasAnyBridge || arterialCols.has(c)) {
-        for (let r = 0; r < N; r++) {
-          const i = idxOf(c, r);
-          if (isWater[i] && waterKind[i] !== 'pond' && (arterialCols.has(c) || r === 8 || r === 14)) {
-            roadGrid[i] = 'bridge';
+    for (const c of artColList) {
+      let spanStart = -1;
+      for (let r = 0; r <= N; r++) {
+        const w = r < N && isWater[idxOf(c, r)] && waterKind[idxOf(c, r)] !== 'pond';
+        if (w && spanStart < 0) spanStart = r;
+        else if (!w && spanStart >= 0) {
+          const spanLen = r - spanStart;
+          if (spanLen <= 7) {
+            for (let rr = spanStart; rr < r; rr++) roadGrid[idxOf(c, rr)] = 'bridge';
           }
+          spanStart = -1;
         }
       }
     }
   }
 
-  // Flood-fill walkability check from central arterial intersection -> ensure every non-water land pocket is connected via bridges
-  const centerSeedCol = 5;
-  const centerSeedRow = 5;
+  // BFS reachability guarantee: ensure EVERY dry land tile is reachable across bridges
+  const startLand = landCoords[0] ?? [Math.floor(N / 2), Math.floor(N / 2)];
   const bfsReachable = () => {
     const seen = new Uint8Array(N * N);
-    const q: Array<[number, number]> = [[centerSeedCol, centerSeedRow]];
-    seen[idxOf(centerSeedCol, centerSeedRow)] = 1;
+    const q: Array<[number, number]> = [[startLand[0], startLand[1]]];
+    seen[idxOf(startLand[0], startLand[1])] = 1;
     let head = 0;
     while (head < q.length) {
       const [cc, cr] = q[head++];
@@ -551,8 +1169,7 @@ export function generateProceduralCity(citySeed: number, gridSize = GRID_SIZE): 
         if (nc < 0 || nc >= N || nr < 0 || nr >= N) continue;
         const ni = idxOf(nc, nr);
         if (seen[ni]) continue;
-        const walkable = !isWater[ni] || roadGrid[ni] === 'bridge';
-        if (!walkable) continue;
+        if (isWater[ni] && roadGrid[ni] !== 'bridge') continue;
         seen[ni] = 1;
         q.push([nc, nr]);
       }
@@ -560,7 +1177,7 @@ export function generateProceduralCity(citySeed: number, gridSize = GRID_SIZE): 
     return seen;
   };
 
-  for (let attempt = 0; attempt < 6; attempt++) {
+  for (let attempt = 0; attempt < 8; attempt++) {
     const reachable = bfsReachable();
     let strandedCol = -1;
     let strandedRow = -1;
@@ -575,9 +1192,8 @@ export function generateProceduralCity(citySeed: number, gridSize = GRID_SIZE): 
       }
     }
     if (strandedCol < 0) break;
-    // Find nearest reachable tile and bridge straight across water between them
-    let bestC = centerSeedCol;
-    let bestR = centerSeedRow;
+    let bestC = startLand[0];
+    let bestR = startLand[1];
     let bestDist = Infinity;
     for (let r = 0; r < N; r++) {
       for (let c = 0; c < N; c++) {
@@ -606,15 +1222,19 @@ export function generateProceduralCity(citySeed: number, gridSize = GRID_SIZE): 
   const lotHGrid = new Uint8Array(N * N).fill(1);
   const lotAnchorGrid = new Uint8Array(N * N).fill(1);
 
+  const lot2x2Seed = mixSeed(citySeed + 907);
+  const lot2x1Seed = mixSeed(citySeed + 941);
+  const lot1x2Seed = mixSeed(citySeed + 977);
   let lotCounter = 1;
+
   for (let r = 0; r < N; r++) {
     for (let c = 0; c < N; c++) {
       const i = idxOf(c, r);
       if (isWater[i] || roadGrid[i] || lotIdGrid[i]) continue;
       const z = zoneGrid[i];
-      const canMulti = z === 'downtown' || z === 'industrial' || z === 'projects' || z === 'commercial' || z === 'park';
+      const canMulti =
+        z === 'downtown' || z === 'industrial' || z === 'projects' || z === 'commercial' || z === 'park';
 
-      // Attempt 2x2 lot
       const can2x2 =
         canMulti &&
         c + 1 < N &&
@@ -631,7 +1251,7 @@ export function generateProceduralCity(citySeed: number, gridSize = GRID_SIZE): 
         zoneGrid[idxOf(c + 1, r)] === z &&
         zoneGrid[idxOf(c, r + 1)] === z &&
         zoneGrid[idxOf(c + 1, r + 1)] === z &&
-        hash2d(citySeed + 907, c, r) < (z === 'downtown' || z === 'industrial' ? 0.55 : 0.38);
+        hash2d(lot2x2Seed, c, r) < (z === 'downtown' || z === 'industrial' ? towerDensity + 0.14 : towerDensity);
 
       if (can2x2) {
         const lid = `lot_${lotCounter++}`;
@@ -645,14 +1265,13 @@ export function generateProceduralCity(citySeed: number, gridSize = GRID_SIZE): 
         continue;
       }
 
-      // Attempt 2x1 horizontal lot
       const can2x1 =
         c + 1 < N &&
         !isWater[idxOf(c + 1, r)] &&
         !roadGrid[idxOf(c + 1, r)] &&
         !lotIdGrid[idxOf(c + 1, r)] &&
         zoneGrid[idxOf(c + 1, r)] === z &&
-        hash2d(citySeed + 941, c, r) < 0.42;
+        hash2d(lot2x1Seed, c, r) < lot2x1Chance;
 
       if (can2x1) {
         const lid = `lot_${lotCounter++}`;
@@ -668,14 +1287,13 @@ export function generateProceduralCity(citySeed: number, gridSize = GRID_SIZE): 
         continue;
       }
 
-      // Attempt 1x2 vertical lot
       const can1x2 =
         r + 1 < N &&
         !isWater[idxOf(c, r + 1)] &&
         !roadGrid[idxOf(c, r + 1)] &&
         !lotIdGrid[idxOf(c, r + 1)] &&
         zoneGrid[idxOf(c, r + 1)] === z &&
-        hash2d(citySeed + 977, c, r) < 0.35;
+        hash2d(lot1x2Seed, c, r) < lot1x2Chance;
 
       if (can1x2) {
         const lid = `lot_${lotCounter++}`;
@@ -691,7 +1309,6 @@ export function generateProceduralCity(citySeed: number, gridSize = GRID_SIZE): 
         continue;
       }
 
-      // Fallback 1x1 lot
       lotIdGrid[i] = `lot_${lotCounter++}`;
       lotWGrid[i] = 1;
       lotHGrid[i] = 1;
@@ -729,11 +1346,13 @@ export function generateProceduralCity(citySeed: number, gridSize = GRID_SIZE): 
       const anyPool = filterCandidates([z], false);
       if (anyPool.length > 0) return pick(anyPool, rng);
     }
-    const fallback = filterCandidates(['commercial', 'hood', 'projects', 'downtown', 'industrial', 'suburbs', 'park', 'waterfront'], false);
-    return fallback.length > 0 ? pick(fallback, rng) : 0;
+    const fallback = filterCandidates(
+      ['commercial', 'hood', 'projects', 'downtown', 'industrial', 'suburbs', 'park', 'waterfront'],
+      false
+    );
+    return fallback.length > 0 ? pick(fallback, rng) : idxOf(startLand[0], startLand[1]);
   };
 
-  // Guaranteed primary POIs + secondary urban density POIs
   const poiSchedule: Array<{ poi: PoiType; zones: ZoneType[] }> = [
     { poi: 'home', zones: ['projects', 'hood'] },
     { poi: 'corner', zones: ['projects', 'hood'] },
@@ -778,30 +1397,130 @@ export function generateProceduralCity(citySeed: number, gridSize = GRID_SIZE): 
     }
   }
 
-  /* ---------------- PASS 5: GANG TURF & TILE METADATA BUILD ---------------- */
-  // Map gang territories to contiguous land districts/clusters (never suburbs, park, civic POIs, roads, or water)
-  const assignGangForTile = (c: number, r: number, z: ZoneType, poi: PoiType | null): GangId | null => {
-    if (poi === 'home' || poi === 'precinct' || poi === 'courthouse' || poi === 'bank' || poi === 'clinic' || poi === 'park' || poi === 'court' || poi === 'mansion') {
-      return null;
-    }
-    if (z === 'suburbs' || z === 'park') return null;
+  /* ---------------- PASS 5: RANDOMIZED GANG TURF & METADATA ---------------- */
+  const PROTECTED_POIS = new Set<PoiType>([
+    'home',
+    'precinct',
+    'courthouse',
+    'bank',
+    'clinic',
+    'park',
+    'court',
+    'mansion',
+  ]);
 
-    if (z === 'projects') return r < N * 0.42 ? 'g4' : 'g3';
-    if (z === 'hood') return r < N * 0.48 ? 'g4' : 'g3';
-    if (z === 'waterfront') return 'g6';
-    if (z === 'industrial') return c < N * 0.56 ? 'g6' : 'g5';
-    if (z === 'commercial') return c < N * 0.5 ? 'g1' : 'g2';
-    if (z === 'downtown') {
-      // Only outer edge downtown blocks hold crew presence
-      return c < N * 0.72 && r > N * 0.42 ? 'g5' : null;
-    }
-    return null;
+  const isEligibleForGangTurf = (c: number, r: number): boolean => {
+    const i = idxOf(c, r);
+    if (isWater[i] || roadGrid[i]) return false;
+    const poi = poiGrid[i];
+    if (poi && PROTECTED_POIS.has(poi)) return false;
+    const z = zoneGrid[i];
+    if (z === 'suburbs' || z === 'park') return false;
+    return true;
   };
 
+  // Shuffle gang IDs so crews never lock into the same neighborhoods across seeds
+  const gangIds = shuffle<GangId>(['g1', 'g2', 'g3', 'g4', 'g5', 'g6'], rng);
+  const turfEligible: Array<[number, number]> = [];
+  for (let r = 0; r < N; r++) {
+    for (let c = 0; c < N; c++) {
+      if (isEligibleForGangTurf(c, r)) turfEligible.push([c, r]);
+    }
+  }
+
+  // Spread the 6 gang headquarters far apart using best-candidate spacing
+  interface GangHq {
+    id: GangId;
+    col: number;
+    row: number;
+    strengthWeight: number;
+    targetBias: ZoneType;
+  }
+  const gangHqs: GangHq[] = [];
+  const preferredZonesOrder = shuffle<ZoneType>(
+    ['projects', 'hood', 'commercial', 'industrial', 'waterfront', 'projects'],
+    rng
+  );
+
+  for (let gi = 0; gi < gangIds.length; gi++) {
+    const gid = gangIds[gi];
+    const targetBias = preferredZonesOrder[gi % preferredZonesOrder.length];
+    let bestTile: [number, number] = turfEligible.length > 0 ? pick(turfEligible, rng) : startLand;
+    let bestScore = -Infinity;
+
+    for (let s = 0; s < 42 && turfEligible.length > 0; s++) {
+      const [c, r] = pick(turfEligible, rng);
+      let minHqDist = Infinity;
+      for (const hq of gangHqs) {
+        const d = Math.hypot(c - hq.col, r - hq.row);
+        if (d < minHqDist) minHqDist = d;
+      }
+      if (!Number.isFinite(minHqDist)) minHqDist = 14;
+      const zBonus = zoneGrid[idxOf(c, r)] === targetBias ? 2.4 : 0;
+      const sc = minHqDist + zBonus + rng() * 1.4;
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestTile = [c, r];
+      }
+    }
+
+    gangHqs.push({
+      id: gid,
+      col: bestTile[0],
+      row: bestTile[1],
+      strengthWeight: 0.84 + rng() * 0.34,
+      targetBias,
+    });
+  }
+
+  // Assign each eligible tile to nearest gang HQ with organic noise warp,
+  // leaving downtown core blocks and select neutral buffer tiles unclaimed
+  const turfWarpSeed = mixSeed(citySeed + 1231);
+  const turfOwnerGrid: Array<GangId | null> = new Array(N * N).fill(null);
+
+  for (let r = 0; r < N; r++) {
+    for (let c = 0; c < N; c++) {
+      if (!isEligibleForGangTurf(c, r)) continue;
+      const i = idxOf(c, r);
+      const z = zoneGrid[i];
+      const warp = (fbm2d(turfWarpSeed, c * 0.25, r * 0.25) - 0.5) * 2.2;
+
+      let bestGang: GangHq | null = null;
+      let bestDist = Infinity;
+      let secondDist = Infinity;
+      for (const hq of gangHqs) {
+        const d = Math.hypot(c - hq.col, r - hq.row) / hq.strengthWeight + warp * 0.4;
+        if (d < bestDist) {
+          secondDist = bestDist;
+          bestDist = d;
+          bestGang = hq;
+        } else if (d < secondDist) {
+          secondDist = d;
+        }
+      }
+
+      if (!bestGang) continue;
+      // Leave deep downtown corporate blocks mostly neutral (outer edges contested)
+      if (z === 'downtown' && bestDist > 4.2) continue;
+      // Natural neutral buffer gap on ultra-contested razor boundaries (~22% chance)
+      if (secondDist - bestDist < 0.45 && hash2d(turfWarpSeed + 77, c, r) < 0.28) continue;
+      // Outer far-flung blocks beyond gang reach stay unclaimed for player/expansion
+      if (bestDist > 6.8 + rng() * 0.4) continue;
+
+      turfOwnerGrid[i] = bestGang.id;
+    }
+  }
+
+  // Build final tile, POI, and road records
   const tiles: Tile[] = [];
   const pois: PoiRecord[] = [];
   const roads: RoadRecord[] = [];
-  let homeTileId = '1,1';
+  let homeTileId = `${startLand[0]},${startLand[1]}`;
+  const homeAptLabel = pick(APT_LABELS, rng);
+
+  const bldgHashSeed = mixSeed(citySeed + 601);
+  const dockHashSeed = mixSeed(citySeed + 631);
+  const nameHashSeed = mixSeed(citySeed + 647);
 
   for (let r = 0; r < N; r++) {
     for (let c = 0; c < N; c++) {
@@ -817,7 +1536,6 @@ export function generateProceduralCity(citySeed: number, gridSize = GRID_SIZE): 
       const isRoad = Boolean(roadType);
       const isWalkable = !water || bridgeOverWater;
 
-      // Determine semantic assetKey + props
       let assetKey = 'bldg_hood_rowhouse_01';
       const propKeys: string[] = [];
       let label = '';
@@ -834,7 +1552,7 @@ export function generateProceduralCity(citySeed: number, gridSize = GRID_SIZE): 
 
       if (water && !bridgeOverWater) {
         assetKey = wk === 'pond' ? 'env_park_pond' : wk === 'lake' ? 'env_water_lake' : 'env_water_river';
-        label = wk === 'pond' ? 'Willow Park Pond' : wk === 'lake' ? 'Harbor Bay' : 'Marrow River';
+        label = wk === 'pond' ? pondName : wk === 'lake' ? bayName : riverName;
         owner = 'city';
         height = 0;
         price = 0;
@@ -847,9 +1565,9 @@ export function generateProceduralCity(citySeed: number, gridSize = GRID_SIZE): 
         assetKey = `road_${roadType}`;
         label =
           roadType === 'bridge'
-            ? 'River Steel Bridge'
+            ? `${riverName} Bridge`
             : roadType === 'arterial'
-              ? `${dDef.name} Ave`
+              ? `${dDef.name.split(' ')[0]} Ave`
               : roadType === 'alley'
                 ? 'Back Alley'
                 : roadType === 'footpath'
@@ -877,7 +1595,17 @@ export function generateProceduralCity(citySeed: number, gridSize = GRID_SIZE): 
       } else if (poi) {
         const meta = POI_ASSET_MAP[poi];
         assetKey = meta.assetKey;
-        label = meta.label;
+        const shortDist = dDef.name.split(' ')[0];
+        label =
+          poi === 'home'
+            ? homeAptLabel
+            : poi === 'diner'
+              ? `${shortDist} Diner`
+              : poi === 'park'
+                ? `${shortDist} Park`
+                : poi === 'court'
+                  ? `${shortDist} Court`
+                  : meta.label;
         height = meta.height;
         price = meta.price;
         rent = meta.rent;
@@ -907,7 +1635,7 @@ export function generateProceduralCity(citySeed: number, gridSize = GRID_SIZE): 
           visibility = poi === 'park' || poi === 'court' ? 78 : 48;
         }
 
-        gangId = assignGangForTile(c, r, z, poi);
+        gangId = turfOwnerGrid[i];
         if (!owner && gangId) owner = gangId;
 
         if (poi === 'park') propKeys.push('prop_tree', 'prop_bench');
@@ -926,18 +1654,17 @@ export function generateProceduralCity(citySeed: number, gridSize = GRID_SIZE): 
           assetKey,
         });
       } else {
-        // Standard zone building or park/greenbelt tile
         const pool = ZONE_BUILDING_KEYS[z];
-        const bKey = pool[Math.floor(hash2d(citySeed + 601, c, r) * pool.length) % pool.length];
+        const bKey = pool[Math.floor(hash2d(bldgHashSeed, c, r) * pool.length) % pool.length];
         assetKey =
           z === 'park' && elevation[i] > 0.64
             ? 'env_greenbelt_hill'
-            : z === 'waterfront' && hash2d(citySeed + 631, c, r) < 0.35
+            : z === 'waterfront' && hash2d(dockHashSeed, c, r) < 0.35
               ? 'env_dock_pier'
               : bKey;
 
         const namePool = ZONE_STREET_NAMES[z];
-        label = `${namePool[Math.floor(hash2d(citySeed + 647, c, r) * namePool.length) % namePool.length]} ${c}${r}`;
+        label = `${namePool[Math.floor(hash2d(nameHashSeed, c, r) * namePool.length) % namePool.length]} ${c}${r}`;
         isIndoor = z !== 'park' && assetKey !== 'env_dock_pier';
 
         if (z === 'projects') {
@@ -1001,7 +1728,6 @@ export function generateProceduralCity(citySeed: number, gridSize = GRID_SIZE): 
           visibility = 72 + Math.floor(rng() * 18);
           propKeys.push('prop_tree');
         } else {
-          // suburbs
           price = 520 + Math.floor(rng() * 280);
           rent = 88 + Math.floor(rng() * 44);
           height = 10 + Math.floor(rng() * 7);
@@ -1020,7 +1746,7 @@ export function generateProceduralCity(citySeed: number, gridSize = GRID_SIZE): 
           }
         }
 
-        gangId = assignGangForTile(c, r, z, null);
+        gangId = turfOwnerGrid[i];
         if (!owner && gangId) owner = gangId;
       }
 
@@ -1120,6 +1846,9 @@ export function generateProceduralCity(citySeed: number, gridSize = GRID_SIZE): 
 
   return {
     gridSize: N,
+    geographyType: archetype,
+    geographyLabel: GEOGRAPHY_LABELS[archetype],
+    waterName: archetype === 'coastal_bay' || archetype === 'central_lake' ? bayName : riverName,
     tiles,
     districts,
     pois,

@@ -131,7 +131,7 @@ export interface StreetEncounter {
   choices: StreetEncounterChoice[];
 }
 
-export type GangId = 'g1' | 'g2' | 'g3' | 'g4' | 'g5' | 'g6';
+export type GangId = string;
 export type GangInitiationType = 'jump_in' | 'vouch' | 'clout' | 'tax_run';
 export type PrisonGangId = 'none' | 'south_yard' | 'iron_block' | 'east_pod';
 export type PrisonJobId = 'none' | 'kitchen' | 'laundry' | 'library';
@@ -412,12 +412,73 @@ export interface Tile {
   variant: number;
 }
 
-export type GangTreatyStatus = 'war' | 'beef' | 'neutral' | 'ceasefire' | 'allied';
+export type GangTreatyStatus =
+  | 'neutral'
+  | 'truce'
+  | 'alliance'
+  | 'beef'
+  | 'blood'
+  // Legacy aliases retained for safe saved-game compatibility
+  | 'ceasefire'
+  | 'war'
+  | 'allied';
+
+export type CanonicalTreatyStatus = 'neutral' | 'truce' | 'alliance' | 'beef' | 'blood';
 
 export interface GangTreaty {
   status: GangTreatyStatus;
+  score?: number; // -100..100 relationship weight
+  disrespect?: number; // 0..100 escalating disrespect/tension meter
   untilTurn?: number;
   lastChangeTurn?: number;
+  reason?: string;
+}
+
+export type GangKind = 'umbrella' | 'set';
+export type GangRankTier = 1 | 2 | 3 | 4 | 5;
+export type GangLeaderStatus = 'active' | 'jailed' | 'dead' | 'missing';
+
+export interface GangPalette {
+  primary: string;
+  secondary: string;
+  accent: string;
+  tagStyle: 'solid' | 'split' | 'outline' | 'flipped' | 'slash' | 'ring';
+}
+
+export interface GangLeaderRecord {
+  npcId?: string;
+  name: string;
+  tier: GangRankTier;
+  loyalty: number; // 0..100
+  ambition: number; // 0..100
+  respect: number; // 0..100
+  heat: number; // 0..100
+  status: GangLeaderStatus;
+  assignedDistrictId?: string;
+}
+
+export interface GangPoliticsEvent {
+  id: string;
+  turn: number;
+  month: number;
+  year: number;
+  kind:
+    | 'creation'
+    | 'splinter'
+    | 'succession'
+    | 'beef'
+    | 'blood'
+    | 'truce'
+    | 'alliance'
+    | 'merge'
+    | 'wipeout'
+    | 'turf_flip';
+  title: string;
+  detail: string;
+  primaryGangId: GangId;
+  secondaryGangId?: GangId;
+  districtId?: string;
+  tileId?: string;
 }
 
 export interface Gang {
@@ -442,6 +503,21 @@ export interface Gang {
   leaderName: string;
   shotCallerTurnsDown: number;
   isActive: boolean;
+  // Dynamic uncapped gang system fields
+  kind?: GangKind;
+  parentGangId?: GangId | null;
+  rootGangId?: GangId | null;
+  anchorDistrictId?: string | null;
+  anchorTileId?: string | null;
+  palette?: GangPalette;
+  rankLabels?: Record<GangRankTier, string>;
+  leaders?: GangLeaderRecord[];
+  splinterCount?: number;
+  foundedTurn?: number;
+  foundedReason?: 'origin' | 'vacuum' | 'splinter' | 'player' | 'merge';
+  mergedIntoId?: GangId | null;
+  legacyAccents?: string[];
+  betrayedParent?: boolean;
 }
 
 export interface NpcHistoryEntry {
@@ -706,6 +782,8 @@ export interface CityMeta {
   name: string;
   seed: number;
   gridSize: number;
+  geographyType?: string;
+  waterName?: string;
   economy: number;
   heatLevel: number;
   bankApyPct: number; // monthly % basis scaled from news
@@ -723,6 +801,7 @@ export interface GameState {
   pois: PoiRecord[];
   roads: RoadRecord[];
   gangs: Gang[];
+  gangPoliticsLog?: GangPoliticsEvent[];
   npcs: Npc[];
   properties: PropertyRecord[];
   player: PlayerState;
