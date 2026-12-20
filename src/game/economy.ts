@@ -317,6 +317,7 @@ export function sellVehicle(prev: GameState, vehicleId: string): GameState {
   const payout = Math.max(50, Math.round(v.value * clamp((v.condition ?? 100) / 100, 0.4, 1)));
   next.player.vehicles = next.player.vehicles.filter((x) => x.id !== vehicleId);
   next.player.cash += payout;
+  next.player.peakCash = Math.max(next.player.peakCash, next.player.cash + next.player.bank);
   if (next.player.activeVehicleId === vehicleId) {
     const validNext = next.player.vehicles.find((x) => !x.impounded);
     next.player.activeVehicleId = validNext?.id ?? null;

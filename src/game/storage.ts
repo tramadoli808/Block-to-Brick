@@ -176,6 +176,7 @@ export function loadSavedGameWithFactory(
         skills: parsed.player.skills ? { ...defaultSkills(), ...parsed.player.skills } : defaultSkills(),
         enrolled: parsed.player.enrolled ?? null,
         criminalRecord: Array.isArray(parsed.player.criminalRecord) ? parsed.player.criminalRecord : [],
+        recentCrimes: parsed.player.recentCrimes ? { ...parsed.player.recentCrimes } : {},
         conditions: Array.isArray(parsed.player.conditions) ? parsed.player.conditions : [],
         loanDebt: parsed.player.loanDebt ?? 0,
         debtMonths: parsed.player.debtMonths ?? 0,
@@ -194,6 +195,7 @@ export function loadSavedGameWithFactory(
       properties: parsed.properties ?? [],
       gangPoliticsLog: Array.isArray(parsed.gangPoliticsLog) ? parsed.gangPoliticsLog : [],
       eventCooldowns: parsed.eventCooldowns ?? {},
+      turnActions: parsed.turnActions ? { ...parsed.turnActions } : {},
       banners: [],
     };
     ensureLifeFields(assembled);

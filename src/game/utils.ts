@@ -66,6 +66,7 @@ export function cloneGameState(prev: GameState, opts: CloneGameStateOptions = {}
       skills: p.skills ? { ...p.skills } : p.skills,
       enrolled: p.enrolled ? { ...p.enrolled } : p.enrolled,
       criminalRecord: p.criminalRecord ? [...p.criminalRecord] : p.criminalRecord,
+      recentCrimes: p.recentCrimes ? { ...p.recentCrimes } : p.recentCrimes,
       conditions: p.conditions ? p.conditions.map((c) => ({ ...c })) : p.conditions,
       activeMission: p.activeMission ? { ...p.activeMission } : p.activeMission,
     },
@@ -106,6 +107,20 @@ export function cloneGameState(prev: GameState, opts: CloneGameStateOptions = {}
     pendingAmbush: prev.pendingAmbush ? { ...prev.pendingAmbush } : null,
     pendingEncounter: prev.pendingEncounter ? structuredClone(prev.pendingEncounter) : null,
     eventCooldowns: { ...prev.eventCooldowns },
+    turnActions: prev.turnActions ? { ...prev.turnActions } : {},
     banners: [...prev.banners],
   };
+}
+
+export function getTurnActionCount(state: GameState, key: string): number {
+  return state.turnActions?.[key] ?? 0;
+}
+
+export function canUseTurnAction(state: GameState, key: string, max = 1): boolean {
+  return getTurnActionCount(state, key) < max;
+}
+
+export function recordTurnAction(state: GameState, key: string, count = 1): void {
+  if (!state.turnActions) state.turnActions = {};
+  state.turnActions[key] = (state.turnActions[key] ?? 0) + count;
 }

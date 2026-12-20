@@ -1,4 +1,5 @@
 import { GRID_SIZE } from './data';
+import { getEffectiveCityNamePresets, loadCustomPacks, resolveNamePool } from './customPacks';
 import type {
   District,
   GameState,
@@ -712,10 +713,15 @@ function buildSecondaryLines(size: number, arterials: number[], rng: () => numbe
    5-PASS PROCEDURAL CITY PIPELINE
    ============================================================================ */
 
-export function generateProceduralCity(citySeed: number, gridSize = GRID_SIZE): GeneratedCity {
+export function generateProceduralCity(
+  citySeed: number,
+  gridSize = GRID_SIZE,
+  activeGangIds?: GangId[]
+): GeneratedCity {
   const rng = createSeededRng(citySeed);
   const N = gridSize;
   const idxOf = (c: number, r: number) => r * N + c;
+  const customCityPools = loadCustomPacks().cityPools;
 
   // Per-seed architectural mood knobs
   const towerDensity = 0.34 + rng() * 0.32;
@@ -741,9 +747,12 @@ export function generateProceduralCity(citySeed: number, gridSize = GRID_SIZE): 
     elevation
   );
 
-  const riverName = pick(WATER_NAMES_RIVER, rng);
-  const bayName = pick(WATER_NAMES_BAY, rng);
-  const pondName = pick(WATER_NAMES_POND, rng);
+  const riverPool = resolveNamePool(WATER_NAMES_RIVER, customCityPools.waterNames, customCityPools.mode);
+  const bayPool = resolveNamePool(WATER_NAMES_BAY, customCityPools.waterNames, customCityPools.mode);
+  const pondPool = resolveNamePool(WATER_NAMES_POND, customCityPools.waterNames, customCityPools.mode);
+  const riverName = pick(riverPool, rng);
+  const bayName = pick(bayPool, rng);
+  const pondName = pick(pondPool, rng);
 
   // Collect all dry land tiles for randomized seeding
   const landCoords: Array<[number, number]> = [];
@@ -764,7 +773,26 @@ export function generateProceduralCity(citySeed: number, gridSize = GRID_SIZE): 
   }
 
   const usedDistrictNames = new Set<string>();
+  const shuffledCustomDistricts =
+    customCityPools.districtNames.length > 0 ? shuffle([...customCityPools.districtNames], rng) : [];
+  let customDistrictCursor = 0;
+
   const makeDistrictName = (z: ZoneType): string => {
+    if (customCityPools.mode === 'override' && shuffledCustomDistricts.length > 0) {
+      while (customDistrictCursor < shuffledCustomDistricts.length) {
+        const pickCustom = shuffledCustomDistricts[customDistrictCursor++];
+        if (!usedDistrictNames.has(pickCustom)) {
+          usedDistrictNames.add(pickCustom);
+          return pickCustom;
+        }
+      }
+    } else if (shuffledCustomDistricts.length > 0 && customDistrictCursor < shuffledCustomDistricts.length && rng() < 0.6) {
+      const pickCustom = shuffledCustomDistricts[customDistrictCursor++];
+      if (!usedDistrictNames.has(pickCustom)) {
+        usedDistrictNames.add(pickCustom);
+        return pickCustom;
+      }
+    }
     const prefs = DISTRICT_PREFIXES[z];
     const suffs = DISTRICT_SUFFIXES[z];
     for (let tries = 0; tries < 25; tries++) {
@@ -1414,7 +1442,9 @@ export function generateProceduralCity(citySeed: number, gridSize = GRID_SIZE): 
   };
 
   // Shuffle gang IDs so crews never lock into the same neighborhoods across seeds
-  const gangIds = shuffle<GangId>(['g1', 'g2', 'g3', 'g4', 'g5', 'g6'], rng);
+  const baseGangIds: GangId[] =
+    activeGangIds && activeGangIds.length > 0 ? activeGangIds : ['g1', 'g2', 'g3', 'g4', 'g5', 'g6'];
+  const gangIds = shuffle<GangId>(baseGangIds, rng);
   const turfEligible: Array<[number, number]> = [];
   for (let r = 0; r < N; r++) {
     for (let c = 0; c < N; c++) {
@@ -1510,7 +1540,8 @@ export function generateProceduralCity(citySeed: number, gridSize = GRID_SIZE): 
   const pois: PoiRecord[] = [];
   const roads: RoadRecord[] = [];
   let homeTileId = `${startLand[0]},${startLand[1]}`;
-  const homeAptLabel = pick(APT_LABELS, rng);
+  const aptPool = resolveNamePool(APT_LABELS, customCityPools.aptLabels, customCityPools.mode);
+  const homeAptLabel = pick(aptPool, rng);
 
   const bldgHashSeed = mixSeed(citySeed + 601);
   const dockHashSeed = mixSeed(citySeed + 631);
@@ -1657,7 +1688,7 @@ export function generateProceduralCity(citySeed: number, gridSize = GRID_SIZE): 
               ? 'env_dock_pier'
               : bKey;
 
-        const namePool = ZONE_STREET_NAMES[z];
+        const namePool = resolveNamePool(ZONE_STREET_NAMES[z], customCityPools.streetNames, customCityPools.mode);
         label = `${namePool[Math.floor(hash2d(nameHashSeed, c, r) * namePool.length) % namePool.length]} ${c}${r}`;
         isIndoor = z !== 'park' && assetKey !== 'env_dock_pier';
 
@@ -1850,3 +1881,92 @@ export function generateProceduralCity(citySeed: number, gridSize = GRID_SIZE): 
     homeTileId,
   };
 }
+
+/**
+ * Re-applies active custom City Pools (city name, water name, districts, street labels, home apt)
+ * onto an existing GameState without altering ownership, props, or coordinates.
+ */
+export function applyCustomCityLabelsToState(prev: GameState, rollCityName = false): GameState {
+  const rng = createSeededRng(prev.city.seed + Date.now() % 10000);
+  const cp = loadCustomPacks().cityPools;
+  const cityPool = getEffectiveCityNamePresets();
+  const nextCityName = rollCityName && cityPool.length > 0 ? pick(cityPool, rng) : prev.city.name;
+
+  const waterPool = resolveNamePool(WATER_NAMES_RIVER, cp.waterNames, cp.mode);
+  const nextWaterName = pick(waterPool, rng);
+
+  const usedDistricts = new Set<string>();
+  const shuffledCustomDists = cp.districtNames.length > 0 ? shuffle([...cp.districtNames], rng) : [];
+  let dCursor = 0;
+
+  const nextDistricts = prev.districts.map((d) => {
+    let nextName = d.name;
+    if (cp.mode === 'override' && shuffledCustomDists.length > 0) {
+      while (dCursor < shuffledCustomDists.length) {
+        const cand = shuffledCustomDists[dCursor++];
+        if (!usedDistricts.has(cand)) {
+          usedDistricts.add(cand);
+          nextName = cand;
+          break;
+        }
+      }
+    } else if (shuffledCustomDists.length > 0 && dCursor < shuffledCustomDists.length) {
+      nextName = shuffledCustomDists[dCursor++];
+      usedDistricts.add(nextName);
+    } else {
+      const prefs = DISTRICT_PREFIXES[d.zoneType] ?? DISTRICT_PREFIXES.hood;
+      const suffs = DISTRICT_SUFFIXES[d.zoneType] ?? DISTRICT_SUFFIXES.hood;
+      nextName = `${pick(prefs, rng)} ${pick(suffs, rng)}`;
+      usedDistricts.add(nextName);
+    }
+    return { ...d, name: nextName };
+  });
+
+  const districtById = new Map(nextDistricts.map((d) => [d.id, d]));
+  const aptPool = resolveNamePool(APT_LABELS, cp.aptLabels, cp.mode);
+  const nextApt = pick(aptPool, rng);
+  const nameHashSeed = mixSeed(prev.city.seed + 647 + Math.floor(rng() * 500));
+
+  const nextTiles = prev.tiles.map((t) => {
+    const dDef = districtById.get(t.districtId);
+    const shortDist = dDef ? dDef.name.split(' ')[0] : 'District';
+    if (t.isWater && !t.bridgeOverWater) {
+      return { ...t, label: nextWaterName };
+    }
+    if (t.isRoad) {
+      if (t.roadType === 'bridge') return { ...t, label: `${nextWaterName} Bridge` };
+      if (t.roadType === 'arterial') return { ...t, label: `${shortDist} Ave` };
+      return t;
+    }
+    if (t.poiType) {
+      if (t.poiType === 'home' && t.isHome) return { ...t, label: nextApt };
+      if (t.poiType === 'diner') return { ...t, label: `${shortDist} Diner` };
+      if (t.poiType === 'park') return { ...t, label: `${shortDist} Park` };
+      if (t.poiType === 'court') return { ...t, label: `${shortDist} Court` };
+      return t;
+    }
+    const z = t.zoneType ?? t.zone;
+    const pool = resolveNamePool(ZONE_STREET_NAMES[z] ?? ZONE_STREET_NAMES.hood, cp.streetNames, cp.mode);
+    const picked = pool[Math.floor(hash2d(nameHashSeed, t.col, t.row) * pool.length) % pool.length];
+    return { ...t, label: `${picked} ${t.col}${t.row}` };
+  });
+
+  const tileById = new Map(nextTiles.map((t) => [t.id, t]));
+  const nextPois = prev.pois.map((p) => ({
+    ...p,
+    label: tileById.get(p.tileId)?.label ?? p.label,
+  }));
+
+  return {
+    ...prev,
+    city: {
+      ...prev.city,
+      name: nextCityName,
+      waterName: nextWaterName,
+    },
+    districts: nextDistricts,
+    tiles: nextTiles,
+    pois: nextPois,
+  };
+}
+

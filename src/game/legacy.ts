@@ -162,6 +162,7 @@ export function continueAsHeirWithFactories(prev: GameState, heirNpcId: string, 
     skills: defaultSkills(),
     enrolled: null,
     criminalRecord: [],
+    recentCrimes: {},
     conditions: [],
     loanDebt: 0,
     debtMonths: 0,
@@ -199,6 +200,7 @@ export function continueAsHeirWithFactories(prev: GameState, heirNpcId: string, 
   next.pendingEvent = null;
   next.pendingEncounter = null;
   next.eventCooldowns = {};
+  next.turnActions = {};
   next.feed = [
     {
       id: uid('f_heir'),
@@ -349,6 +351,7 @@ export function sameTimelineNewRunWithFactories(prev: GameState, factories: Lega
     skills: defaultSkills(),
     enrolled: null,
     criminalRecord: [],
+    recentCrimes: {},
     conditions: [],
     loanDebt: 0,
     debtMonths: 0,
@@ -362,6 +365,7 @@ export function sameTimelineNewRunWithFactories(prev: GameState, factories: Lega
   next.pendingEvent = null;
   next.pendingEncounter = null;
   next.eventCooldowns = {};
+  next.turnActions = {};
   next.feed = [
     {
       id: uid('f_new'),

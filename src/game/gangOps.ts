@@ -1,9 +1,10 @@
 import { getPerceptionBonus } from './bodyAndEncounters';
 import { NATURAL_HAIR_COLORS, STREET_RANKS } from './data';
 import { getPairTreaty, mergeFactions, setPairTreaty } from './gangPolitics';
+import { recordPlayerCrime } from './prisonAndCourt';
 import type { GangId, GangMission, Gender, Npc, NpcGroup, GameState } from './types';
 
-import { clamp, cloneGameState, pick, uid } from './utils';
+import { canUseTurnAction, clamp, cloneGameState, pick, recordTurnAction, uid } from './utils';
 
 export type CreateNpcFn = (
   id: string,
@@ -78,7 +79,11 @@ export function ensureGangRoster(prev: GameState, createNpcFn: CreateNpcFn, minM
 export function meetNewGangMember(prev: GameState, createNpcFn: CreateNpcFn): { state: GameState; ok: boolean; msg: string } {
   const gId = prev.player.gangId;
   if (!gId) return { state: prev, ok: false, msg: 'Join a gang first.' };
+  if (!canUseTurnAction(prev, 'gang:meet_member', 1)) {
+    return { state: prev, ok: false, msg: 'Already linked up with a crew member this month.' };
+  }
   const next = cloneGameState(prev);
+  recordTurnAction(next, 'gang:meet_member');
   const gang = next.gangs.find((g) => g.id === gId);
   if (!gang) return { state: prev, ok: false, msg: 'Crew not found.' };
   const rng = () => Math.random();
@@ -220,11 +225,14 @@ export function runGangOperation(
     }
 
     if (op === 'order_crew_hit') {
+      if (!canUseTurnAction(prev, 'gang:order_crew_hit', 1)) {
+        return { state: prev, ok: false, msg: 'Already sent a crew hit squad this month.' };
+      }
       const freeCrew = next.npcs.filter((n) => n.alive && !n.inPrison && n.gangId === gId);
       if (freeCrew.length < 2) {
         return { state: prev, ok: false, msg: 'Need at least 2 active soldiers outside County.' };
       }
-      const rivalTiles = next.tiles.filter(
+      const allRivalTiles = next.tiles.filter(
         (t) =>
           !t.isRoad &&
           !t.isWater &&
@@ -237,8 +245,19 @@ export function runGangOperation(
           t.landmark !== 'bank' &&
           t.landmark !== 'transit_hub'
       );
+      const rivalTiles = allRivalTiles.filter((t) => {
+        const tr = t.gangId ? getPairTreaty(gang, t.gangId).status : 'neutral';
+        return tr !== 'truce' && tr !== 'ceasefire' && tr !== 'alliance' && tr !== 'allied';
+      });
       const target = rivalTiles.length > 0 ? pick(rivalTiles, rng) : null;
-      if (!target) return { state: prev, ok: false, msg: 'No rival blocks left to hit!' };
+      if (!target) {
+        return {
+          state: prev,
+          ok: false,
+          msg: allRivalTiles.length > 0 ? 'All rival blocks are under truce or alliance.' : 'No rival blocks left to hit!',
+        };
+      }
+      recordTurnAction(next, 'gang:order_crew_hit');
       const rival = next.gangs.find((g) => g.id === target.gangId);
       const winChance = clamp(0.45 + freeCrew.length * 0.06 + (gang.cavalryActive ? 0.08 : 0), 0.35, 0.9);
       const pointMan = pick(freeCrew, rng);
@@ -254,6 +273,7 @@ export function runGangOperation(
           rival.strength = clamp(rival.strength - 4, 10, 100);
           rival.grudge = 'beef';
           rival.relation = clamp(rival.relation - 18, -100, 100);
+          setPairTreaty(gang, rival, 'beef', next.turn, { disrespect: 35, reason: 'Crew hit claimed block' });
         }
         let pinchedNote = '';
         if (rng() < 0.25) {
@@ -361,18 +381,27 @@ export function runGangOperation(
   }
 
   if (op === 'request_mission') {
+    if (!canUseTurnAction(prev, 'gang:request_mission', 1)) {
+      return { state: prev, ok: false, msg: 'Already pulled a gang order this month.' };
+    }
     const m = generateGangMission(next);
     p.activeMission = m;
+    recordTurnAction(next, 'gang:request_mission');
     return { state: next, ok: true, msg: m ? `Order received: ${m.title}` : 'No orders right now.' };
   }
 
   if (op === 'execute_mission') {
+    if (!canUseTurnAction(prev, 'gang:execute_mission', 1)) {
+      return { state: prev, ok: false, msg: 'Already ran a gang order this month.' };
+    }
     const m = p.activeMission;
     if (!m) return { state: prev, ok: false, msg: 'No active gang order.' };
+    recordTurnAction(next, 'gang:execute_mission');
     if (m.kind === 'cool_heat') {
       p.heat = clamp(p.heat + 4, 0, 100);
       gang.heat = clamp(gang.heat - 20, 0, 100);
       p.cash += m.rewardCash;
+      p.peakCash = Math.max(p.peakCash, p.cash + p.bank);
       p.clout += m.rewardClout;
       gang.treasury = (gang.treasury ?? 1500) + m.rewardTreasury;
       p.activeMission = null;
@@ -397,6 +426,9 @@ export function runGangOperation(
       p.peakCash = Math.max(p.peakCash, p.cash + p.bank);
       p.clout += m.rewardClout;
       p.heat = clamp(p.heat + 12, 0, 100);
+      if (m.kind === 'stash_run') recordPlayerCrime(p, 'drugs');
+      else if (m.kind === 'tribute') recordPlayerCrime(p, 'robbery');
+      else if (m.kind === 'turf_hit') recordPlayerCrime(p, 'assault');
       gang.treasury = (gang.treasury ?? 1500) + m.rewardTreasury;
       gang.strength = clamp(gang.strength + 4, 10, 100);
       if (p.skills) p.skills.street = clamp((p.skills.street ?? 12) + 4, 0, 100);
@@ -404,9 +436,15 @@ export function runGangOperation(
       if (m.kind === 'turf_hit' && m.targetTileId) {
         const t = next.tiles.find((x) => x.id === m.targetTileId);
         if (t && t.gangId !== gId) {
+          const prevOwner = t.gangId ? next.gangs.find((g) => g.id === t.gangId) : null;
           t.gangId = gId;
           t.turfOwnerId = gId;
           t.hasGraffiti = true;
+          if (prevOwner) {
+            prevOwner.strength = clamp(prevOwner.strength - 3, 10, 100);
+            prevOwner.grudge = 'beef';
+            setPairTreaty(gang, prevOwner, 'beef', next.turn, { disrespect: 35, reason: 'Gang order took block' });
+          }
           flippedNote = ` Flipped ${t.label} to ${gang.tag}!`;
         }
       }
@@ -446,7 +484,10 @@ export function runGangOperation(
   }
 
   if (op === 'hit_turf') {
-    const rivals = next.tiles.filter(
+    if (!canUseTurnAction(prev, 'gang:hit_turf', 1)) {
+      return { state: prev, ok: false, msg: 'Already ran a turf hit this month.' };
+    }
+    const allRivals = next.tiles.filter(
       (t) =>
         !t.isRoad &&
         !t.isWater &&
@@ -459,8 +500,19 @@ export function runGangOperation(
         t.landmark !== 'bank' &&
         t.landmark !== 'transit_hub'
     );
+    const rivals = allRivals.filter((t) => {
+      const tr = t.gangId ? getPairTreaty(gang, t.gangId).status : 'neutral';
+      return tr !== 'truce' && tr !== 'ceasefire' && tr !== 'alliance' && tr !== 'allied';
+    });
     const target = rivals.length > 0 ? pick(rivals, rng) : null;
-    if (!target) return { state: prev, ok: false, msg: 'No rival blocks left to flip!' };
+    if (!target) {
+      return {
+        state: prev,
+        ok: false,
+        msg: allRivals.length > 0 ? 'All neighboring rival blocks are covered by truce or alliance.' : 'No rival blocks left to flip!',
+      };
+    }
+    recordTurnAction(next, 'gang:hit_turf');
     const rival = next.gangs.find((g) => g.id === target.gangId);
     const winChance = clamp(0.42 + perc.fightBonus + wepBoost + streetBonus + allies * 0.06 + (p.streetRankIndex * 0.04), 0.28, 0.9);
     if (rng() < winChance) {
@@ -471,12 +523,14 @@ export function runGangOperation(
       gang.treasury = (gang.treasury ?? 1500) + 180;
       p.clout += 18;
       p.heat = clamp(p.heat + 18, 0, 100);
+      recordPlayerCrime(p, 'assault');
       p.cash += 95;
       p.peakCash = Math.max(p.peakCash, p.cash + p.bank);
       if (rival) {
         rival.strength = clamp(rival.strength - 4, 10, 100);
         rival.grudge = 'beef';
         rival.relation = clamp(rival.relation - 18, -100, 100);
+        setPairTreaty(gang, rival, 'beef', next.turn, { disrespect: 35, reason: 'Player hit rival block' });
       }
       boostLeaderBond(12);
       next.banners.unshift({ id: uid('bn'), title: `Flipped ${target.label}`, detail: `Claimed for ${gang.name}!`, tone: 'purple' });
@@ -512,6 +566,10 @@ export function runGangOperation(
   }
 
   if (op === 'collect_cut') {
+    if (!canUseTurnAction(prev, 'gang:collect_cut', 1)) {
+      return { state: prev, ok: false, msg: 'Already collected block cuts this month.' };
+    }
+    recordTurnAction(next, 'gang:collect_cut');
     const blocks = next.tiles.filter((t) => !t.isRoad && t.gangId === gId).length;
     const rankBonus = STREET_RANKS[p.streetRankIndex]?.taxBonus ?? 20;
     const take = Math.max(40, Math.round(blocks * 12 + rankBonus * 0.6));
@@ -534,8 +592,12 @@ export function runGangOperation(
   }
 
   if (op === 'donate_treasury') {
+    if (!canUseTurnAction(prev, 'gang:donate_treasury', 1)) {
+      return { state: prev, ok: false, msg: 'Already kicked in to the crew box this month.' };
+    }
     const cost = 100;
     if (p.cash < cost) return { state: prev, ok: false, msg: 'Need $100 street cash.' };
+    recordTurnAction(next, 'gang:donate_treasury');
     p.cash -= cost;
     gang.treasury = (gang.treasury ?? 1500) + cost;
     gang.strength = clamp(gang.strength + 3, 10, 100);
@@ -557,8 +619,12 @@ export function runGangOperation(
   }
 
   if (op === 'cool_heat') {
+    if (!canUseTurnAction(prev, 'gang:cool_heat', 1)) {
+      return { state: prev, ok: false, msg: 'Already ran crew heat cover this month.' };
+    }
     const cost = 120;
     if ((gang.treasury ?? 0) < cost) return { state: prev, ok: false, msg: 'Crew treasury needs $120.' };
+    recordTurnAction(next, 'gang:cool_heat');
     gang.treasury -= cost;
     gang.heat = clamp(gang.heat - 22, 0, 100);
     p.heat = clamp(p.heat - 8, 0, 100);
@@ -577,9 +643,13 @@ export function runGangOperation(
   }
 
   if (op === 'challenge_leader') {
+    if (!canUseTurnAction(prev, 'gang:challenge_leader', 1)) {
+      return { state: prev, ok: false, msg: 'Already challenged the Shot Caller this month.' };
+    }
     if (p.streetRankIndex < 3 || p.clout < 110) {
       return { state: prev, ok: false, msg: 'Need Rank 3 (Enforcer+) & 110+ clout to challenge the Shot Caller.' };
     }
+    recordTurnAction(next, 'gang:challenge_leader');
     const winChance = clamp(0.4 + perc.fightBonus + wepBoost + allies * 0.08, 0.25, 0.85);
     if (rng() < winChance) {
       const oldLeader = next.npcs.find((n) => n.alive && n.gangId === gId && n.name === gang.leaderName);
@@ -622,11 +692,15 @@ export function runGangOperation(
   ) {
     const other = next.gangs.find((g) => g.id === targetGangId && g.isActive);
     if (!other) return { state: prev, ok: false, msg: 'Target gang not found.' };
+    if (!canUseTurnAction(prev, `gang:diplo:${other.id}`, 1)) {
+      return { state: prev, ok: false, msg: `Already shifted diplomacy with ${other.tag} this month.` };
+    }
     const cur = getPairTreaty(gang, other.id);
 
     if (op === 'truce') {
       const cost = cur.status === 'blood' ? 160 : 80;
       if (p.cash < cost) return { state: prev, ok: false, msg: `Need $${cost} parley money (${cur.status === 'blood' ? 'blood war sit-down' : 'truce tab'}).` };
+      recordTurnAction(next, `gang:diplo:${other.id}`);
       p.cash -= cost;
       other.relation = clamp(other.relation + 30, -100, 100);
       other.grudge = other.relation >= 0 ? 'none' : 'tension';
@@ -657,6 +731,7 @@ export function runGangOperation(
       if (cur.score < 12 && p.cash < 150) {
         return { state: prev, ok: false, msg: 'Need better standing or $150 goodwill tribute.' };
       }
+      recordTurnAction(next, `gang:diplo:${other.id}`);
       if (cur.score < 12) p.cash -= 150;
       setPairTreaty(gang, other, 'alliance', next.turn, {
         score: Math.max(cur.score + 30, 68),
@@ -686,6 +761,7 @@ export function runGangOperation(
       if (cur.status !== 'alliance') {
         return { state: prev, ok: false, msg: 'Form an alliance first before consolidating sets.' };
       }
+      recordTurnAction(next, `gang:diplo:${other.id}`);
       mergeFactions(
         next,
         gang,
@@ -699,6 +775,7 @@ export function runGangOperation(
     }
 
     if (op === 'declare_beef') {
+      recordTurnAction(next, `gang:diplo:${other.id}`);
       other.relation = clamp(other.relation - 24, -100, 100);
       other.grudge = 'beef';
       setPairTreaty(gang, other, 'beef', next.turn, {
@@ -723,6 +800,7 @@ export function runGangOperation(
     }
 
     // declare_blood
+    recordTurnAction(next, `gang:diplo:${other.id}`);
     other.relation = clamp(other.relation - 45, -100, 100);
     other.grudge = 'blood';
     setPairTreaty(gang, other, 'blood', next.turn, {

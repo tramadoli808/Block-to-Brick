@@ -34,15 +34,26 @@ import {
 import { ArmorySubTab, AssetsSubTab } from './components/ArmoryAssetsSubTabs';
 import { CityTabPanel } from './components/CityTabPanel';
 import { DeathScreen } from './components/DeathScreen';
+import { GangCustomizerPanel } from './components/GangCustomizerPanel';
 import { IsoCityCanvas } from './components/IsoCityCanvas';
 import { OverlaysAndModals } from './components/OverlaysAndModals';
 import { PixelPortrait } from './components/PixelPortrait';
 import { PrisonConsole } from './components/PrisonConsole';
 import { SelfGangTab } from './components/SelfGangTab';
 import { SelfLifeTab } from './components/SelfLifeTab';
-import { SettingsModal } from './components/SettingsModal';
+import { SettingsModal, type SettingsModalTab } from './components/SettingsModal';
 import { TypewriterText } from './components/TypewriterText';
 import { playSfx } from './game/audio';
+import { applyCustomCityLabelsToState } from './game/cityGenerator';
+import {
+  type CustomPacksBundle,
+  buildPaletteFromColors,
+  gangsToTemplates,
+  getEffectiveCityNamePresets,
+  hydrateTemplatesToGangs,
+  loadCustomPacks,
+  saveCustomPacks,
+} from './game/customPacks';
 import {
   CITY_NAME_PRESETS,
   FACIAL_HAIRS,
@@ -77,6 +88,7 @@ import {
   meetPersonAtVenue,
   resolveStreetEncounterState,
   trainMuscleState,
+  triggerStreetEncounterState,
 } from './game/bodyAndEncounters';
 import {
   exportGangPoliticsJson,
@@ -143,6 +155,7 @@ import {
   expungeRecord,
   launderCash,
   practiceSkill,
+  quashFugitiveWarrant,
   rentResidentialProperty,
   sellProperty,
   takeOrPayLoan,
@@ -152,18 +165,23 @@ import { computeReminders, runTransitPlugins } from './game/plugins';
 import {
   bankTransferAction,
   barberCutAction,
+  barPourAction,
   buyPropertyAction,
   dnaTestAction,
   dyeHairAction,
   gasStationAction,
   laborShiftAction,
+  liquorScratchAction,
   moveHomeAction,
   pickupBallAction,
   resolveAmbushAction,
+  stashCoolHeatAction,
+  stripMallAction,
   taxCornerAction,
   toggleTattooAction,
   upgradePropertyAction,
 } from './game/uiActions';
+import { canUseTurnAction, getTurnActionCount } from './game/utils';
 import type {
   EducationLevel,
   FacialHair,
@@ -250,6 +268,7 @@ export default function App() {
   const [setupHair, setSetupHair] = useState<HairStyle>(state.player.hairStyle);
   const [setupFacial, setSetupFacial] = useState<FacialHair>(state.player.facialHair);
   const [setupSkin, setSetupSkin] = useState<string>(state.player.skinTone);
+  const [setupYear, setSetupYear] = useState<string>(() => String(state.timeline_year));
   const [setupGangs, setSetupGangs] = useState<Gang[]>(() => state.gangs.map((g) => ({ ...g })));
   const [showGangEditor, setShowGangEditor] = useState(false);
 
@@ -262,7 +281,9 @@ export default function App() {
   const [feedFilter, setFeedFilter] = useState<'all' | FeedCategory>('all');
   const [peopleFilter, setPeopleFilter] = useState<'all' | NpcGroup | 'prison'>('all');
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsModalTab>('general');
   const [remindersOpen, setRemindersOpen] = useState(false);
+  const [showTerritories, setShowTerritories] = useState(false);
   const [focusRequest, setFocusRequest] = useState<{ col: number; row: number; nonce: number } | null>(null);
   const [isMoving, setIsMoving] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -372,34 +393,101 @@ export default function App() {
     setFocusRequest({ col, row, nonce: Date.now() });
   }, []);
 
+  const openSettingsModal = useCallback((tab: SettingsModalTab = 'general') => {
+    setSettingsInitialTab(tab);
+    setSettingsOpen(true);
+  }, []);
+
+  const handleApplyCityPools = useCallback((rollCityName: boolean) => {
+    const updated = applyCustomCityLabelsToState(stateRef.current, rollCityName);
+    setState(updated);
+    if (rollCityName) setSetupCityName(updated.city.name);
+    setToast(rollCityName ? `City renamed to ${updated.city.name}.` : 'Updated city & street labels.');
+  }, []);
+
+  const handleSyncCustomGangs = useCallback((panelGangs: Gang[]) => {
+    const hydrated = panelGangs.map((g) => ({
+      ...g,
+      palette: buildPaletteFromColors(g.color, g.palette?.tagStyle ?? 'solid', g.palette?.accent),
+    }));
+    setSetupGangs(hydrated);
+    setState((prev) => {
+      const byId = new Map(hydrated.map((g) => [g.id, g]));
+      const nextGangs = prev.gangs.map((existing) => {
+        const match = byId.get(existing.id);
+        if (!match) return existing;
+        return {
+          ...existing,
+          name: match.name,
+          tag: match.tag,
+          vibe: match.vibe,
+          color: match.color,
+          pattern: match.pattern,
+          initiationType: match.initiationType,
+          aggression: match.aggression,
+          leaderName: match.leaderName || existing.leaderName,
+          palette: match.palette,
+        };
+      });
+      return { ...prev, gangs: nextGangs };
+    });
+    setToast('Synced custom crew styles to city.');
+  }, []);
+
+  const handleCustomPacksChanged = useCallback((bundle: CustomPacksBundle) => {
+    if (!stateRef.current.player.hasStarted && bundle.customGangs && bundle.customGangs.length > 0) {
+      const rng = createRng(stateRef.current.city.seed + 511);
+      const nextGangs = hydrateTemplatesToGangs(bundle.customGangs, rng, () =>
+        nameFromHeritage(generateHeritage(rng), rng, rng() < 0.78 ? 'man' : 'woman').name
+      );
+      setSetupGangs(nextGangs);
+    }
+  }, []);
+
   /* ---------------- SETUP START ---------------- */
 
   const handleStartNewLife = () => {
-    const cleanCity = setupCityName.trim() || CITY_NAME_PRESETS[0];
+    const cityPresets = getEffectiveCityNamePresets();
+    const cleanCity = setupCityName.trim() || cityPresets[0] || CITY_NAME_PRESETS[0];
     const cleanName = setupName.trim() || 'Devon Brooks';
+    const parsedYear = parseInt(setupYear.trim(), 10);
+    const cleanYear = Number.isFinite(parsedYear) ? clamp(parsedYear, 1920, 2100) : state.timeline_year;
     const originDef = ORIGINS.find((o) => o.id === setupOrigin) ?? ORIGINS[0];
     const rng = createRng(state.city.seed + 313);
     const heritage = generateHeritage(rng);
-    const gangs = setupGangs.map((g) => ({ ...g }));
+    const gangs: Gang[] = setupGangs.map((g) => ({
+      ...g,
+      palette:
+        g.palette?.primary === g.color
+          ? g.palette
+          : buildPaletteFromColors(g.color, g.palette?.tagStyle ?? 'solid', g.palette?.accent),
+    }));
+    const currentIds = state.gangs.map((g) => g.id).join('|');
+    const nextIds = gangs.map((g) => g.id).join('|');
+    const baseState =
+      currentIds !== nextIds ? createNewGameState(state.city.seed, cleanCity, gangs, cleanYear) : state;
+
     const nameParts = cleanName.split(/\s+/);
     const playerSurname = nameParts.length >= 2 ? nameParts[nameParts.length - 1] : undefined;
-    const homeId = state.player.homeTileId || getFallbackHomeTileId(state);
-    const homeTile = state.tiles.find((t) => t.id === homeId) ?? state.tiles[0];
-    const npcs = generateInitialNpcs(setupOrigin, gangs, rng, playerSurname, state.tiles, homeId);
-    const startGang = originDef.allowsStartCrew ? setupStartGang : null;
+    const homeId = baseState.player.homeTileId || getFallbackHomeTileId(baseState);
+    const homeTile = baseState.tiles.find((t) => t.id === homeId) ?? baseState.tiles[0];
+    const npcs = generateInitialNpcs(setupOrigin, gangs, rng, playerSurname, baseState.tiles, homeId);
+    const startGang = originDef.allowsStartCrew && gangs.some((g) => g.id === setupStartGang) ? setupStartGang : null;
     const startGangDef = startGang ? gangs.find((g) => g.id === startGang) : null;
     const validHairs = hairPoolForGender(setupGender);
     const safeHair: HairStyle = validHairs.includes(setupHair) ? setupHair : validHairs[0];
     const safeFacial: FacialHair = setupGender === 'man' ? setupFacial : 'none';
 
     playSfx('milestone', state.settings.muted);
-    setState((prev) => ({
-      ...prev,
-      city: { ...prev.city, name: cleanCity },
+    setState(() => ({
+      ...baseState,
+      timeline_year: cleanYear,
+      city: { ...baseState.city, name: cleanCity },
       gangs,
       npcs,
+      newsWire: baseState.newsWire.map((n) => ({ ...n, year: cleanYear })),
       player: {
-        ...prev.player,
+        ...baseState.player,
         name: cleanName,
         nickname: undefined,
         gender: setupGender,
@@ -440,10 +528,10 @@ export default function App() {
         {
           id: uid('f'),
           turn: 1,
-          month: prev.month,
-          year: prev.timeline_year,
+          month: baseState.month,
+          year: cleanYear,
           category: 'milestone',
-          title: `Day One in ${cleanCity}`,
+          title: `Day One in ${cleanCity} (${cleanYear})`,
           location: homeTile?.label ?? 'Home Block',
           body: `${cleanName} (${setupGender}) stepped out the front door at ${homeTile?.label ?? 'home'} (${originDef.label}).${startGangDef ? ` Already tied in with ${startGangDef.name} as a Runner.` : ' Unaffiliated and charting a path block by block.'}`,
           quote:
@@ -461,6 +549,7 @@ export default function App() {
       lastSavedAt: new Date().toISOString(),
     }));
     setActiveTab('map');
+    setShowTerritories(false);
     setSelectedTileId(homeId);
     setFocusRequest({ col: homeTile?.col ?? 1, row: homeTile?.row ?? 1, nonce: Date.now() });
   };
@@ -471,6 +560,7 @@ export default function App() {
     const freshHome = fresh.player.homeTileId || getFallbackHomeTileId(fresh);
     const freshTile = fresh.tiles.find((t) => t.id === freshHome);
     setState(fresh);
+    setShowTerritories(false);
     setSetupCityName(fresh.city.name);
     setSetupName(fresh.player.name);
     setSetupGender(fresh.player.gender);
@@ -484,6 +574,7 @@ export default function App() {
     setSetupHair(fresh.player.hairStyle);
     setSetupFacial(fresh.player.facialHair);
     setSetupSkin(fresh.player.skinTone);
+    setSetupYear(String(fresh.timeline_year));
     setSetupGangs(fresh.gangs.map((g) => ({ ...g })));
     setSelectedTileId(freshHome);
     if (freshTile) setFocusRequest({ col: freshTile.col, row: freshTile.row, nonce: Date.now() });
@@ -781,7 +872,9 @@ export default function App() {
     playSfx(injuredNow ? 'hit' : res.state !== state ? 'milestone' : 'click', state.settings.muted);
   };
 
-  const handleBodyAction = (action: 'protein' | 'creatine' | 'meal_prep' | 'rest' | 'rehab_clinic' | 'rehab_pt') => {
+  const handleBodyAction = (
+    action: 'protein' | 'creatine' | 'meal_prep' | 'rest' | 'rehab_clinic' | 'rehab_pt' | 'cardio_bag' | 'quick_meal'
+  ) => {
     const res = bodyActionState(state, action);
     setState(res.state);
     setToast(res.msg);
@@ -794,13 +887,17 @@ export default function App() {
       return;
     }
     if (state.pendingEncounter) return;
+    if (!canUseTurnAction(state, 'encounter:walk', 1)) {
+      setToast('Already walked the block this month.');
+      return;
+    }
     const loc = currentTile?.label ?? 'East Elm Avenue';
-    const enc = generateStreetEncounter(state, loc, () => Math.random(), createNpc);
-    if (!enc) {
+    const updated = triggerStreetEncounterState(state, loc, () => Math.random(), createNpc);
+    if (updated === state || !updated.pendingEncounter) {
       setToast('Block is quiet right now.');
       return;
     }
-    setState((prev) => ({ ...prev, pendingEncounter: enc }));
+    setState(updated);
     playSfx('ambush', state.settings.muted);
   };
 
@@ -816,7 +913,10 @@ export default function App() {
       return;
     }
     const res = meetPersonAtVenue(state, tile, createNpc);
-    if (!res.npc) return;
+    if (!res.npc) {
+      setToast('Already met someone this month.');
+      return;
+    }
     setState(res.state);
     setToast(`Met ${res.npc.name} (${res.npc.role})`);
     playSfx('milestone', state.settings.muted);
@@ -835,8 +935,13 @@ export default function App() {
     const g = state.gangs.find((x) => x.id === tile.gangId);
     if (!g) return;
     const isOwn = state.player.gangId === tile.gangId;
+    const updated = taxCornerAction(state, tile, isOwn, g.name);
+    if (updated === state) {
+      setToast('Corner limit reached this month (max 2/mo).');
+      return;
+    }
+    setState(updated);
     playSfx(isOwn ? 'coin' : 'hit', state.settings.muted);
-    setState((prev) => taxCornerAction(prev, tile, isOwn, g.name));
   };
 
   const handleAttemptJoinGang = (gangId: GangId) => {
@@ -919,6 +1024,13 @@ export default function App() {
     playSfx(res.ok ? 'gavel' : 'click', state.settings.muted);
   };
 
+  const handleQuashWarrant = () => {
+    const res = quashFugitiveWarrant(state);
+    setState(res.state);
+    setToast(res.msg);
+    playSfx(res.ok ? 'gavel' : 'click', state.settings.muted);
+  };
+
   const handleTreatCondition = (condId: HealthConditionId) => {
     const res = treatCondition(state, condId);
     setState(res.state);
@@ -952,6 +1064,10 @@ export default function App() {
 
   const handlePrisonAction = (action: PrisonActionId) => {
     const updated = executePrisonAction(state, action);
+    if (updated === state) {
+      setToast('Action unavailable or monthly limit reached.');
+      return;
+    }
     setState(updated);
     playSfx(
       action === 'craft_shank' || action === 'cellmate_fight'
@@ -960,7 +1076,7 @@ export default function App() {
           ? 'gavel'
           : action === 'attempt_escape'
             ? 'ambush'
-            : action.startsWith('infirmary_')
+            : action.startsWith('infirmary_') || action.startsWith('yard_')
               ? 'milestone'
               : 'click',
       state.settings.muted
@@ -970,7 +1086,7 @@ export default function App() {
   const handleLifeActivity = (act: LifeActivityId) => {
     const updated = executeLifeActivity(state, act);
     if (updated === state) {
-      setToast('Action unavailable — check cash, crew/front status, or skill needs.');
+      setToast('Action unavailable — check cash, requirements, or monthly limit.');
       return;
     }
     setState(updated);
@@ -985,11 +1101,20 @@ export default function App() {
   };
 
   const handleGambling = (game: 'dice' | 'blackjack' | 'lottery', amt: number) => {
+    if (state.prison) return setToast('Locked in county.');
     if (state.player.cash < amt) {
       setToast(`Need $${amt} street cash.`);
       return;
     }
     const updated = playGambling(state, game, amt);
+    if (updated === state) {
+      setToast(
+        game === 'lottery'
+          ? 'Already bought a Corner Lottery ticket this month.'
+          : 'Back-room table limit reached (3 hands/month).'
+      );
+      return;
+    }
     setState(updated);
     playSfx('coin', state.settings.muted);
   };
@@ -1054,33 +1179,35 @@ export default function App() {
   if (!state.player.hasStarted) {
     const selectedOriginDef = ORIGINS.find((o) => o.id === setupOrigin) ?? ORIGINS[0];
     return (
-      <div className="flex h-full w-full items-center justify-center overflow-y-auto bg-[#0a0a0c] p-4">
-        <div className="w-full max-w-3xl border border-[#262632] bg-[#111115] p-5 sm:p-7">
-          <div className="flex flex-col gap-4 border-b border-[#262632] pb-5 sm:flex-row sm:items-start sm:justify-between">
-            <div>
-              <h1 className="font-pixel text-4xl leading-none text-[#ecebe4] sm:text-5xl">Block to Brick</h1>
-              <p className="mt-1.5 text-xs text-[#9896a3]">
-                {state.city.gridSize ?? 24}×{state.city.gridSize ?? 24} living isometric city{state.city.geographyType ? ` · ${state.city.geographyType}` : ''} · persistent nemesis grudges · seed {state.city.seed}
+      <div className="safe-screen flex h-full w-full flex-col overflow-y-auto bg-[#0a0a0c]">
+        <div className="mx-auto my-auto w-full max-w-3xl shrink-0 border border-[#262632] bg-[#111115] p-4 sm:p-7">
+          <div className="flex flex-row items-center justify-between gap-3 border-b border-[#262632] pb-4 sm:items-start sm:gap-4 sm:pb-5">
+            <div className="min-w-0 flex-1">
+              <h1 className="font-pixel text-3xl leading-none text-[#ecebe4] sm:text-5xl">Block to Brick</h1>
+              <p className="mt-1.5 text-[11px] leading-snug text-[#9896a3] sm:text-xs">
+                {state.city.gridSize ?? 24}×{state.city.gridSize ?? 24} living isometric city{state.city.geographyType ? ` · ${state.city.geographyType}` : ''} · seed {state.city.seed}
               </p>
             </div>
-            <PixelPortrait
-              skinTone={setupSkin}
-              gender={setupGender}
-              hairStyle={setupHair}
-              hairColor={setupHairColor}
-              hairDyed={setupHairDyed}
-              tattoo={setupTattoo}
-              facialHair={setupGender === 'man' ? setupFacial : 'none'}
-              earrings={setupEarrings}
-              goldChain={setupGoldChain}
-              bandanaColor={
-                selectedOriginDef.allowsStartCrew && setupStartGang
-                  ? setupGangs.find((g) => g.id === setupStartGang)?.color ?? null
-                  : null
-              }
-              size={84}
-              seed={setupName || 'setup'}
-            />
+            <div className="shrink-0">
+              <PixelPortrait
+                skinTone={setupSkin}
+                gender={setupGender}
+                hairStyle={setupHair}
+                hairColor={setupHairColor}
+                hairDyed={setupHairDyed}
+                tattoo={setupTattoo}
+                facialHair={setupGender === 'man' ? setupFacial : 'none'}
+                earrings={setupEarrings}
+                goldChain={setupGoldChain}
+                bandanaColor={
+                  selectedOriginDef.allowsStartCrew && setupStartGang
+                    ? setupGangs.find((g) => g.id === setupStartGang)?.color ?? null
+                    : null
+                }
+                size={76}
+                seed={setupName || 'setup'}
+              />
+            </div>
           </div>
 
           <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -1095,7 +1222,10 @@ export default function App() {
                 />
                 <button
                   type="button"
-                  onClick={() => setSetupCityName(CITY_NAME_PRESETS[Math.floor(Math.random() * CITY_NAME_PRESETS.length)])}
+                  onClick={() => {
+                    const presets = getEffectiveCityNamePresets();
+                    setSetupCityName(presets[Math.floor(Math.random() * presets.length)] ?? CITY_NAME_PRESETS[0]);
+                  }}
                   className="h-10 border border-[#262632] bg-[#18181f] px-3 text-[11px] text-[#d8d4c8]"
                 >
                   Roll
@@ -1124,6 +1254,27 @@ export default function App() {
                   className="h-10 border border-[#262632] bg-[#18181f] px-3 text-[11px] text-[#d8d4c8]"
                 >
                   Roll
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-1.5 sm:col-span-2">
+              <label className="text-[11px] text-[#9896a3]">Starting year</label>
+              <div className="flex gap-2">
+                <input
+                  type="number"
+                  min={1920}
+                  max={2100}
+                  value={setupYear}
+                  onChange={(e) => setSetupYear(e.target.value)}
+                  className="h-10 w-32 border border-[#262632] bg-[#0a0a0c] px-3 text-xs text-[#ecebe4] tabular-nums"
+                />
+                <button
+                  type="button"
+                  onClick={() => setSetupYear(String(1980 + Math.floor(Math.random() * 30)))}
+                  className="h-10 border border-[#262632] bg-[#18181f] px-3 text-[11px] text-[#d8d4c8] hover:border-[#d8d4c8]"
+                >
+                  Roll (80s–2000s)
                 </button>
               </div>
             </div>
@@ -1347,39 +1498,39 @@ export default function App() {
               </div>
             )}
 
-            <div className="sm:col-span-2">
-              <button
-                type="button"
-                onClick={() => setShowGangEditor((v) => !v)}
-                className="h-9 border border-[#262632] bg-[#0a0a0c] px-3 text-[11px] text-[#d8d4c8] hover:border-[#d8d4c8]"
-              >
-                {showGangEditor ? 'Hide Crew Customizer' : 'Customize City Gangs (Optional)'}
-              </button>
+            <div className="space-y-2 sm:col-span-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowGangEditor((v) => !v)}
+                  className="h-9 border border-[#262632] bg-[#0a0a0c] px-3 text-[11px] text-[#d8d4c8] hover:border-[#d8d4c8]"
+                >
+                  {showGangEditor ? 'Hide Crew Customizer' : `Customize City Gangs (${setupGangs.length})`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openSettingsModal('custom')}
+                  className="flex h-9 items-center gap-1.5 border border-[#4a7ba7] bg-[#141d26] px-3 text-[11px] text-[#cfe4f7] hover:border-[#7fb1de]"
+                >
+                  <Sparkles className="h-3.5 w-3.5 text-[#c8963e]" />
+                  Name / City Pools &amp; Packs
+                </button>
+              </div>
               {showGangEditor && (
-                <div className="mt-2 grid grid-cols-1 gap-2 border border-[#262632] bg-[#0a0a0c] p-3 sm:grid-cols-2">
-                  {setupGangs.map((g, idx) => (
-                    <div key={g.id} className="flex items-center gap-2 text-xs">
-                      <span className="h-5 w-5 shrink-0 border border-[#262632]" style={{ backgroundColor: g.color }} />
-                      <input
-                        value={g.name}
-                        onChange={(e) => {
-                          const v = e.target.value;
-                          setSetupGangs((list) => list.map((x, i) => (i === idx ? { ...x, name: v } : x)));
-                        }}
-                        className="h-8 min-w-0 flex-1 border border-[#262632] bg-[#111115] px-2 text-[11px] text-[#ecebe4]"
-                      />
-                      <input
-                        value={g.tag}
-                        maxLength={3}
-                        onChange={(e) => {
-                          const v = e.target.value.toUpperCase();
-                          setSetupGangs((list) => list.map((x, i) => (i === idx ? { ...x, tag: v } : x)));
-                        }}
-                        className="h-8 w-12 border border-[#262632] bg-[#111115] px-1.5 text-center text-[11px] text-[#d8d4c8]"
-                      />
-                    </div>
-                  ))}
-                </div>
+                <GangCustomizerPanel
+                  gangs={setupGangs}
+                  compact
+                  onChange={setSetupGangs}
+                  onSaveAsDefaultPack={(gangsToSave) => {
+                    const currentPacks = loadCustomPacks();
+                    saveCustomPacks({
+                      ...currentPacks,
+                      gangPools: { ...currentPacks.gangPools, rosterMode: 'fixed' },
+                      customGangs: gangsToTemplates(gangsToSave),
+                    });
+                  }}
+                  onOpenPackSettings={() => openSettingsModal('custom')}
+                />
               )}
             </div>
           </div>
@@ -1401,6 +1552,27 @@ export default function App() {
             </button>
           </div>
         </div>
+
+        <SettingsModal
+          open={settingsOpen}
+          initialTab={settingsInitialTab}
+          state={state}
+          onClose={() => setSettingsOpen(false)}
+          onUpdateSettings={updateSettings}
+          onTogglePlugin={togglePlugin}
+          onManualSave={() => setState((prev) => saveGameNow(prev))}
+          onImportState={(imported) => {
+            setState(imported);
+            setSetupCityName(imported.city.name);
+            setSetupYear(String(imported.timeline_year));
+            setSetupGangs(imported.gangs.map((g) => ({ ...g })));
+            setSelectedTileId(imported.player.homeTileId || getFallbackHomeTileId(imported));
+          }}
+          onWipeNewCity={handleWipeNewCity}
+          onApplyCityPools={handleApplyCityPools}
+          onSyncCustomGangs={handleSyncCustomGangs}
+          onCustomPacksChanged={handleCustomPacksChanged}
+        />
       </div>
     );
   }
@@ -1422,6 +1594,7 @@ export default function App() {
           if (homeTile) setFocusRequest({ col: homeTile.col, row: homeTile.row, nonce: Date.now() });
           setSelfSubTab('profile');
           setFeedFilter('all');
+          setShowTerritories(false);
           setActiveTab('map');
           playSfx('milestone', state.settings.muted);
         }}
@@ -1616,11 +1789,21 @@ export default function App() {
               {tGang && (
                 <button
                   type="button"
-                  disabled={Boolean(state.pendingAmbush)}
+                  disabled={
+                    Boolean(state.pendingAmbush) ||
+                    !canUseTurnAction(state, `tile:tax:${selectedTile.id}`, 1) ||
+                    !canUseTurnAction(state, 'tile:tax_total', 2)
+                  }
                   onClick={() => handleTaxCorner(selectedTile)}
-                  className="col-span-2 h-9 border border-[#262632] bg-[#18181f] text-[11px] text-[#ecebe4] hover:border-[#7c5cbf]"
+                  className="col-span-2 h-9 border border-[#262632] bg-[#18181f] text-[11px] text-[#ecebe4] hover:border-[#7c5cbf] disabled:opacity-40"
                 >
-                  {state.player.gangId === tGang.id ? 'Tax Corner (+cash / +clout)' : 'Spin Block (+cash / +heat)'}
+                  {!canUseTurnAction(state, `tile:tax:${selectedTile.id}`, 1)
+                    ? 'Corner Taxed (Done)'
+                    : !canUseTurnAction(state, 'tile:tax_total', 2)
+                      ? 'Corner Limit Reached (2/2)'
+                      : state.player.gangId === tGang.id
+                        ? 'Tax Corner (+cash / +clout)'
+                        : 'Spin Block (+cash / +heat)'}
                 </button>
               )}
 
@@ -1714,10 +1897,14 @@ export default function App() {
               {selectedTile.landmark === 'laundromat' && (
                 <button
                   type="button"
+                  disabled={!canUseTurnAction(state, 'life:launder', 2)}
                   onClick={() => handleLaunderCash(120, true)}
-                  className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#4a7ba7] bg-[#141d26] text-[11px] text-[#ecebe4]"
+                  className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#4a7ba7] bg-[#141d26] text-[11px] text-[#ecebe4] disabled:opacity-40"
                 >
-                  <Sparkles className="h-3.5 w-3.5 text-[#6fa2d4]" /> Launder Street Cash ($120)
+                  <Sparkles className="h-3.5 w-3.5 text-[#6fa2d4]" />
+                  {canUseTurnAction(state, 'life:launder', 2)
+                    ? `Launder Street Cash ($120 · ${2 - getTurnActionCount(state, 'life:launder')}/2)`
+                    : 'Laundered 2/2 This Month'}
                 </button>
               )}
 
@@ -1756,17 +1943,23 @@ export default function App() {
                 <>
                   <button
                     type="button"
+                    disabled={!canUseTurnAction(state, 'life:mixtape', 1)}
                     onClick={() => handleLifeActivity('mixtape')}
-                    className="h-8 border border-[#7c5cbf] bg-[#1e182b] text-[10px] font-medium text-[#ecebe4]"
+                    className="h-8 border border-[#7c5cbf] bg-[#1e182b] text-[10px] font-medium text-[#ecebe4] disabled:opacity-40"
                   >
-                    Cut Track / Mixtape
+                    {canUseTurnAction(state, 'life:mixtape', 1) ? 'Cut Track / Mixtape' : 'Mixtape (Done)'}
                   </button>
                   <button
                     type="button"
+                    disabled={
+                      !canUseTurnAction(state, 'skill:music', 1) ||
+                      !canUseTurnAction(state, 'skill:practice', 2) ||
+                      (state.player.skills?.music ?? 0) >= 100
+                    }
                     onClick={() => handlePracticeSkill('music')}
-                    className="h-8 border border-[#4a7ba7] bg-[#141d26] text-[10px] font-medium text-[#6fa2d4]"
+                    className="h-8 border border-[#4a7ba7] bg-[#141d26] text-[10px] font-medium text-[#6fa2d4] disabled:opacity-40"
                   >
-                    Train Music ($35)
+                    {canUseTurnAction(state, 'skill:music', 1) ? 'Train Music ($35)' : 'Music (Done)'}
                   </button>
                 </>
               )}
@@ -1774,24 +1967,30 @@ export default function App() {
               {selectedTile.landmark === 'court' && (
                 <button
                   type="button"
+                  disabled={!canUseTurnAction(state, 'tile:ball', 1)}
                   onClick={() => {
+                    const updated = pickupBallAction(state);
+                    if (updated === state) return setToast('Already ran pickup ball this month.');
                     playSfx('click', state.settings.muted);
-                    setState(pickupBallAction);
+                    setState(updated);
                     setToast('Ran pickup ball (-10 stress)');
                   }}
-                  className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#4fb477] bg-[#132018] text-[11px] text-[#ecebe4]"
+                  className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#4fb477] bg-[#132018] text-[11px] text-[#ecebe4] disabled:opacity-40"
                 >
-                  <Flame className="h-3.5 w-3.5 text-[#4fb477]" /> Shoot Pickup Ball (Free)
+                  <Flame className="h-3.5 w-3.5 text-[#4fb477]" />
+                  {canUseTurnAction(state, 'tile:ball', 1) ? 'Shoot Pickup Ball (Free)' : 'Pickup Ball (Done)'}
                 </button>
               )}
 
               {selectedTile.landmark === 'precinct' && (
                 <button
                   type="button"
+                  disabled={!canUseTurnAction(state, 'life:bribe_heat', 1)}
                   onClick={() => handleLifeActivity('bribe_heat')}
-                  className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#c8963e] bg-[#211a10] text-[11px] text-[#d6a754]"
+                  className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#c8963e] bg-[#211a10] text-[11px] text-[#d6a754] disabled:opacity-40"
                 >
-                  <ShieldAlert className="h-3.5 w-3.5" /> Bribe Desk Sergeant ($130)
+                  <ShieldAlert className="h-3.5 w-3.5" />
+                  {canUseTurnAction(state, 'life:bribe_heat', 1) ? 'Bribe Desk Sergeant ($130)' : 'Desk Paid Off (Done)'}
                 </button>
               )}
 
@@ -1804,18 +2003,23 @@ export default function App() {
                   )}
                   <button
                     type="button"
+                    disabled={!canUseTurnAction(state, 'life:doctor', 1)}
                     onClick={() => handleLifeActivity('doctor')}
-                    className="col-span-2 flex h-8 items-center justify-center gap-1 border border-[#4fb477] bg-[#132018] text-[10px] text-[#ecebe4]"
+                    className="col-span-2 flex h-8 items-center justify-center gap-1 border border-[#4fb477] bg-[#132018] text-[10px] text-[#ecebe4] disabled:opacity-40"
                   >
-                    <Activity className="h-3.5 w-3.5 text-[#4fb477]" /> Full Checkup &amp; Meds (${getKarmaPrice(65, state.player.karma ?? 0, 'clean')})
+                    <Activity className="h-3.5 w-3.5 text-[#4fb477]" />
+                    {canUseTurnAction(state, 'life:doctor', 1)
+                      ? `Full Checkup & Meds ($${getKarmaPrice(65, state.player.karma ?? 0, 'clean')})`
+                      : 'Checkup Done This Month'}
                   </button>
                   {(state.player.injuries?.length ?? 0) > 0 && (
                     <button
                       type="button"
+                      disabled={!canUseTurnAction(state, 'body:rehab', 1)}
                       onClick={() => handleBodyAction('rehab_pt')}
-                      className="col-span-2 h-8 border border-[#4a7ba7] bg-[#141d26] text-[10px] text-[#6fa2d4]"
+                      className="col-span-2 h-8 border border-[#4a7ba7] bg-[#141d26] text-[10px] text-[#6fa2d4] disabled:opacity-40"
                     >
-                      PT Injury Rehab ($140)
+                      {canUseTurnAction(state, 'body:rehab', 1) ? 'PT Injury Rehab ($140)' : 'Rehab Done This Month'}
                     </button>
                   )}
                 </>
@@ -1824,18 +2028,14 @@ export default function App() {
               {selectedTile.landmark === 'diner' && (
                 <button
                   type="button"
-                  onClick={() => {
-                    if (state.player.cash < 15) return setToast('Need $15.');
-                    playSfx('coin', state.settings.muted);
-                    setState((prev) => ({
-                      ...prev,
-                      player: { ...prev.player, cash: prev.player.cash - 15, food: clamp(prev.player.food + 35, 0, 100), hp: clamp(prev.player.hp + 8, 0, prev.player.maxHp) },
-                    }));
-                    setToast('Ate hot plate (+35 food)');
-                  }}
-                  className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#d8d4c8] bg-[#18181f] text-[11px] text-[#ecebe4]"
+                  disabled={!canUseTurnAction(state, 'body:quick_meal', 2) || (state.player.food >= 100 && state.player.hp >= state.player.maxHp)}
+                  onClick={() => handleBodyAction('quick_meal')}
+                  className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#d8d4c8] bg-[#18181f] text-[11px] text-[#ecebe4] disabled:opacity-40"
                 >
-                  <Utensils className="h-3.5 w-3.5" /> Grab Diner Plate ($15)
+                  <Utensils className="h-3.5 w-3.5" />
+                  {getTurnActionCount(state, 'body:quick_meal') >= 2
+                    ? 'Diner Plates (2/2 Done)'
+                    : `Grab Diner Plate ($15 · ${2 - getTurnActionCount(state, 'body:quick_meal')}/2)`}
                 </button>
               )}
 
@@ -1855,62 +2055,53 @@ export default function App() {
               {activePoi === 'liquor' && (
                 <button
                   type="button"
+                  disabled={!canUseTurnAction(state, 'poi:liquor', 1)}
                   onClick={() => {
-                    if (state.player.cash < 14) return setToast('Need $14.');
-                    const lotto = Math.random() < 0.2 ? 35 : 0;
-                    playSfx('coin', state.settings.muted);
-                    setState((prev) => ({
-                      ...prev,
-                      player: {
-                        ...prev.player,
-                        cash: prev.player.cash - 14 + lotto,
-                        stress: clamp(prev.player.stress - 12, 0, 100),
-                        food: clamp(prev.player.food + 8, 0, 100),
-                      },
-                    }));
-                    setToast(lotto > 0 ? `Scratch-off hit +$${lotto}! (-12 stress)` : 'Bottle & snack (-12 stress)');
+                    const res = liquorScratchAction(state);
+                    setState(res.state);
+                    setToast(res.msg);
+                    playSfx(res.ok ? 'coin' : 'click', state.settings.muted);
                   }}
-                  className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#7c5cbf] bg-[#1e182b] text-[11px] text-[#ecebe4]"
+                  className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#7c5cbf] bg-[#1e182b] text-[11px] text-[#ecebe4] disabled:opacity-40"
                 >
-                  <Sparkles className="h-3.5 w-3.5 text-[#a385e0]" /> Liquor &amp; Scratch-Off ($14)
+                  <Sparkles className="h-3.5 w-3.5 text-[#a385e0]" />
+                  {canUseTurnAction(state, 'poi:liquor', 1) ? 'Liquor & Scratch-Off ($14)' : 'Scratcher Played (Done)'}
                 </button>
               )}
 
               {activePoi === 'bar' && (
                 <button
                   type="button"
+                  disabled={!canUseTurnAction(state, 'poi:bar', 1)}
                   onClick={() => {
-                    if (state.player.cash < 18) return setToast('Need $18.');
-                    playSfx('coin', state.settings.muted);
-                    setState((prev) => ({
-                      ...prev,
-                      player: {
-                        ...prev.player,
-                        cash: prev.player.cash - 18,
-                        stress: clamp(prev.player.stress - 16, 0, 100),
-                        clout: prev.player.clout + 3,
-                      },
-                    }));
-                    setToast('Lounge pour (-16 stress, +3 clout)');
+                    const res = barPourAction(state);
+                    setState(res.state);
+                    setToast(res.msg);
+                    playSfx(res.ok ? 'coin' : 'click', state.settings.muted);
                   }}
-                  className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#7c5cbf] bg-[#1e182b] text-[11px] text-[#ecebe4]"
+                  className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#7c5cbf] bg-[#1e182b] text-[11px] text-[#ecebe4] disabled:opacity-40"
                 >
-                  <Flame className="h-3.5 w-3.5 text-[#a385e0]" /> Midnight Lounge Pour ($18)
+                  <Flame className="h-3.5 w-3.5 text-[#a385e0]" />
+                  {canUseTurnAction(state, 'poi:bar', 1) ? 'Midnight Lounge Pour ($18)' : 'Lounge Pour (Done)'}
                 </button>
               )}
 
               {activePoi === 'gas_station' && (
                 <button
                   type="button"
+                  disabled={!canUseTurnAction(state, 'tile:gas', 1)}
                   onClick={() => {
                     if (state.player.cash < 12) return setToast('Need $12.');
+                    const updated = gasStationAction(state);
+                    if (updated === state) return setToast('Already fueled up this month.');
                     playSfx('coin', state.settings.muted);
-                    setState(gasStationAction);
+                    setState(updated);
                     setToast('Fuel & corner snacks (+20 food)');
                   }}
-                  className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#4fb477] bg-[#132018] text-[11px] text-[#ecebe4]"
+                  className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#4fb477] bg-[#132018] text-[11px] text-[#ecebe4] disabled:opacity-40"
                 >
-                  <Car className="h-3.5 w-3.5 text-[#4fb477]" /> Quick Gas &amp; Snacks ($12)
+                  <Car className="h-3.5 w-3.5 text-[#4fb477]" />
+                  {canUseTurnAction(state, 'tile:gas', 1) ? 'Quick Gas & Snacks ($12)' : 'Fueled Up (Done)'}
                 </button>
               )}
 
@@ -1918,22 +2109,16 @@ export default function App() {
                 <>
                   <button
                     type="button"
+                    disabled={!canUseTurnAction(state, 'poi:stash_heat', 1)}
                     onClick={() => {
-                      if (state.player.cash < 85) return setToast('Need $85.');
-                      playSfx('coin', state.settings.muted);
-                      setState((prev) => ({
-                        ...prev,
-                        player: {
-                          ...prev.player,
-                          cash: prev.player.cash - 85,
-                          heat: clamp(prev.player.heat - 18, 0, 100),
-                        },
-                      }));
-                      setToast('Stashed heat cleanly (-18 heat)');
+                      const res = stashCoolHeatAction(state);
+                      setState(res.state);
+                      setToast(res.msg);
+                      playSfx(res.ok ? 'coin' : 'click', state.settings.muted);
                     }}
-                    className="h-8 border border-[#b23a3a] bg-[#1f1313] text-[10px] text-[#e08282]"
+                    className="h-8 border border-[#b23a3a] bg-[#1f1313] text-[10px] text-[#e08282] disabled:opacity-40"
                   >
-                    Cool Heat ($85)
+                    {canUseTurnAction(state, 'poi:stash_heat', 1) ? 'Cool Heat ($85)' : 'Heat Tucked (Done)'}
                   </button>
                   <button
                     type="button"
@@ -1951,40 +2136,41 @@ export default function App() {
               {(activePoi === 'factory' || activePoi === 'dock') && (
                 <button
                   type="button"
+                  disabled={!canUseTurnAction(state, 'tile:labor', 1)}
                   onClick={() => {
-                    playSfx('coin', state.settings.muted);
                     const kind = activePoi === 'dock' ? 'dock' : 'factory';
                     const pay = kind === 'dock' ? 96 : 82;
-                    setState((prev) => laborShiftAction(prev, kind, selectedTile.label));
+                    const updated = laborShiftAction(state, kind, selectedTile.label);
+                    if (updated === state) return setToast('Already worked a labor shift this month.');
+                    playSfx('coin', state.settings.muted);
+                    setState(updated);
                     setToast(`${kind === 'dock' ? 'Pier gig' : 'Factory shift'} +$${pay}`);
                   }}
-                  className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#c8963e] bg-[#211a10] text-[11px] text-[#ecebe4]"
+                  className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#c8963e] bg-[#211a10] text-[11px] text-[#ecebe4] disabled:opacity-40"
                 >
                   <Briefcase className="h-3.5 w-3.5 text-[#c8963e]" />
-                  {activePoi === 'dock' ? 'Unload Harbor Cargo (+$96)' : 'Work Foundry Shift (+$82)'}
+                  {!canUseTurnAction(state, 'tile:labor', 1)
+                    ? 'Shift Worked (Done)'
+                    : activePoi === 'dock'
+                      ? 'Unload Harbor Cargo (+$96)'
+                      : 'Work Foundry Shift (+$82)'}
                 </button>
               )}
 
               {activePoi === 'strip_mall' && (
                 <button
                   type="button"
+                  disabled={!canUseTurnAction(state, 'poi:strip_mall', 1)}
                   onClick={() => {
-                    if (state.player.cash < 40) return setToast('Need $40.');
-                    playSfx('coin', state.settings.muted);
-                    setState((prev) => ({
-                      ...prev,
-                      player: {
-                        ...prev.player,
-                        cash: prev.player.cash - 40,
-                        fresh: clamp(prev.player.fresh + 16, 0, 100),
-                        stress: clamp(prev.player.stress - 8, 0, 100),
-                      },
-                    }));
-                    setToast('Fresh strip mall fit (+16 fresh)');
+                    const res = stripMallAction(state);
+                    setState(res.state);
+                    setToast(res.msg);
+                    playSfx(res.ok ? 'coin' : 'click', state.settings.muted);
                   }}
-                  className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#4a7ba7] bg-[#141d26] text-[11px] text-[#ecebe4]"
+                  className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#4a7ba7] bg-[#141d26] text-[11px] text-[#ecebe4] disabled:opacity-40"
                 >
-                  <Sparkles className="h-3.5 w-3.5 text-[#6fa2d4]" /> Shop Avenue Gear ($40)
+                  <Sparkles className="h-3.5 w-3.5 text-[#6fa2d4]" />
+                  {canUseTurnAction(state, 'poi:strip_mall', 1) ? 'Shop Avenue Gear ($40)' : 'Shopped Fit (Done)'}
                 </button>
               )}
 
@@ -2020,10 +2206,12 @@ export default function App() {
               {!selectedTile.isRoad && !selectedTile.isWater && selectedTile.isWalkable && (
                 <button
                   type="button"
+                  disabled={!canUseTurnAction(state, 'tile:meet', 1)}
                   onClick={() => handleMeetAtTile(selectedTile)}
-                  className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#262632] bg-[#18181f] text-[11px] text-[#d8d4c8] hover:border-[#4fb477]"
+                  className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#262632] bg-[#18181f] text-[11px] text-[#d8d4c8] hover:border-[#4fb477] disabled:opacity-40"
                 >
-                  <UserPlus className="h-3.5 w-3.5 text-[#4fb477]" /> Meet Someone Here
+                  <UserPlus className="h-3.5 w-3.5 text-[#4fb477]" />
+                  {canUseTurnAction(state, 'tile:meet', 1) ? 'Meet Someone Here' : 'Met Someone (Done)'}
                 </button>
               )}
             </>
@@ -2038,7 +2226,7 @@ export default function App() {
   return (
     <div className="flex h-full w-full flex-col bg-[#0a0a0c] text-[#ecebe4]">
       {/* TOP BAR */}
-      <header className={`relative shrink-0 border-b border-[#262632] bg-[#111115] px-3 ${compact ? 'py-1.5' : 'py-2'} sm:px-5`}>
+      <header className={`safe-header relative shrink-0 border-b border-[#262632] bg-[#111115] ${compact ? 'pb-1.5' : 'pb-2'}`}>
         <div className="mx-auto flex w-full max-w-6xl flex-col gap-1.5 lg:flex-row lg:items-center lg:justify-between lg:gap-6">
           <div className="flex items-center justify-between gap-2">
             <div className="flex min-w-0 items-baseline gap-2 text-[11px] sm:text-xs">
@@ -2071,7 +2259,7 @@ export default function App() {
               </button>
               <button
                 type="button"
-                onClick={() => setSettingsOpen(true)}
+                onClick={() => openSettingsModal('general')}
                 aria-label="Open settings"
                 className="flex h-8 w-8 items-center justify-center border border-[#262632] bg-[#0a0a0c] text-[#d8d4c8] hover:border-[#d8d4c8]"
               >
@@ -2128,7 +2316,7 @@ export default function App() {
 
       {/* NON-BLOCKING MILESTONE TOAST BANNERS */}
       {state.banners.length > 0 && (
-        <div className="pointer-events-none fixed top-[74px] right-3 z-40 flex flex-col gap-1.5 sm:right-5">
+        <div className="pointer-events-none fixed top-[calc(env(safe-area-inset-top,0px)+5.5rem)] right-3 z-40 flex flex-col gap-1.5 sm:top-[78px] sm:right-5">
           {state.banners.slice(0, 2).map((b) => (
             <div
               key={b.id}
@@ -2155,7 +2343,7 @@ export default function App() {
       <main className="relative min-h-0 flex-1 overflow-hidden">
         {/* ---------------- TAB: FEED / WORLD NEWS ---------------- */}
         {activeTab === 'feed' && (
-          <div className="h-full overflow-y-auto px-3 py-4 sm:px-5">
+          <div className="touch-scroll h-full overflow-y-auto px-3 pt-3.5 pb-8 sm:px-5 sm:py-4">
             <div className="mx-auto flex w-full max-w-4xl flex-col gap-4">
               {/* Active Modifier Strip */}
               {state.city.activeModifierLabel && (
@@ -2320,6 +2508,11 @@ export default function App() {
                 settings={state.settings}
                 timeOfDay={state.city.timeOfDay}
                 policeSweepActive={state.city.policeSweepActive}
+                showTerritories={showTerritories}
+                onToggleTerritories={() => {
+                  setShowTerritories((v) => !v);
+                  playSfx('click', state.settings.muted);
+                }}
                 focusRequest={focusRequest}
                 onSelectTile={(id) => {
                   setSelectedTileId(id);
@@ -2427,7 +2620,7 @@ export default function App() {
         {/* ---------------- TAB: PEOPLE & SLIDE-UP DOSSIER DRAWER ---------------- */}
         {activeTab === 'people' && (
           <div className="relative flex h-full flex-col overflow-hidden">
-            <div className="flex-1 overflow-y-auto px-3 py-4 sm:px-5">
+            <div className="touch-scroll flex-1 overflow-y-auto px-3 pt-3.5 pb-8 sm:px-5 sm:py-4">
               <div className="mx-auto flex w-full max-w-5xl flex-col gap-4 pb-6">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#262632] pb-2">
                   <div className="flex flex-wrap items-center gap-2">
@@ -2438,17 +2631,19 @@ export default function App() {
                       <>
                         <button
                           type="button"
+                          disabled={!canUseTurnAction(state, 'tile:meet', 1)}
                           onClick={() => handleMeetAtTile(currentTile)}
-                          className="inline-flex h-7 items-center gap-1 border border-[#4fb477]/70 bg-[#132018] px-2 text-[10px] font-medium text-[#4fb477] hover:bg-[#1a2c21]"
+                          className="inline-flex h-7 items-center gap-1 border border-[#4fb477]/70 bg-[#132018] px-2 text-[10px] font-medium text-[#4fb477] hover:bg-[#1a2c21] disabled:opacity-40"
                         >
-                          <UserPlus className="h-3 w-3" /> Meet Local
+                          <UserPlus className="h-3 w-3" /> {canUseTurnAction(state, 'tile:meet', 1) ? 'Meet Local' : 'Meet Local (Done)'}
                         </button>
                         <button
                           type="button"
+                          disabled={!canUseTurnAction(state, 'encounter:walk', 1)}
                           onClick={handleTriggerEncounter}
-                          className="inline-flex h-7 items-center gap-1 border border-[#c8963e]/70 bg-[#211a10] px-2 text-[10px] font-medium text-[#d6a754] hover:bg-[#2a2114]"
+                          className="inline-flex h-7 items-center gap-1 border border-[#c8963e]/70 bg-[#211a10] px-2 text-[10px] font-medium text-[#d6a754] hover:bg-[#2a2114] disabled:opacity-40"
                         >
-                          <Footprints className="h-3 w-3" /> Walk Block
+                          <Footprints className="h-3 w-3" /> {canUseTurnAction(state, 'encounter:walk', 1) ? 'Walk Block' : 'Walk Block (Done)'}
                         </button>
                       </>
                     )}
@@ -2647,7 +2842,7 @@ export default function App() {
 
         {/* ---------------- TAB: SELF (PRISON CONSOLE OR 4 SUB-TABS) ---------------- */}
         {activeTab === 'self' && (
-          <div className="h-full overflow-y-auto px-3 py-4 sm:px-5">
+          <div className="touch-scroll h-full overflow-y-auto px-3 pt-3.5 pb-8 sm:px-5 sm:py-4">
             <div className="mx-auto w-full max-w-5xl space-y-4">
               {state.prison ? (
                 <PrisonConsole state={state} onAction={handlePrisonAction} headingFont={headingFont} />
@@ -2764,28 +2959,24 @@ export default function App() {
                           </button>
                           <button
                             type="button"
-                            onClick={() => {
-                              if (state.player.cash < 15) return setToast('Need $15.');
-                              playSfx('coin', state.settings.muted);
-                              setState((p) => ({ ...p, player: { ...p.player, cash: p.player.cash - 15, food: clamp(p.player.food + 35, 0, 100), hp: clamp(p.player.hp + 6, 0, p.player.maxHp) } }));
-                              setToast('+35 food');
-                            }}
-                            className="h-9 border border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]"
+                            disabled={!canUseTurnAction(state, 'body:quick_meal', 2) || (state.player.food >= 100 && state.player.hp >= state.player.maxHp)}
+                            onClick={() => handleBodyAction('quick_meal')}
+                            className="h-9 border border-[#d8d4c8] bg-[#18181f] text-[#ecebe4] disabled:opacity-40"
                           >
-                            Grab Food ($15)
+                            {getTurnActionCount(state, 'body:quick_meal') >= 2
+                              ? 'Grab Food (2/2)'
+                              : `Grab Food ($15 · ${2 - getTurnActionCount(state, 'body:quick_meal')}/2)`}
                           </button>
                           <button
                             type="button"
-                            onClick={() => {
-                              const fee = getKarmaPrice(40, state.player.karma ?? 0, 'clean');
-                              if (state.player.cash < fee) return setToast(`Need $${fee}.`);
-                              playSfx('click', state.settings.muted);
-                              setState((p) => ({ ...p, player: { ...p.player, cash: p.player.cash - fee, hp: clamp(p.player.hp + 30, 0, p.player.maxHp), bruises: 0 } }));
-                              setToast(`Clinic patch up (+30 HP)`);
-                            }}
-                            className="flex h-9 items-center justify-center gap-1 border border-[#262632] bg-[#18181f] text-[#ecebe4]"
+                            disabled={!canUseTurnAction(state, 'life:doctor', 1)}
+                            onClick={() => handleLifeActivity('doctor')}
+                            className="flex h-9 items-center justify-center gap-1 border border-[#262632] bg-[#18181f] text-[#ecebe4] disabled:opacity-40"
                           >
-                            <Activity className="h-3.5 w-3.5" /> Clinic (${getKarmaPrice(40, state.player.karma ?? 0, 'clean')})
+                            <Activity className="h-3.5 w-3.5" />
+                            {canUseTurnAction(state, 'life:doctor', 1)
+                              ? `Doctor ($${getKarmaPrice(65, state.player.karma ?? 0, 'clean')})`
+                              : 'Doctor (Done)'}
                           </button>
                         </div>
 
@@ -2965,6 +3156,7 @@ export default function App() {
                                   key={j.id}
                                   type="button"
                                   onClick={() => {
+                                    if (active) return;
                                     if (!qualified) return setToast(check.reason ?? 'Not qualified yet.');
                                     playSfx('milestone', state.settings.muted);
                                     setState((prev) => ({
@@ -3016,7 +3208,7 @@ export default function App() {
                     />
                   )}
 
-                  {/* SUB-TAB: LIFE, BILLS, EDUCATION, SKILLS & HEALTH */}
+                  {/* SUB-TAB: LIFE, BILLS, EDUCATION, SKILLS & RECORD */}
                   {selfSubTab === 'life' && (
                     <SelfLifeTab
                       state={state}
@@ -3024,34 +3216,59 @@ export default function App() {
                       onPracticeSkill={handlePracticeSkill}
                       onLoan={handleLoan}
                       onExpunge={handleExpunge}
-                      onTreatCondition={handleTreatCondition}
+                      onQuashWarrant={handleQuashWarrant}
                     />
                   )}
 
-                  {/* SUB-TAB: BODY, MUSCLES & INJURIES */}
+                  {/* SUB-TAB: BODY, WORKOUTS, NUTRITION, MEDICAL & INJURIES */}
                   {selfSubTab === 'body' && (() => {
                     const b = state.player.body ?? defaultBodyState();
                     const injs = state.player.injuries ?? [];
+                    const conds = state.player.conditions ?? [];
                     const str = computeStrength(b, injs);
                     const frame = computeBodyFrame(b);
                     const perc = getPerceptionBonus(state.player);
                     const tankLow = state.player.food < 38;
+                    const liftUsed = getTurnActionCount(state, 'body:train');
+                    const liftCapped = liftUsed >= 2 || b.fatigue >= 95;
+                    const canBag = canUseTurnAction(state, 'body:cardio_bag', 1);
+                    const mealLeft = Math.max(0, 2 - getTurnActionCount(state, 'body:quick_meal'));
+                    const canMeal = mealLeft > 0 && !(state.player.food >= 100 && state.player.hp >= state.player.maxHp);
+                    const canRest = canUseTurnAction(state, 'body:rest', 1);
+                    const canProtein = canUseTurnAction(state, 'body:protein', 1);
+                    const canCreatine = canUseTurnAction(state, 'body:creatine', 1);
+                    const canMealPrep = canUseTurnAction(state, 'body:meal_prep', 1);
+                    const canDoctor = canUseTurnAction(state, 'life:doctor', 1);
+                    const canTherapy = canUseTurnAction(state, 'life:therapy', 1);
+                    const canRehab = canUseTurnAction(state, 'body:rehab', 1);
                     return (
                       <div className="space-y-4">
                         <section className="border border-[#262632] bg-[#111115] p-4">
                           <div className="flex flex-wrap items-start justify-between gap-3">
                             <div>
                               <h3 className="flex items-center gap-1.5 text-sm font-semibold text-[#ecebe4]">
-                                <Dumbbell className="h-4 w-4 text-[#4fb477]" /> Ironhouse Body &amp; Hypertrophy
+                                <Dumbbell className="h-4 w-4 text-[#4fb477]" /> Ironhouse Body, Workouts &amp; Medical
                               </h3>
                               <p className="mt-0.5 text-[11px] text-[#9896a3]">
                                 Frame: <span className="text-[#ecebe4] font-medium">{frameLabel(frame)}</span> · Strength{' '}
                                 <span className="text-[#4fb477] font-semibold tabular-nums">{str}/100</span> · Intimidate{' '}
-                                <span className="text-[#d6a754] tabular-nums">{perc.intimidateBonus >= 0 ? `+${perc.intimidateBonus}` : perc.intimidateBonus}</span>
+                                <span className="text-[#d6a754] tabular-nums">{perc.intimidateBonus >= 0 ? `+${perc.intimidateBonus}` : perc.intimidateBonus}</span>{' '}
+                                · Gym sets left <span className="text-[#ecebe4] tabular-nums">{Math.max(0, 2 - liftUsed)}/2</span>
                               </p>
                               {perc.reactionHint && <p className="mt-1 text-[10px] italic text-[#c8963e]">{perc.reactionHint}</p>}
                             </div>
-                            <div className="flex gap-3 text-[11px] tabular-nums">
+                            <div className="flex flex-wrap items-center gap-2 text-[11px] tabular-nums">
+                              <button
+                                type="button"
+                                disabled={!canBag}
+                                onClick={() => handleBodyAction('cardio_bag')}
+                                className="border border-[#4fb477]/70 bg-[#132018] px-2.5 py-1.5 text-left hover:border-[#4fb477] disabled:opacity-40"
+                              >
+                                <div className="text-[10px] font-semibold text-[#ecebe4]">
+                                  Heavy Bag ($18){!canBag && ' · Done'}
+                                </div>
+                                <div className="text-[9px] text-[#4fb477]">+2 maxHP · -14 stress</div>
+                              </button>
                               <div className="border border-[#262632] bg-[#0a0a0c] px-2.5 py-1.5 text-center">
                                 <div className="text-[9px] uppercase text-[#6c6a76]">Fatigue</div>
                                 <div className={b.fatigue > 70 ? 'text-[#d96363] font-semibold' : 'text-[#ecebe4]'}>{b.fatigue}%</div>
@@ -3097,22 +3314,25 @@ export default function App() {
                                 <div className="grid grid-cols-3 gap-1">
                                   <button
                                     type="button"
+                                    disabled={liftCapped}
                                     onClick={() => handleTrainMuscle(m.id, 'form')}
-                                    className="h-7 border border-[#262632] bg-[#0a0a0c] text-[10px] text-[#ecebe4] hover:border-[#4fb477]"
+                                    className="h-7 border border-[#262632] bg-[#0a0a0c] text-[10px] text-[#ecebe4] hover:border-[#4fb477] disabled:opacity-40"
                                   >
                                     Form $10
                                   </button>
                                   <button
                                     type="button"
+                                    disabled={liftCapped}
                                     onClick={() => handleTrainMuscle(m.id, 'heavy')}
-                                    className="h-7 border border-[#c8963e]/70 bg-[#1e1810] text-[10px] text-[#d6a754] hover:border-[#d6a754]"
+                                    className="h-7 border border-[#c8963e]/70 bg-[#1e1810] text-[10px] text-[#d6a754] hover:border-[#d6a754] disabled:opacity-40"
                                   >
                                     Heavy $15
                                   </button>
                                   <button
                                     type="button"
+                                    disabled={liftCapped}
                                     onClick={() => handleTrainMuscle(m.id, 'ego')}
-                                    className="h-7 border border-[#b23a3a]/70 bg-[#241313] text-[10px] text-[#e08282] hover:border-[#d96363]"
+                                    className="h-7 border border-[#b23a3a]/70 bg-[#241313] text-[10px] text-[#e08282] hover:border-[#d96363] disabled:opacity-40"
                                   >
                                     Ego $15
                                   </button>
@@ -3126,45 +3346,155 @@ export default function App() {
                           <section className="border border-[#262632] bg-[#111115] p-4 space-y-2.5">
                             <h3 className="text-xs font-semibold text-[#ecebe4]">Nutrition &amp; Recovery</h3>
                             <div className="grid grid-cols-2 gap-1.5">
-                              <button type="button" onClick={() => handleBodyAction('protein')} className="border border-[#262632] bg-[#0a0a0c] p-2.5 text-left hover:border-[#4fb477]">
-                                <div className="text-xs font-semibold text-[#ecebe4]">Protein Shake ($18)</div>
-                                <div className="text-[10px] text-[#9896a3]">+22 food · 2m gain boost</div>
+                              <button
+                                type="button"
+                                disabled={!canMeal}
+                                onClick={() => handleBodyAction('quick_meal')}
+                                className="border border-[#d8d4c8]/60 bg-[#0a0a0c] p-2.5 text-left hover:border-[#d8d4c8] disabled:opacity-40"
+                              >
+                                <div className="text-xs font-semibold text-[#ecebe4]">
+                                  Hot Meal ($15) · {mealLeft}/2
+                                </div>
+                                <div className="text-[10px] text-[#9896a3]">+35 food · +6 HP</div>
                               </button>
-                              <button type="button" onClick={() => handleBodyAction('creatine')} className="border border-[#262632] bg-[#0a0a0c] p-2.5 text-left hover:border-[#6fa2d4]">
-                                <div className="text-xs font-semibold text-[#ecebe4]">Creatine ($35)</div>
-                                <div className="text-[10px] text-[#9896a3]">+15% hypertrophy (4m)</div>
+                              <button
+                                type="button"
+                                disabled={!canRest}
+                                onClick={() => handleBodyAction('rest')}
+                                className="border border-[#262632] bg-[#0a0a0c] p-2.5 text-left hover:border-[#d8d4c8] disabled:opacity-40"
+                              >
+                                <div className="text-xs font-semibold text-[#ecebe4]">
+                                  Rest Day (Free){!canRest && ' · Done'}
+                                </div>
+                                <div className="text-[10px] text-[#9896a3]">-38 fatigue · -14 stress</div>
                               </button>
-                              <button type="button" onClick={() => handleBodyAction('meal_prep')} className="border border-[#262632] bg-[#0a0a0c] p-2.5 text-left hover:border-[#4fb477]">
-                                <div className="text-xs font-semibold text-[#ecebe4]">Meal Prep ($45)</div>
-                                <div className="text-[10px] text-[#9896a3]">+50 food · -12 fatigue</div>
+                              <button
+                                type="button"
+                                disabled={!canProtein}
+                                onClick={() => handleBodyAction('protein')}
+                                className="border border-[#262632] bg-[#0a0a0c] p-2.5 text-left hover:border-[#4fb477] disabled:opacity-40"
+                              >
+                                <div className="text-xs font-semibold text-[#ecebe4]">
+                                  Protein Shake ($18){!canProtein && ' · Done'}
+                                </div>
+                                <div className="text-[10px] text-[#9896a3]">+16 food · 2m gain boost</div>
                               </button>
-                              <button type="button" onClick={() => handleBodyAction('rest')} className="border border-[#262632] bg-[#0a0a0c] p-2.5 text-left hover:border-[#d8d4c8]">
-                                <div className="text-xs font-semibold text-[#ecebe4]">Rest Day (Free)</div>
-                                <div className="text-[10px] text-[#9896a3]">-28 fatigue · -14 stress</div>
+                              <button
+                                type="button"
+                                disabled={!canCreatine}
+                                onClick={() => handleBodyAction('creatine')}
+                                className="border border-[#262632] bg-[#0a0a0c] p-2.5 text-left hover:border-[#6fa2d4] disabled:opacity-40"
+                              >
+                                <div className="text-xs font-semibold text-[#ecebe4]">
+                                  Creatine ($35){!canCreatine && ' · Done'}
+                                </div>
+                                <div className="text-[10px] text-[#9896a3]">+25% hypertrophy (4m)</div>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!canMealPrep}
+                                onClick={() => handleBodyAction('meal_prep')}
+                                className="col-span-2 border border-[#262632] bg-[#0a0a0c] p-2.5 text-left hover:border-[#4fb477] disabled:opacity-40"
+                              >
+                                <div className="text-xs font-semibold text-[#ecebe4]">
+                                  Full Meal Prep ($45){!canMealPrep && ' · Done'}
+                                </div>
+                                <div className="text-[10px] text-[#9896a3]">100 food · 3m protein boost · -6 stress</div>
                               </button>
                             </div>
                           </section>
 
-                          <section className="border border-[#262632] bg-[#111115] p-4 space-y-2.5">
-                            <div className="flex items-center justify-between">
-                              <h3 className="text-xs font-semibold text-[#d96363]">Active Injuries ({injs.length})</h3>
-                              {injs.length > 0 && (
-                                <div className="flex gap-1.5">
-                                  <button type="button" onClick={() => handleBodyAction('rehab_clinic')} className="h-7 border border-[#4a7ba7] bg-[#141d26] px-2 text-[10px] text-[#6fa2d4]">
-                                    Clinic $85
-                                  </button>
-                                  <button type="button" onClick={() => handleBodyAction('rehab_pt')} className="h-7 border border-[#4fb477] bg-[#132018] px-2 text-[10px] text-[#4fb477]">
-                                    Full PT $140
-                                  </button>
-                                </div>
+                          <section className="border border-[#262632] bg-[#111115] p-4 space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <h3 className="text-xs font-semibold text-[#ecebe4]">Medical, Mind &amp; Injury Care</h3>
+                              {(state.player.karma ?? 0) >= 25 && (
+                                <span className="text-[10px] text-[#4fb477]">Good Karma: -20% Medical</span>
                               )}
                             </div>
-                            {injs.length === 0 ? (
-                              <p className="text-[11px] text-[#6c6a76]">No active injuries. Don&apos;t ego lift on high fatigue.</p>
-                            ) : (
-                              <div className="space-y-1.5">
-                                {injs.map((inj) => (
-                                  <div key={inj.id} className="flex items-center justify-between border border-[#5a2828] bg-[#1a1111] px-2.5 py-2 text-[11px]">
+                            <div className="grid grid-cols-2 gap-1.5">
+                              <button
+                                type="button"
+                                disabled={!canDoctor}
+                                onClick={() => handleLifeActivity('doctor')}
+                                className="border border-[#4a7ba7]/70 bg-[#141d26] p-2 text-left hover:border-[#6fa2d4] disabled:opacity-40"
+                              >
+                                <div className="text-xs font-semibold text-[#ecebe4]">
+                                  Doctor (${getKarmaPrice(65, state.player.karma ?? 0, 'clean')}){!canDoctor && ' · Done'}
+                                </div>
+                                <div className="text-[10px] text-[#9896a3]">Full HP · treats body &amp; -1m inj</div>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!canTherapy}
+                                onClick={() => handleLifeActivity('therapy')}
+                                className="border border-[#7c5cbf]/70 bg-[#181326] p-2 text-left hover:border-[#a385e0] disabled:opacity-40"
+                              >
+                                <div className="text-xs font-semibold text-[#ecebe4]">
+                                  Therapy (${getKarmaPrice(80, state.player.karma ?? 0, 'clean')}){!canTherapy && ' · Done'}
+                                </div>
+                                <div className="text-[10px] text-[#9896a3]">Stress 0 · treats mind</div>
+                              </button>
+                            </div>
+
+                            {conds.length > 0 && (
+                              <div className="space-y-1.5 border-t border-[#262632] pt-2">
+                                <div className="text-[10px] uppercase tracking-wider text-[#d96363]">Health &amp; Mind Conditions ({conds.length})</div>
+                                {conds.map((c) => {
+                                  const cost = c.kind === 'mental' ? 95 : 60;
+                                  const canTreat = canUseTurnAction(state, `cond:treat:${c.id}`, 1);
+                                  return (
+                                    <div key={c.id} className="flex items-center justify-between gap-2 border border-[#5a2828] bg-[#1a1111] p-2 text-[11px]">
+                                      <div className="min-w-0">
+                                        <div className="font-semibold text-[#ecebe4]">
+                                          {c.label} <span className="text-[9px] uppercase text-[#c8963e]">{c.kind}</span>
+                                        </div>
+                                        <div className="text-[10px] text-[#9896a3]">
+                                          {c.effect} {c.treated ? '· Treated' : ''}
+                                        </div>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        disabled={!canTreat}
+                                        onClick={() => handleTreatCondition(c.id)}
+                                        className="h-7 shrink-0 border border-[#4fb477] bg-[#132018] px-2 text-[10px] text-[#4fb477] disabled:opacity-40"
+                                      >
+                                        {canTreat ? `Care $${cost}` : 'Done'}
+                                      </button>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+
+                            <div className="space-y-1.5 border-t border-[#262632] pt-2">
+                              <div className="flex items-center justify-between">
+                                <span className="text-[10px] uppercase tracking-wider text-[#d6a754]">Active Injuries ({injs.length})</span>
+                                {injs.length > 0 && (
+                                  <div className="flex gap-1.5">
+                                    <button
+                                      type="button"
+                                      disabled={!canRehab}
+                                      onClick={() => handleBodyAction('rehab_clinic')}
+                                      className="h-6 border border-[#4a7ba7] bg-[#141d26] px-2 text-[10px] text-[#6fa2d4] disabled:opacity-40"
+                                    >
+                                      {canRehab ? 'Clinic $85' : 'Done'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={!canRehab}
+                                      onClick={() => handleBodyAction('rehab_pt')}
+                                      className="h-6 border border-[#4fb477] bg-[#132018] px-2 text-[10px] text-[#4fb477] disabled:opacity-40"
+                                    >
+                                      {canRehab ? 'Full PT $140' : 'Done'}
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                              {injs.length === 0 ? (
+                                <p className="text-[10px] text-[#6c6a76]">No active injuries. Don&apos;t ego lift on high fatigue.</p>
+                              ) : (
+                                injs.map((inj) => (
+                                  <div key={inj.id} className="flex items-center justify-between border border-[#5a2828] bg-[#1a1111] px-2.5 py-1.5 text-[11px]">
                                     <div>
                                       <div className="font-semibold text-[#ecebe4]">{inj.label}</div>
                                       <div className="text-[10px] text-[#9896a3] capitalize">
@@ -3181,54 +3511,64 @@ export default function App() {
                                       )}
                                     </div>
                                   </div>
-                                ))}
-                              </div>
-                            )}
+                                ))
+                              )}
+                            </div>
                           </section>
                         </div>
                       </div>
                     );
                   })()}
 
-                  {/* SUB-TAB 2: BITLIFE-STYLE ACTIONS, HUSTLES, CRIME & GAMBLING */}
+                  {/* SUB-TAB: BITLIFE-STYLE ACTIONS, HUSTLES, CRIME & GAMBLING */}
                   {selfSubTab === 'actions' && (
                     <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                       <section className="border border-[#262632] bg-[#111115] p-4 space-y-2.5">
                         <div className="flex items-center justify-between">
-                          <h3 className="text-xs font-semibold text-[#ecebe4]">Mind, Health &amp; Heat Relief</h3>
-                          {(state.player.karma ?? 0) >= 25 && (
-                            <span className="text-[10px] text-[#4fb477]">Good Karma: -20% Medical/Legal</span>
-                          )}
+                          <h3 className="text-xs font-semibold text-[#ecebe4]">Heat, Nightlife &amp; Street Pulse</h3>
+                          <button
+                            type="button"
+                            onClick={() => setSelfSubTab('body')}
+                            className="text-[10px] text-[#4fb477] underline"
+                          >
+                            Workouts &amp; Doctor → Body
+                          </button>
                         </div>
                         <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                           {(
                             [
                               ['meditate', 'Meditate (Free)', '-22 stress · -4 heat · +karma'],
-                              ['doctor', `Doctor ($${getKarmaPrice(65, state.player.karma ?? 0, 'clean')})`, 'Full HP · treats sickness & -1m injury'],
-                              ['therapy', `Therapy ($${getKarmaPrice(80, state.player.karma ?? 0, 'clean')})`, 'Reset stress to 0 · treats mind'],
-                              ['gym', 'Ironhouse Gym ($20)', '+3 maxHP · -12 stress'],
                               ['club', 'Night Out ($40)', '-24 stress · +6 clout'],
                               ['lay_low_clean', 'Lay Low Indoors ($35)', '-16 heat · -14 stress'],
-                              ['bribe_heat', 'Bribe Sergeant ($130)', '-28 heat · clear heat fast'],
+                              ['bribe_heat', 'Bribe Sergeant ($130)', '-28 heat · patrol eyes only'],
                             ] as Array<[LifeActivityId, string, string]>
-                          ).map(([id, title, sub]) => (
-                            <button
-                              key={id}
-                              type="button"
-                              onClick={() => handleLifeActivity(id)}
-                              className="flex flex-col items-start border border-[#262632] bg-[#0a0a0c] p-2.5 text-left hover:border-[#4fb477]"
-                            >
-                              <span className="text-xs font-semibold text-[#ecebe4]">{title}</span>
-                              <span className="text-[10px] text-[#9896a3]">{sub}</span>
-                            </button>
-                          ))}
+                          ).map(([id, title, sub]) => {
+                            const canDo = canUseTurnAction(state, `life:${id}`, 1);
+                            return (
+                              <button
+                                key={id}
+                                type="button"
+                                disabled={!canDo}
+                                onClick={() => handleLifeActivity(id)}
+                                className="flex flex-col items-start border border-[#262632] bg-[#0a0a0c] p-2.5 text-left hover:border-[#4fb477] disabled:opacity-40"
+                              >
+                                <span className="text-xs font-semibold text-[#ecebe4]">
+                                  {title}{!canDo && ' · Done'}
+                                </span>
+                                <span className="text-[10px] text-[#9896a3]">{sub}</span>
+                              </button>
+                            );
+                          })}
                           <button
                             type="button"
+                            disabled={!canUseTurnAction(state, 'encounter:walk', 1)}
                             onClick={handleTriggerEncounter}
-                            className="flex flex-col items-start border border-[#c8963e]/70 bg-[#1e1810] p-2.5 text-left hover:border-[#d6a754]"
+                            className="sm:col-span-2 flex flex-col items-start border border-[#c8963e]/70 bg-[#1e1810] p-2.5 text-left hover:border-[#d6a754] disabled:opacity-40"
                           >
-                            <span className="text-xs font-semibold text-[#d6a754]">Walk the Block</span>
-                            <span className="text-[10px] text-[#9896a3]">Trigger street encounter</span>
+                            <span className="text-xs font-semibold text-[#d6a754]">
+                              Walk the Block{!canUseTurnAction(state, 'encounter:walk', 1) && ' · Done'}
+                            </span>
+                            <span className="text-[10px] text-[#9896a3]">Trigger live street encounter</span>
                           </button>
                         </div>
                       </section>
@@ -3258,70 +3598,94 @@ export default function App() {
                               ['boost_car', 'Boost a Whip', 'Tech helps · high heat', true],
                               ['armored_heist', 'Armored Van Score', carryWeapon && carryWeapon.maxAmmo > 0 && (state.player.streetRankIndex >= 2 || state.player.clout >= 75 || (state.player.skills?.street ?? 0) >= 35) ? '$460–$850 · extreme heat' : 'Need gun + R2/75 clout', Boolean(carryWeapon && carryWeapon.maxAmmo > 0 && (state.player.streetRankIndex >= 2 || state.player.clout >= 75 || (state.player.skills?.street ?? 0) >= 35))],
                             ] as Array<[LifeActivityId, string, string, boolean]>
-                          ).map(([id, title, sub, avail]) => (
-                            <button
-                              key={id}
-                              type="button"
-                              disabled={!avail}
-                              onClick={() => handleLifeActivity(id)}
-                              className={`flex flex-col items-start border p-2.5 text-left disabled:opacity-40 ${
-                                id === 'delivery' || id === 'mixtape' || id === 'street_race' || id === 'crypto_flip'
-                                  ? 'border-[#262632] bg-[#0a0a0c] hover:border-[#4fb477]'
-                                  : 'border-[#5a2828] bg-[#1a1111] hover:border-[#b23a3a]'
-                              }`}
-                            >
-                              <span className="text-xs font-semibold text-[#ecebe4]">{title}</span>
-                              <span className="text-[10px] text-[#9896a3]">{sub}</span>
-                            </button>
-                          ))}
+                          ).map(([id, title, sub, avail]) => {
+                            const canDo = avail && canUseTurnAction(state, `life:${id}`, 1);
+                            const doneThisMonth = !canUseTurnAction(state, `life:${id}`, 1);
+                            return (
+                              <button
+                                key={id}
+                                type="button"
+                                disabled={!canDo}
+                                onClick={() => handleLifeActivity(id)}
+                                className={`flex flex-col items-start border p-2.5 text-left disabled:opacity-40 ${
+                                  id === 'delivery' || id === 'mixtape' || id === 'street_race' || id === 'crypto_flip'
+                                    ? 'border-[#262632] bg-[#0a0a0c] hover:border-[#4fb477]'
+                                    : 'border-[#5a2828] bg-[#1a1111] hover:border-[#b23a3a]'
+                                }`}
+                              >
+                                <span className="text-xs font-semibold text-[#ecebe4]">
+                                  {title}{doneThisMonth && ' · Done'}
+                                </span>
+                                <span className="text-[10px] text-[#9896a3]">{sub}</span>
+                              </button>
+                            );
+                          })}
                         </div>
                       </section>
 
-                      <section className="border border-[#262632] bg-[#111115] p-4 space-y-2.5 md:col-span-2">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <h3 className="text-xs font-semibold text-[#ecebe4]">Gambling</h3>
-                          <div className="flex items-center gap-1">
-                            {[25, 50, 100].map((amt) => (
+                      {(() => {
+                        const tableUsed = getTurnActionCount(state, 'gamble:table');
+                        const tableLeft = Math.max(0, 3 - tableUsed);
+                        const canLotto = canUseTurnAction(state, 'gamble:lottery', 1);
+                        return (
+                          <section className="border border-[#262632] bg-[#111115] p-4 space-y-2.5 md:col-span-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <h3 className="text-xs font-semibold text-[#ecebe4]">
+                                Gambling <span className="font-normal text-[#9896a3]">({tableLeft}/3 hands left)</span>
+                              </h3>
+                              <div className="flex items-center gap-1">
+                                {[25, 50, 100].map((amt) => (
+                                  <button
+                                    key={amt}
+                                    type="button"
+                                    onClick={() => setWager(amt)}
+                                    className={`h-7 border px-2 text-[10px] tabular-nums ${
+                                      wager === amt ? 'border-[#d6a754] bg-[#211a10] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
+                                    }`}
+                                  >
+                                    ${amt}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                               <button
-                                key={amt}
                                 type="button"
-                                onClick={() => setWager(amt)}
-                                className={`h-7 border px-2 text-[10px] tabular-nums ${
-                                  wager === amt ? 'border-[#d6a754] bg-[#211a10] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
-                                }`}
+                                disabled={tableLeft <= 0}
+                                onClick={() => handleGambling('dice', wager)}
+                                className="border border-[#262632] bg-[#18181f] p-3 text-left hover:border-[#d6a754] disabled:opacity-40"
                               >
-                                ${amt}
+                                <div className="text-xs font-semibold text-[#ecebe4]">
+                                  Street Dice (${wager}){tableLeft <= 0 && ' · Limit'}
+                                </div>
+                                <div className="text-[10px] text-[#9896a3]">Roll 7 or 11 for 2× payout</div>
                               </button>
-                            ))}
-                          </div>
-                        </div>
-                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                          <button
-                            type="button"
-                            onClick={() => handleGambling('dice', wager)}
-                            className="border border-[#262632] bg-[#18181f] p-3 text-left hover:border-[#d6a754]"
-                          >
-                            <div className="text-xs font-semibold text-[#ecebe4]">Street Dice (${wager})</div>
-                            <div className="text-[10px] text-[#9896a3]">Roll 7 or 11 for 2× payout</div>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleGambling('blackjack', wager)}
-                            className="border border-[#262632] bg-[#18181f] p-3 text-left hover:border-[#d6a754]"
-                          >
-                            <div className="text-xs font-semibold text-[#ecebe4]">Blackjack (${wager})</div>
-                            <div className="text-[10px] text-[#9896a3]">Beat the back-room dealer (2×)</div>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleGambling('lottery', 10)}
-                            className="border border-[#262632] bg-[#18181f] p-3 text-left hover:border-[#4fb477]"
-                          >
-                            <div className="text-xs font-semibold text-[#ecebe4]">Corner Lottery ($10)</div>
-                            <div className="text-[10px] text-[#9896a3]">Low odds · 25× jackpot ($250)</div>
-                          </button>
-                        </div>
-                      </section>
+                              <button
+                                type="button"
+                                disabled={tableLeft <= 0}
+                                onClick={() => handleGambling('blackjack', wager)}
+                                className="border border-[#262632] bg-[#18181f] p-3 text-left hover:border-[#d6a754] disabled:opacity-40"
+                              >
+                                <div className="text-xs font-semibold text-[#ecebe4]">
+                                  Blackjack (${wager}){tableLeft <= 0 && ' · Limit'}
+                                </div>
+                                <div className="text-[10px] text-[#9896a3]">Beat the back-room dealer (2×)</div>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!canLotto}
+                                onClick={() => handleGambling('lottery', 10)}
+                                className="border border-[#262632] bg-[#18181f] p-3 text-left hover:border-[#4fb477] disabled:opacity-40"
+                              >
+                                <div className="text-xs font-semibold text-[#ecebe4]">
+                                  Corner Lottery ($10){!canLotto && ' · Done'}
+                                </div>
+                                <div className="text-[10px] text-[#9896a3]">Low odds · 25× jackpot ($250)</div>
+                              </button>
+                            </div>
+                          </section>
+                        );
+                      })()}
                     </div>
                   )}
 
@@ -3392,6 +3756,7 @@ export default function App() {
       {/* SETTINGS & MODULES MODAL */}
       <SettingsModal
         open={settingsOpen}
+        initialTab={settingsInitialTab}
         state={state}
         onClose={() => setSettingsOpen(false)}
         onUpdateSettings={updateSettings}
@@ -3402,10 +3767,13 @@ export default function App() {
           setSelectedTileId(imported.player.homeTileId || getFallbackHomeTileId(imported));
         }}
         onWipeNewCity={handleWipeNewCity}
+        onApplyCityPools={handleApplyCityPools}
+        onSyncCustomGangs={handleSyncCustomGangs}
+        onCustomPacksChanged={handleCustomPacksChanged}
       />
 
       {/* PINNED + NEXT TURN & BOTTOM 5-TAB NAV */}
-      <footer className="shrink-0 border-t border-[#262632] bg-[#111115]">
+      <footer className="safe-footer shrink-0 border-t border-[#262632] bg-[#111115]">
         <div className="mx-auto w-full max-w-6xl">
           <div className={`flex items-center gap-2 border-b border-[#262632] px-3 ${compact ? 'py-1.5' : 'py-2'} sm:px-5`}>
             <button

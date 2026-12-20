@@ -22,6 +22,7 @@ import {
   type FoundGangOptions,
 } from '../game/gangPolitics';
 import type { Gang, GangId, GameState, Npc } from '../game/types';
+import { canUseTurnAction } from '../game/utils';
 import { PixelPortrait } from './PixelPortrait';
 
 const COLOR_SWATCHES = ['#7c5cbf', '#b23a3a', '#2e8b57', '#4a7ba7', '#c8963e', '#d8d4c8', '#c85a8f', '#2f8f8f'];
@@ -290,6 +291,15 @@ export const SelfGangTab: React.FC<SelfGangTabProps> = ({
   const parent = getParentGang(state, gang);
   const pal = getGangPalette(gang);
   const leaders = gang.leaders ?? [];
+  const canReqMission = canUseTurnAction(state, 'gang:request_mission', 1);
+  const canRunMission = canUseTurnAction(state, 'gang:execute_mission', 1);
+  const canHitTurf = canUseTurnAction(state, 'gang:hit_turf', 1);
+  const canCollectCut = canUseTurnAction(state, 'gang:collect_cut', 1);
+  const canDonate = canUseTurnAction(state, 'gang:donate_treasury', 1);
+  const canCoolHeat = canUseTurnAction(state, 'gang:cool_heat', 1);
+  const canMeetCrew = canUseTurnAction(state, 'gang:meet_member', 1);
+  const canChallenge = canUseTurnAction(state, 'gang:challenge_leader', 1);
+  const canOrderCrewHit = canUseTurnAction(state, 'gang:order_crew_hit', 1);
 
   return (
     <div className="space-y-4">
@@ -389,10 +399,11 @@ export const SelfGangTab: React.FC<SelfGangTabProps> = ({
           {!mission && (
             <button
               type="button"
+              disabled={!canReqMission}
               onClick={() => onGangOp('request_mission')}
-              className="h-7 border border-[#d6a754] bg-[#211a10] px-2.5 text-[10px] font-semibold text-[#ecebe4]"
+              className="h-7 border border-[#d6a754] bg-[#211a10] px-2.5 text-[10px] font-semibold text-[#ecebe4] disabled:opacity-40"
             >
-              Get New Order
+              {canReqMission ? 'Get New Order' : 'Order Requested (Done)'}
             </button>
           )}
         </div>
@@ -408,10 +419,11 @@ export const SelfGangTab: React.FC<SelfGangTabProps> = ({
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
+                disabled={!canRunMission}
                 onClick={() => onGangOp('execute_mission')}
-                className="h-8 border border-[#4fb477] bg-[#132018] px-3 text-[11px] font-semibold text-[#ecebe4]"
+                className="h-8 border border-[#4fb477] bg-[#132018] px-3 text-[11px] font-semibold text-[#ecebe4] disabled:opacity-40"
               >
-                Run Order
+                {canRunMission ? 'Run Order' : 'Order Done This Month'}
               </button>
               {mission.targetTileId && (() => {
                 const [c, r] = mission.targetTileId.split(',').map(Number);
@@ -438,61 +450,69 @@ export const SelfGangTab: React.FC<SelfGangTabProps> = ({
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
           <button
             type="button"
+            disabled={!canHitTurf}
             onClick={() => onGangOp('hit_turf')}
-            className="flex flex-col items-start border border-[#b23a3a]/70 bg-[#1f1313] p-2.5 text-left hover:border-[#d96363]"
+            className="flex flex-col items-start border border-[#b23a3a]/70 bg-[#1f1313] p-2.5 text-left hover:border-[#d96363] disabled:opacity-40"
           >
             <span className="flex items-center gap-1 text-xs font-semibold text-[#ecebe4]">
-              <Flag className="h-3 w-3 text-[#d96363]" /> Hit Rival Turf
+              <Flag className="h-3 w-3 text-[#d96363]" /> Hit Rival Turf{!canHitTurf && ' · Done'}
             </span>
             <span className="text-[10px] text-[#9896a3]">Flip a block on the map</span>
           </button>
           <button
             type="button"
+            disabled={!canCollectCut}
             onClick={() => onGangOp('collect_cut')}
-            className="flex flex-col items-start border border-[#262632] bg-[#0a0a0c] p-2.5 text-left hover:border-[#4fb477]"
+            className="flex flex-col items-start border border-[#262632] bg-[#0a0a0c] p-2.5 text-left hover:border-[#4fb477] disabled:opacity-40"
           >
             <span className="flex items-center gap-1 text-xs font-semibold text-[#ecebe4]">
-              <DollarSign className="h-3 w-3 text-[#4fb477]" /> Collect Cut
+              <DollarSign className="h-3 w-3 text-[#4fb477]" /> Collect Cut{!canCollectCut && ' · Done'}
             </span>
             <span className="text-[10px] text-[#9896a3]">Sweep envelopes ({turfTiles.length} blocks)</span>
           </button>
           <button
             type="button"
+            disabled={!canDonate}
             onClick={() => onGangOp('donate_treasury')}
-            className="flex flex-col items-start border border-[#262632] bg-[#0a0a0c] p-2.5 text-left hover:border-[#d6a754]"
+            className="flex flex-col items-start border border-[#262632] bg-[#0a0a0c] p-2.5 text-left hover:border-[#d6a754] disabled:opacity-40"
           >
             <span className="flex items-center gap-1 text-xs font-semibold text-[#ecebe4]">
-              <Shield className="h-3 w-3 text-[#d6a754]" /> Kick In $100
+              <Shield className="h-3 w-3 text-[#d6a754]" /> Kick In $100{!canDonate && ' · Done'}
             </span>
             <span className="text-[10px] text-[#9896a3]">+treasury · +clout · +lead bond</span>
           </button>
           <button
             type="button"
+            disabled={!canCoolHeat}
             onClick={() => onGangOp('cool_heat')}
-            className="flex flex-col items-start border border-[#262632] bg-[#0a0a0c] p-2.5 text-left hover:border-[#6fa2d4]"
+            className="flex flex-col items-start border border-[#262632] bg-[#0a0a0c] p-2.5 text-left hover:border-[#6fa2d4] disabled:opacity-40"
           >
             <span className="flex items-center gap-1 text-xs font-semibold text-[#ecebe4]">
-              <ShieldAlert className="h-3 w-3 text-[#6fa2d4]" /> Cool Crew Heat ($120 box)
+              <ShieldAlert className="h-3 w-3 text-[#6fa2d4]" /> Cool Crew Heat ($120 box){!canCoolHeat && ' · Done'}
             </span>
             <span className="text-[10px] text-[#9896a3]">-22 gang heat · lowers raid risk</span>
           </button>
           <button
             type="button"
+            disabled={!canMeetCrew}
             onClick={onMeetCrew}
-            className="flex flex-col items-start border border-[#262632] bg-[#0a0a0c] p-2.5 text-left hover:border-[#a385e0]"
+            className="flex flex-col items-start border border-[#262632] bg-[#0a0a0c] p-2.5 text-left hover:border-[#a385e0] disabled:opacity-40"
           >
             <span className="flex items-center gap-1 text-xs font-semibold text-[#ecebe4]">
-              <UserPlus className="h-3 w-3 text-[#a385e0]" /> Link Up New Member
+              <UserPlus className="h-3 w-3 text-[#a385e0]" /> Link Up New Member{!canMeetCrew && ' · Done'}
             </span>
             <span className="text-[10px] text-[#9896a3]">Adds new crew NPC to People</span>
           </button>
           {!isShotCaller && (
             <button
               type="button"
+              disabled={!canChallenge}
               onClick={() => onGangOp('challenge_leader')}
-              className="flex flex-col items-start border border-[#c8963e]/70 bg-[#211a10] p-2.5 text-left hover:border-[#d6a754]"
+              className="flex flex-col items-start border border-[#c8963e]/70 bg-[#211a10] p-2.5 text-left hover:border-[#d6a754] disabled:opacity-40"
             >
-              <span className="text-xs font-semibold text-[#d6a754]">Challenge {getRankLabel(gang, 5)}</span>
+              <span className="text-xs font-semibold text-[#d6a754]">
+                Challenge {getRankLabel(gang, 5)}{!canChallenge && ' · Done'}
+              </span>
               <span className="text-[10px] text-[#9896a3]">Rank 3+ &amp; 110 clout coup</span>
             </button>
           )}
@@ -510,10 +530,13 @@ export const SelfGangTab: React.FC<SelfGangTabProps> = ({
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <button
               type="button"
+              disabled={!canOrderCrewHit}
               onClick={() => onGangOp('order_crew_hit')}
-              className="flex flex-col items-start border border-[#b23a3a]/70 bg-[#1f1313] p-2.5 text-left hover:border-[#d96363]"
+              className="flex flex-col items-start border border-[#b23a3a]/70 bg-[#1f1313] p-2.5 text-left hover:border-[#d96363] disabled:opacity-40"
             >
-              <span className="text-xs font-semibold text-[#ecebe4]">Order Crew Turf Hit</span>
+              <span className="text-xs font-semibold text-[#ecebe4]">
+                Order Crew Turf Hit{!canOrderCrewHit && ' · Done'}
+              </span>
               <span className="text-[10px] text-[#9896a3]">Dispatch free soldiers to flip a block</span>
             </button>
             <button
@@ -646,6 +669,7 @@ export const SelfGangTab: React.FC<SelfGangTabProps> = ({
             const turnsLeft = tr.untilTurn ? Math.max(0, tr.untilTurn - state.turn) : 0;
             const sharesBorder = adjSet.has(r.id);
             const rParent = getParentGang(state, r);
+            const canDiplo = canUseTurnAction(state, `gang:diplo:${r.id}`, 1);
             return (
               <div key={r.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs">
                 <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -685,20 +709,25 @@ export const SelfGangTab: React.FC<SelfGangTabProps> = ({
                       Cavalry
                     </span>
                   )}
+                  {!canDiplo && (
+                    <span className="text-[9px] uppercase text-[#6c6a76]">· Done</span>
+                  )}
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   <button
                     type="button"
+                    disabled={!canDiplo}
                     onClick={() => onGangOp('truce', r.id)}
-                    className="h-7 border border-[#2e8b57] bg-[#132118] px-2 text-[10px] text-[#4fb477]"
+                    className="h-7 border border-[#2e8b57] bg-[#132118] px-2 text-[10px] text-[#4fb477] disabled:opacity-40"
                   >
                     Truce ${tr.status === 'blood' ? 160 : 80}
                   </button>
                   {tr.status !== 'alliance' && tr.status !== 'blood' && tr.status !== 'beef' && (
                     <button
                       type="button"
+                      disabled={!canDiplo}
                       onClick={() => onGangOp('propose_alliance', r.id)}
-                      className="h-7 border border-[#4a7ba7] bg-[#121c26] px-2 text-[10px] text-[#6fa2d4]"
+                      className="h-7 border border-[#4a7ba7] bg-[#121c26] px-2 text-[10px] text-[#6fa2d4] disabled:opacity-40"
                     >
                       Ally
                     </button>
@@ -706,8 +735,9 @@ export const SelfGangTab: React.FC<SelfGangTabProps> = ({
                   {isShotCaller && tr.status === 'alliance' && (
                     <button
                       type="button"
+                      disabled={!canDiplo}
                       onClick={() => onGangOp('merge_set', r.id)}
-                      className="h-7 border border-[#d6a754] bg-[#211a10] px-2 text-[10px] text-[#d6a754]"
+                      className="h-7 border border-[#d6a754] bg-[#211a10] px-2 text-[10px] text-[#d6a754] disabled:opacity-40"
                     >
                       Merge
                     </button>
@@ -715,8 +745,9 @@ export const SelfGangTab: React.FC<SelfGangTabProps> = ({
                   {tr.status !== 'beef' && tr.status !== 'blood' && (
                     <button
                       type="button"
+                      disabled={!canDiplo}
                       onClick={() => onGangOp('declare_beef', r.id)}
-                      className="h-7 border border-[#c8963e]/80 bg-[#211a10] px-2 text-[10px] text-[#c8963e]"
+                      className="h-7 border border-[#c8963e]/80 bg-[#211a10] px-2 text-[10px] text-[#c8963e] disabled:opacity-40"
                     >
                       Beef
                     </button>
@@ -724,8 +755,9 @@ export const SelfGangTab: React.FC<SelfGangTabProps> = ({
                   {tr.status !== 'blood' && (
                     <button
                       type="button"
+                      disabled={!canDiplo}
                       onClick={() => onGangOp('declare_blood', r.id)}
-                      className="h-7 border border-[#b23a3a] bg-[#1f1313] px-2 text-[10px] text-[#e08282]"
+                      className="h-7 border border-[#b23a3a] bg-[#1f1313] px-2 text-[10px] text-[#e08282] disabled:opacity-40"
                     >
                       Blood
                     </button>

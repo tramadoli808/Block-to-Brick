@@ -24,8 +24,8 @@ export const DeathScreen: React.FC<DeathScreenProps> = ({
     .slice(0, 3);
 
   return (
-    <div className="flex h-full w-full items-center justify-center overflow-y-auto bg-[#0a0a0c] p-4">
-      <div className="w-full max-w-xl border border-[#262632] bg-[#111115] p-6 text-center">
+    <div className="safe-screen flex h-full w-full flex-col overflow-y-auto bg-[#0a0a0c]">
+      <div className="mx-auto my-auto w-full max-w-xl shrink-0 border border-[#262632] bg-[#111115] p-5 text-center sm:p-6">
         <div className="mx-auto mb-3 flex justify-center">
           <PixelPortrait
             skinTone={state.player.skinTone}

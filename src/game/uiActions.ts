@@ -4,7 +4,8 @@ import { HAIR_COLORS, STREET_RANKS, ZONE_META } from './data';
 import { damageActiveVehicle, damageCarryWeapon, getCarryWeapon } from './economy';
 import { recordDeath } from './legacy';
 import type { CreateNpcFn } from './gangOps';
-import { clamp, cloneGameState, createRng, uid } from './utils';
+import { setPairTreaty } from './gangPolitics';
+import { canUseTurnAction, clamp, cloneGameState, createRng, recordTurnAction, uid } from './utils';
 import type { FacialHair, GameState, Gender, HairStyle, StatDelta, Tile } from './types';
 
 export type AmbushChoice = 'fight' | 'dump' | 'flee' | 'backup' | 'talk';
@@ -161,6 +162,7 @@ export function resolveAmbushAction(
 }
 
 export function buyPropertyAction(prev: GameState, tile: Tile): GameState {
+  if (prev.prison || tile.owner === 'player' || prev.player.cash + prev.player.bank < tile.price) return prev;
   const next = cloneGameState(prev, { tiles: true });
   const fromBank = Math.min(next.player.bank, tile.price);
   next.player.bank -= fromBank;
@@ -199,6 +201,10 @@ export function buyPropertyAction(prev: GameState, tile: Tile): GameState {
 }
 
 export function upgradePropertyAction(prev: GameState, tileId: string, cost: number): GameState {
+  const existingProp = prev.properties.find((p) => p.tileId === tileId);
+  if (prev.prison || !existingProp || existingProp.upgradeLevel >= 3 || prev.player.cash + prev.player.bank < cost) {
+    return prev;
+  }
   const next = cloneGameState(prev, { tiles: true });
   const fromBank = Math.min(next.player.bank, cost);
   next.player.bank -= fromBank;
@@ -227,36 +233,42 @@ export function upgradePropertyAction(prev: GameState, tileId: string, cost: num
 }
 
 export function moveHomeAction(prev: GameState, tile: Tile): GameState {
+  if (prev.prison || tile.owner !== 'player' || prev.player.homeTileId === tile.id) return prev;
   const next = cloneGameState(prev, { tiles: true });
   next.tiles.forEach((t) => (t.isHome = t.id === tile.id));
   next.player.homeTileId = tile.id;
   next.player.tileCol = tile.col;
   next.player.tileRow = tile.row;
-  next.player.stress = clamp(next.player.stress - 15, 0, 100);
-  next.banners.unshift({
-    id: uid('bn'),
-    title: tile.zone === 'suburbs' ? 'Made It Out' : 'Moved Home',
-    detail: `Living at ${tile.label}.`,
-    tone: 'emerald',
-  });
-  next.feed.unshift({
-    id: uid('f'),
-    turn: next.turn,
-    month: next.month,
-    year: next.timeline_year,
-    category: 'milestone',
-    title: `Moved Home to ${tile.label}`,
-    location: tile.label,
-    body:
-      tile.zone === 'suburbs'
-        ? 'Unpacked quiet boxes beneath green trees and porch lights. Just remember—blood rivals still own cars.'
-        : `Shifted your primary address to ${tile.label}.`,
-    deltas: [{ label: '-15 stress', tone: 'pos' }],
-  });
+  const perkAllowed = canUseTurnAction(next, 'tile:move_home', 1);
+  if (perkAllowed) {
+    recordTurnAction(next, 'tile:move_home');
+    next.player.stress = clamp(next.player.stress - 15, 0, 100);
+    next.banners.unshift({
+      id: uid('bn'),
+      title: tile.zone === 'suburbs' ? 'Made It Out' : 'Moved Home',
+      detail: `Living at ${tile.label}.`,
+      tone: 'emerald',
+    });
+    next.feed.unshift({
+      id: uid('f'),
+      turn: next.turn,
+      month: next.month,
+      year: next.timeline_year,
+      category: 'milestone',
+      title: `Moved Home to ${tile.label}`,
+      location: tile.label,
+      body:
+        tile.zone === 'suburbs'
+          ? 'Unpacked quiet boxes beneath green trees and porch lights. Just remember—blood rivals still own cars.'
+          : `Shifted your primary address to ${tile.label}.`,
+      deltas: [{ label: '-15 stress', tone: 'pos' }],
+    });
+  }
   return next;
 }
 
 export function dnaTestAction(prev: GameState, cost: number, createNpcFn: CreateNpcFn): GameState {
+  if (prev.prison || prev.player.dnaTestDone || prev.player.cash + prev.player.bank < cost) return prev;
   const next = cloneGameState(prev);
   const fromBank = Math.min(next.player.bank, cost);
   next.player.bank -= fromBank;
@@ -306,6 +318,7 @@ export function barberCutAction(
   toggleEarrings?: boolean,
   toggleGoldChain?: boolean
 ): GameState {
+  if (prev.prison || prev.player.cash < cost) return prev;
   const next = cloneGameState(prev);
   next.player.cash -= cost;
   next.player.hairStyle = style;
@@ -313,8 +326,12 @@ export function barberCutAction(
   if (toggleEarrings) next.player.earrings = !next.player.earrings;
   if (toggleGoldChain) next.player.goldChain = !next.player.goldChain;
   next.player.fresh = 100;
-  next.player.stress = clamp(next.player.stress - 6, 0, 100);
-  next.player.clout += 2;
+  const barberPerk = canUseTurnAction(next, 'barber:perk', 1);
+  if (barberPerk) {
+    recordTurnAction(next, 'barber:perk');
+    next.player.stress = clamp(next.player.stress - 6, 0, 100);
+    next.player.clout += 2;
+  }
   next.feed.unshift({
     id: uid('f'),
     turn: next.turn,
@@ -324,19 +341,23 @@ export function barberCutAction(
     title: 'Fresh Out the Chair',
     location: 'Fade Lab Barbershop',
     body: `Spinning red-white-blue pole outside while you walked out sharp (${style}${facial && next.player.gender === 'man' ? ` & ${facial}` : ''}${toggleEarrings ? ', studs updated' : ''}${toggleGoldChain ? ', chain updated' : ''}).`,
-    deltas: [{ label: '-$25', tone: 'neg' }, { label: 'fresh 100', tone: 'pos' }],
+    deltas: [{ label: `-$${cost}`, tone: 'neg' }, { label: 'fresh 100', tone: 'pos' }],
   });
   return next;
 }
 
 export function dyeHairAction(prev: GameState, cost: number, hex: string, dyed: boolean): GameState {
+  if (prev.prison || prev.player.cash < cost) return prev;
   const label = HAIR_COLORS.find((c) => c.hex === hex)?.label ?? 'Custom';
   const next = cloneGameState(prev);
   next.player.cash -= cost;
   next.player.hairColor = hex;
   next.player.hairDyed = dyed;
   next.player.fresh = 100;
-  next.player.clout += dyed ? 4 : 2;
+  if (canUseTurnAction(next, 'barber:perk', 1)) {
+    recordTurnAction(next, 'barber:perk');
+    next.player.clout += dyed ? 4 : 2;
+  }
   next.feed.unshift({
     id: uid('f'),
     turn: next.turn,
@@ -346,16 +367,22 @@ export function dyeHairAction(prev: GameState, cost: number, hex: string, dyed: 
     title: `Dyed Hair ${label}`,
     location: 'Fade Lab Barbershop',
     body: `Sat under the cape for a ${label.toLowerCase()} color job. Heads turned on the walk out.`,
-    deltas: [{ label: '-$35', tone: 'neg' }, { label: 'fresh 100', tone: 'pos' }],
+    deltas: [{ label: `-$${cost}`, tone: 'neg' }, { label: 'fresh 100', tone: 'pos' }],
   });
   return next;
 }
 
 export function toggleTattooAction(prev: GameState, removing: boolean, cost: number): GameState {
+  if (prev.prison || prev.player.cash < cost) return prev;
   const next = cloneGameState(prev);
   next.player.cash -= cost;
   next.player.tattoo = !removing;
-  next.player.clout += removing ? 0 : 6;
+  let gainedClout = false;
+  if (!removing && canUseTurnAction(next, 'tattoo:perk', 1)) {
+    recordTurnAction(next, 'tattoo:perk');
+    next.player.clout += 6;
+    gainedClout = true;
+  }
   next.feed.unshift({
     id: uid('f'),
     turn: next.turn,
@@ -367,7 +394,7 @@ export function toggleTattooAction(prev: GameState, removing: boolean, cost: num
     body: removing
       ? 'Stung through three passes under the laser.'
       : 'Sat through the buzz for permanent ink that talks before you do.',
-    deltas: [{ label: `-$${cost}`, tone: 'neg' }, ...(!removing ? [{ label: '+6 clout', tone: 'gold' as const }] : [])],
+    deltas: [{ label: `-$${cost}`, tone: 'neg' }, ...(gainedClout ? [{ label: '+6 clout', tone: 'gold' as const }] : [])],
   });
   return next;
 }
@@ -417,9 +444,16 @@ export function bankTransferAction(prev: GameState, mode: 'deposit' | 'withdraw'
 }
 
 export function taxCornerAction(prev: GameState, tile: Tile, isOwn: boolean, gangName: string): GameState {
+  if (prev.prison) return prev;
+  if (!canUseTurnAction(prev, `tile:tax:${tile.id}`, 1) || !canUseTurnAction(prev, 'tile:tax_total', 2)) {
+    return prev;
+  }
   const next = cloneGameState(prev);
+  recordTurnAction(next, `tile:tax:${tile.id}`);
+  recordTurnAction(next, 'tile:tax_total');
   const p = next.player;
   const gang = next.gangs.find((x) => x.id === tile.gangId);
+  const pGang = p.gangId ? next.gangs.find((x) => x.id === p.gangId) : null;
   const cash = 35 + Math.floor(Math.random() * 55) + (isOwn ? STREET_RANKS[p.streetRankIndex].taxBonus * 0.4 : 0);
   p.cash += Math.round(cash);
   p.peakCash = Math.max(p.peakCash, p.cash + p.bank);
@@ -428,6 +462,9 @@ export function taxCornerAction(prev: GameState, tile: Tile, isOwn: boolean, gan
   if (!isOwn && gang) {
     gang.grudge = 'beef';
     gang.relation = clamp(gang.relation - 16, -100, 100);
+    if (pGang && pGang.id !== gang.id) {
+      setPairTreaty(pGang, gang, 'beef', next.turn, { disrespect: 35, reason: `Spun corner on ${tile.label}` });
+    }
     const dmg = Math.random() < 0.45 ? 12 : 0;
     p.hp = clamp(p.hp - dmg, 0, p.maxHp);
     if (dmg > 0) p.bruises = Math.min(3, p.bruises + 1);
@@ -454,7 +491,9 @@ export function taxCornerAction(prev: GameState, tile: Tile, isOwn: boolean, gan
 }
 
 export function pickupBallAction(prev: GameState): GameState {
+  if (prev.prison || !canUseTurnAction(prev, 'tile:ball', 1)) return prev;
   const next = cloneGameState(prev);
+  recordTurnAction(next, 'tile:ball');
   if (!next.player.body) next.player.body = defaultBodyState();
   next.player.body.pending.arms = Number(((next.player.body.pending.arms ?? 0) + 0.6).toFixed(1));
   next.player.stress = clamp(next.player.stress - 10, 0, 100);
@@ -474,7 +513,9 @@ export function pickupBallAction(prev: GameState): GameState {
 }
 
 export function gasStationAction(prev: GameState): GameState {
+  if (prev.prison || prev.player.cash < 12 || !canUseTurnAction(prev, 'tile:gas', 1)) return prev;
   const next = cloneGameState(prev);
+  recordTurnAction(next, 'tile:gas');
   next.player.cash -= 12;
   next.player.food = clamp(next.player.food + 20, 0, 100);
   const v = next.player.vehicles.find((x) => x.id === next.player.activeVehicleId && !x.impounded);
@@ -483,9 +524,11 @@ export function gasStationAction(prev: GameState): GameState {
 }
 
 export function laborShiftAction(prev: GameState, kind: 'dock' | 'factory', locationLabel: string): GameState {
+  if (prev.prison || !canUseTurnAction(prev, 'tile:labor', 1)) return prev;
   const pay = kind === 'dock' ? 96 : 82;
   const heatGain = kind === 'dock' ? 9 : 2;
   const next = cloneGameState(prev);
+  recordTurnAction(next, 'tile:labor');
   next.player.cash += pay;
   next.player.peakCash = Math.max(next.player.peakCash, next.player.cash + next.player.bank);
   next.player.food = clamp(next.player.food - 10, 0, 100);
@@ -506,4 +549,69 @@ export function laborShiftAction(prev: GameState, kind: 'dock' | 'factory', loca
     deltas: [{ label: `+$${pay}`, tone: 'pos' }, ...(heatGain > 4 ? [{ label: `+${heatGain} heat`, tone: 'heat' as const }] : [])],
   });
   return next;
+}
+
+export function liquorScratchAction(prev: GameState): { state: GameState; ok: boolean; msg: string; won: number } {
+  if (prev.prison) return { state: prev, ok: false, msg: 'Locked in county.', won: 0 };
+  if (!canUseTurnAction(prev, 'poi:liquor', 1)) {
+    return { state: prev, ok: false, msg: 'Already played a scratcher here this month.', won: 0 };
+  }
+  if (prev.player.cash < 14) return { state: prev, ok: false, msg: 'Need $14 cash.', won: 0 };
+  const next = cloneGameState(prev);
+  recordTurnAction(next, 'poi:liquor');
+  next.player.cash -= 14;
+  next.player.stress = clamp(next.player.stress - 12, 0, 100);
+  next.player.food = clamp(next.player.food + 8, 0, 100);
+  const roll = Math.random();
+  const won = roll < 0.08 ? 85 : roll < 0.34 ? 22 : 0;
+  next.player.cash += won;
+  next.player.peakCash = Math.max(next.player.peakCash, next.player.cash + next.player.bank);
+  return {
+    state: next,
+    ok: true,
+    won,
+    msg: won > 0 ? `Scratch-off hit +$${won}! (-12 stress)` : 'Bottle & snack (-12 stress)',
+  };
+}
+
+export function barPourAction(prev: GameState): { state: GameState; ok: boolean; msg: string } {
+  if (prev.prison) return { state: prev, ok: false, msg: 'Locked in county.' };
+  if (!canUseTurnAction(prev, 'poi:bar', 1)) {
+    return { state: prev, ok: false, msg: 'Already grabbed a pour at the lounge this month.' };
+  }
+  if (prev.player.cash < 18) return { state: prev, ok: false, msg: 'Need $18 cash.' };
+  const next = cloneGameState(prev);
+  recordTurnAction(next, 'poi:bar');
+  next.player.cash -= 18;
+  next.player.stress = clamp(next.player.stress - 16, 0, 100);
+  next.player.clout += 3;
+  return { state: next, ok: true, msg: 'Lounge pour (-16 stress, +3 clout)' };
+}
+
+export function stashCoolHeatAction(prev: GameState): { state: GameState; ok: boolean; msg: string } {
+  if (prev.prison) return { state: prev, ok: false, msg: 'Locked in county.' };
+  if (!canUseTurnAction(prev, 'poi:stash_heat', 1)) {
+    return { state: prev, ok: false, msg: 'Already tucked gear at the safe spot this month.' };
+  }
+  if (prev.player.cash < 85) return { state: prev, ok: false, msg: 'Need $85 cash.' };
+  const next = cloneGameState(prev);
+  recordTurnAction(next, 'poi:stash_heat');
+  next.player.cash -= 85;
+  next.player.heat = clamp(next.player.heat - 18, 0, 100);
+  next.player.stress = clamp(next.player.stress - 8, 0, 100);
+  return { state: next, ok: true, msg: 'Stashed heat cleanly (-18 heat)' };
+}
+
+export function stripMallAction(prev: GameState): { state: GameState; ok: boolean; msg: string } {
+  if (prev.prison) return { state: prev, ok: false, msg: 'Locked in county.' };
+  if (!canUseTurnAction(prev, 'poi:strip_mall', 1)) {
+    return { state: prev, ok: false, msg: 'Already updated your fit at the Strip Mall this month.' };
+  }
+  if (prev.player.cash < 40) return { state: prev, ok: false, msg: 'Need $40 cash.' };
+  const next = cloneGameState(prev);
+  recordTurnAction(next, 'poi:strip_mall');
+  next.player.cash -= 40;
+  next.player.fresh = clamp(next.player.fresh + 16, 0, 100);
+  next.player.stress = clamp(next.player.stress - 8, 0, 100);
+  return { state: next, ok: true, msg: 'New streetwear (+16 fresh).' };
 }

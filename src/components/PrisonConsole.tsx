@@ -12,9 +12,12 @@ import {
   Swords,
   Wrench,
 } from 'lucide-react';
+import { computeStrength, defaultBodyState, frameLabel, computeBodyFrame } from '../game/bodyAndEncounters';
 import { PRISON_GANGS, PRISON_JOBS } from '../game/data';
 import type { PrisonActionId } from '../game/engine';
+import { getCellmateNpc, hasPrisonShank } from '../game/prisonAndCourt';
 import type { GameState } from '../game/types';
+import { canUseTurnAction, getTurnActionCount } from '../game/utils';
 import { PixelPortrait } from './PixelPortrait';
 
 interface PrisonConsoleProps {
@@ -41,13 +44,37 @@ export const PrisonConsole: React.FC<PrisonConsoleProps> = ({ state, onAction, h
   const foodCost = isIron ? 11 : 15;
   const freshCost = isIron ? 8 : 12;
   const rehabCost = isIron ? 16 : 20;
+  const armedShank = hasPrisonShank(p, pr);
+
+  const mate = getCellmateNpc(state);
+  const mateActive = !mate || (mate.alive && mate.inPrison);
+  const mateGang = mate?.gangId ? state.gangs.find((g) => g.id === mate.gangId) : null;
+  const releasedExMates = state.npcs.filter((n) => n.alive && !n.inPrison && n.role === 'Ex-Cellmate');
+
+  const b = p.body ?? defaultBodyState();
+  const str = computeStrength(b, p.injuries ?? []);
+  const frame = frameLabel(computeBodyFrame(b));
+
+  const canTalkMate = canUseTurnAction(state, 'prison:cellmate_talk', 1);
+  const canFightMate = canUseTurnAction(state, 'prison:cellmate_fight', 1);
+  const canInfVisit = canUseTurnAction(state, 'prison:infirmary_visit', 1);
+  const canInfPsych = canUseTurnAction(state, 'prison:infirmary_psych', 1);
+  const canInfRehab = canUseTurnAction(state, 'prison:infirmary_rehab', 1);
+  const yardUsed = getTurnActionCount(state, 'body:train');
+  const yardCapped = yardUsed >= 2 || b.fatigue >= 95;
+  const canCraftShank = canUseTurnAction(state, 'prison:craft_shank', 1);
+  const commFoodUsed = getTurnActionCount(state, 'prison:comm_food');
+  const canCommFresh = canUseTurnAction(state, 'prison:comm_fresh', 1);
+  const canJobSwitch = canUseTurnAction(state, 'prison:job_switch', 1);
+  const canGangSwitch = canUseTurnAction(state, 'prison:gang_switch', 1);
+
   const gangPerkLabel =
     pr.gangId === 'south_yard'
-      ? 'South Yard (+gym/fight)'
+      ? 'South Yard (+gym/+fight/+escape)'
       : pr.gangId === 'iron_block'
-        ? 'Iron Block (-$4 comm)'
+        ? 'Iron Block (-$4 comm/-shank bust)'
         : pr.gangId === 'east_pod'
-          ? 'East Pod (+behavior/$8)'
+          ? 'East Pod (+$8/m/+6 beh/-shakedowns)'
           : null;
 
   const handleEscapeClick = () => {
@@ -90,7 +117,7 @@ export const PrisonConsole: React.FC<PrisonConsoleProps> = ({ state, onAction, h
             </div>
             <p className="text-[11px] text-[#9896a3]">
               {p.name} · Commissary <span className="text-[#4fb477] tabular-nums">${pr.commissaryBalance}</span>
-              {pr.hasShank && <span className="ml-2 text-[#d6a754]">· Shank hidden</span>}
+              {armedShank && <span className="ml-2 text-[#d6a754]">· Shank hidden</span>}
               {gangPerkLabel && <span className="ml-2 text-[#a385e0]">· {gangPerkLabel}</span>}
             </p>
             {inSolitary && (
@@ -123,45 +150,69 @@ export const PrisonConsole: React.FC<PrisonConsoleProps> = ({ state, onAction, h
         </div>
       </div>
 
-      {/* Cellmate */}
-      <div className="border border-[#262632] bg-[#111115] p-3">
+      {/* Real NPC Cellmate Card */}
+      <div className="border border-[#262632] bg-[#111115] p-3 space-y-2">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <PixelPortrait
-              skinTone={pr.cellmateSkin}
-              gender={pr.cellmateGender}
-              hairStyle={pr.cellmateHair}
-              hairColor={pr.cellmateHairColor}
-              inPrison
+              skinTone={mate?.skinTone ?? pr.cellmateSkin}
+              gender={mate?.gender ?? pr.cellmateGender}
+              hairStyle={mate?.hairStyle ?? pr.cellmateHair}
+              hairColor={mate?.hairColor ?? pr.cellmateHairColor}
+              facialHair={mate?.facialHair}
+              scars={mate?.scars}
+              bruises={mate?.bruises}
+              inPrison={mateActive}
               size={44}
-              seed={pr.cellmateName}
+              seed={mate?.name ?? pr.cellmateName}
             />
             <div className="min-w-0">
-              <div className="text-xs font-semibold text-[#ecebe4] truncate">Cellmate: {pr.cellmateName}</div>
+              <div className="text-xs font-semibold text-[#ecebe4] truncate">
+                {mateActive ? `Cellmate: ${mate?.name ?? pr.cellmateName}` : 'Bunk Vacant (New Intake Pending)'}
+              </div>
               <div className="text-[10px] text-[#9896a3] tabular-nums">
-                Bond {pr.cellmateBond >= 0 ? `+${pr.cellmateBond}` : pr.cellmateBond}
+                {mateActive ? (
+                  <>
+                    Bond {mate ? (mate.bond >= 0 ? `+${mate.bond}` : mate.bond) : pr.cellmateBond >= 0 ? `+${pr.cellmateBond}` : pr.cellmateBond}
+                    {mate && (
+                      <>
+                        {' · '}
+                        {mate.age}y · <span className="text-[#d6a754]">{mate.prisonMonths}m bid</span>
+                        {mateGang && <span style={{ color: mateGang.color }}> · {mateGang.tag}</span>}
+                        {mate.grudge !== 'none' && <span className="text-[#d96363]"> · {mate.grudge}</span>}
+                      </>
+                    )}
+                  </>
+                ) : (
+                  'Previous bunkie walked out or transferred. New bunkie arrives next turn.'
+                )}
               </div>
             </div>
           </div>
           <div className="flex gap-1.5">
             <button
               type="button"
-              disabled={inSolitary}
+              disabled={inSolitary || !mateActive || !canTalkMate}
               onClick={() => onAction('cellmate_talk')}
               className="inline-flex h-8 items-center gap-1 border border-[#262632] bg-[#18181f] px-2.5 text-[10px] text-[#d8d4c8] disabled:opacity-40"
             >
-              <MessageSquare className="h-3 w-3" /> Talk
+              <MessageSquare className="h-3 w-3" /> {canTalkMate ? 'Talk' : 'Done'}
             </button>
             <button
               type="button"
-              disabled={inSolitary}
+              disabled={inSolitary || !mateActive || !canFightMate}
               onClick={() => onAction('cellmate_fight')}
               className="inline-flex h-8 items-center gap-1 border border-[#b23a3a]/60 bg-[#1f1313] px-2.5 text-[10px] text-[#e08282] disabled:opacity-40"
             >
-              <Swords className="h-3 w-3" /> Fight
+              <Swords className="h-3 w-3" /> {canFightMate ? 'Fight' : 'Done'}
             </button>
           </div>
         </div>
+        {releasedExMates.length > 0 && (
+          <div className="border-t border-[#262632] pt-1.5 text-[10px] text-[#6fa2d4]">
+            Outside Contacts ({releasedExMates.map((m) => m.name).join(', ')}): released early — check People after your bid to chop it up.
+          </div>
+        )}
       </div>
 
       {/* County Infirmary / Medical Bay */}
@@ -193,73 +244,102 @@ export const PrisonConsole: React.FC<PrisonConsoleProps> = ({ state, onAction, h
         <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
           <button
             type="button"
-            disabled={(inSolitary && !solitaryEmergency) || (!emergencyTriage && pr.commissaryBalance < 15)}
+            disabled={!canInfVisit || (inSolitary && !solitaryEmergency) || (!emergencyTriage && pr.commissaryBalance < 15)}
             onClick={() => onAction('infirmary_visit')}
             className="flex items-center gap-1.5 border border-[#4a7ba7]/70 bg-[#141d26] p-2 text-left text-[11px] text-[#ecebe4] disabled:opacity-40"
           >
             <HeartPulse className="h-3.5 w-3.5 shrink-0 text-[#4fb477]" />
-            <span className="truncate">{emergencyTriage ? 'Emergency Triage (Free)' : 'Sick Call / Meds ($15)'}</span>
+            <span className="truncate">
+              {!canInfVisit ? 'Sick Call (Done)' : emergencyTriage ? 'Emergency Triage (Free)' : 'Sick Call / Meds ($15)'}
+            </span>
           </button>
           <button
             type="button"
-            disabled={inSolitary || (!crisisPsych && pr.commissaryBalance < 10)}
+            disabled={!canInfPsych || inSolitary || (!crisisPsych && pr.commissaryBalance < 10)}
             onClick={() => onAction('infirmary_psych')}
             className="flex items-center gap-1.5 border border-[#7c5cbf]/70 bg-[#181326] p-2 text-left text-[11px] text-[#ecebe4] disabled:opacity-40"
           >
             <MessageSquare className="h-3.5 w-3.5 shrink-0 text-[#a385e0]" />
-            <span className="truncate">{crisisPsych ? 'Psych Crisis (Free)' : 'Psych Check-In ($10)'}</span>
+            <span className="truncate">
+              {!canInfPsych ? 'Psych Check-In (Done)' : crisisPsych ? 'Psych Crisis (Free)' : 'Psych Check-In ($10)'}
+            </span>
           </button>
           <button
             type="button"
-            disabled={inSolitary || activeInjuries.length === 0 || pr.commissaryBalance < rehabCost}
+            disabled={!canInfRehab || inSolitary || activeInjuries.length === 0 || pr.commissaryBalance < rehabCost}
             onClick={() => onAction('infirmary_rehab')}
             className="flex items-center gap-1.5 border border-[#c8963e]/70 bg-[#211a10] p-2 text-left text-[11px] text-[#ecebe4] disabled:opacity-40"
           >
             <Wrench className="h-3.5 w-3.5 shrink-0 text-[#d6a754]" />
-            <span className="truncate">Brace &amp; Rehab (${rehabCost})</span>
+            <span className="truncate">{!canInfRehab ? 'Rehab (Done)' : `Brace & Rehab ($${rehabCost})`}</span>
           </button>
         </div>
       </div>
 
-      {/* Yard & Commissary Actions */}
-      <div className="border border-[#262632] bg-[#111115] p-3 space-y-2">
-        <div className="text-[10px] uppercase tracking-wider text-[#9896a3]">Pod &amp; Yard Actions</div>
-        <div className="grid grid-cols-2 gap-1.5">
+      {/* Yard Iron (Body Hypertrophy) & Commissary */}
+      <div className="border border-[#262632] bg-[#111115] p-3 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-[#9896a3]">
+            <Dumbbell className="h-3.5 w-3.5 text-[#4fb477]" /> Yard Iron ({Math.max(0, 2 - yardUsed)}/2 sets left)
+          </div>
+          <span className="text-[10px] text-[#9896a3] tabular-nums">
+            {frame} · STR <span className="text-[#4fb477] font-semibold">{str}</span> · Fatigue {b.fatigue}% · Food {Math.round(p.food)}%
+          </span>
+        </div>
+        <div className="grid grid-cols-5 gap-1">
+          {(
+            [
+              ['yard_chest', 'Chest', b.chest],
+              ['yard_lats', 'Lats', b.lats],
+              ['yard_arms', 'Arms', b.arms],
+              ['yard_legs', 'Legs', b.legs],
+              ['yard_core', 'Core', b.core],
+            ] as Array<[PrisonActionId, string, number]>
+          ).map(([id, label, val]) => (
+            <button
+              key={id}
+              type="button"
+              disabled={inSolitary || yardCapped}
+              onClick={() => onAction(id)}
+              className="border border-[#262632] bg-[#0a0a0c] px-1.5 py-1.5 text-center hover:border-[#4fb477] disabled:opacity-40"
+            >
+              <div className="text-[10px] font-semibold text-[#ecebe4]">{label}</div>
+              <div className="text-[9px] text-[#4fb477] tabular-nums">{val.toFixed(0)}</div>
+            </button>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-3 gap-1.5 border-t border-[#262632] pt-2">
           <button
             type="button"
-            disabled={inSolitary}
-            onClick={() => onAction('yard_gym')}
-            className="flex items-center gap-1.5 border border-[#262632] bg-[#18181f] p-2 text-left text-[11px] text-[#ecebe4] disabled:opacity-40"
-          >
-            <Dumbbell className="h-3.5 w-3.5 shrink-0 text-[#4fb477]" />
-            <span className="truncate">Yard Gym (+muscle)</span>
-          </button>
-          <button
-            type="button"
-            disabled={inSolitary}
+            disabled={inSolitary || armedShank || !canCraftShank}
             onClick={() => onAction('craft_shank')}
             className="flex items-center gap-1.5 border border-[#262632] bg-[#18181f] p-2 text-left text-[11px] text-[#d6a754] disabled:opacity-40"
           >
             <Wrench className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">Craft Shank (risk)</span>
+            <span className="truncate">
+              {armedShank ? 'Shank Ready' : !canCraftShank ? 'Tried (Done)' : 'Craft Shank'}
+            </span>
           </button>
           <button
             type="button"
-            disabled={inSolitary || pr.commissaryBalance < foodCost}
+            disabled={inSolitary || pr.commissaryBalance < foodCost || commFoodUsed >= 2 || (p.food >= 100 && p.hp >= p.maxHp)}
             onClick={() => onAction('commissary_food')}
             className="flex items-center gap-1.5 border border-[#262632] bg-[#18181f] p-2 text-left text-[11px] text-[#ecebe4] disabled:opacity-40"
           >
             <ShoppingBag className="h-3.5 w-3.5 shrink-0 text-[#6fa2d4]" />
-            <span className="truncate">Ramen &amp; Food (${foodCost})</span>
+            <span className="truncate">
+              {commFoodUsed >= 2 ? 'Ramen (2/2)' : `Ramen ($${foodCost})`}
+            </span>
           </button>
           <button
             type="button"
-            disabled={inSolitary || pr.commissaryBalance < freshCost}
+            disabled={inSolitary || pr.commissaryBalance < freshCost || !canCommFresh}
             onClick={() => onAction('commissary_fresh')}
             className="flex items-center gap-1.5 border border-[#262632] bg-[#18181f] p-2 text-left text-[11px] text-[#ecebe4] disabled:opacity-40"
           >
             <ShoppingBag className="h-3.5 w-3.5 shrink-0 text-[#a385e0]" />
-            <span className="truncate">Fresh Pack (${freshCost})</span>
+            <span className="truncate">{canCommFresh ? `Fresh ($${freshCost})` : 'Fresh (Done)'}</span>
           </button>
         </div>
       </div>
@@ -267,7 +347,7 @@ export const PrisonConsole: React.FC<PrisonConsoleProps> = ({ state, onAction, h
       {/* Prison Jobs */}
       <div className="border border-[#262632] bg-[#111115] p-3 space-y-2">
         <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-[#9896a3]">
-          <Briefcase className="h-3 w-3" /> County Work Detail
+          <Briefcase className="h-3 w-3" /> County Work Detail{!canJobSwitch && ' · Assigned'}
         </div>
         <div className="grid grid-cols-3 gap-1.5">
           {PRISON_JOBS.map((job) => {
@@ -277,13 +357,13 @@ export const PrisonConsole: React.FC<PrisonConsoleProps> = ({ state, onAction, h
               <button
                 key={job.id}
                 type="button"
-                disabled={inSolitary}
+                disabled={inSolitary || active || !canJobSwitch}
                 onClick={() => onAction(actionId)}
                 className={`border p-2 text-left disabled:opacity-40 ${
-                  active ? 'border-[#4fb477] bg-[#15211a] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
+                  active ? 'border-[#4fb477] bg-[#15211a] text-[#ecebe4] disabled:opacity-100' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
                 }`}
               >
-                <div className="text-[11px] font-semibold truncate">{job.label}</div>
+                <div className="text-[11px] font-semibold truncate">{job.label}{active ? ' ✓' : ''}</div>
                 <div className="text-[9px] tabular-nums">+${job.pay}/m · +{job.behavior} beh</div>
               </button>
             );
@@ -293,7 +373,9 @@ export const PrisonConsole: React.FC<PrisonConsoleProps> = ({ state, onAction, h
 
       {/* Prison Gangs */}
       <div className="border border-[#262632] bg-[#111115] p-3 space-y-2">
-        <div className="text-[10px] uppercase tracking-wider text-[#9896a3]">Yard Politics</div>
+        <div className="text-[10px] uppercase tracking-wider text-[#9896a3]">
+          Yard Politics{!canGangSwitch && ' · Locked this month'}
+        </div>
         <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
           {PRISON_GANGS.filter((g) => g.id !== 'none').map((g) => {
             const active = pr.gangId === g.id;
@@ -303,15 +385,15 @@ export const PrisonConsole: React.FC<PrisonConsoleProps> = ({ state, onAction, h
               <button
                 key={g.id}
                 type="button"
-                disabled={inSolitary}
+                disabled={inSolitary || active || !canGangSwitch}
                 onClick={() => onAction(actionId)}
                 className={`border p-2 text-left disabled:opacity-40 ${
-                  active ? 'border-[#ecebe4] bg-[#18181f]' : 'border-[#262632] bg-[#0a0a0c]'
+                  active ? 'border-[#ecebe4] bg-[#18181f] disabled:opacity-100' : 'border-[#262632] bg-[#0a0a0c]'
                 }`}
               >
                 <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#ecebe4]">
                   <span className="h-2 w-2 shrink-0" style={{ backgroundColor: g.color }} />
-                  {g.name}
+                  {g.name}{active ? ' ✓' : ''}
                 </div>
                 <div className="mt-0.5 text-[9px] text-[#9896a3]">{g.perk}</div>
               </button>

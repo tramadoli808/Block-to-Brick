@@ -278,9 +278,9 @@ export const VEHICLE_CATALOG: VehicleDef[] = [
 
 export const PRISON_GANGS: Array<{ id: PrisonGangId; name: string; color: string; perk: string }> = [
   { id: 'none', name: 'Independent', color: '#9896a3', perk: 'Low profile, zero yard backup' },
-  { id: 'south_yard', name: 'South Yard', color: '#b23a3a', perk: 'Heavy muscle · yard respect' },
-  { id: 'iron_block', name: 'Iron Block', color: '#4a7ba7', perk: 'Smuggling ties · better commissary' },
-  { id: 'east_pod', name: 'East Pod', color: '#2e8b57', perk: 'Tight loyalty · fewer shakedowns' },
+  { id: 'south_yard', name: 'South Yard', color: '#b23a3a', perk: 'Heavy muscle · +gym & +18% fight/12% escape' },
+  { id: 'iron_block', name: 'Iron Block', color: '#4a7ba7', perk: 'Smuggling ties · -$4 comm & low shank bust' },
+  { id: 'east_pod', name: 'East Pod', color: '#2e8b57', perk: 'Tight loyalty · +$8/m, +6 beh & fewer shakedowns' },
 ];
 
 export const PRISON_JOBS: Array<{ id: PrisonJobId; label: string; pay: number; behavior: number }> = [

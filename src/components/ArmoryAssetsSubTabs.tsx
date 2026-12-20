@@ -14,6 +14,7 @@ import {
   setCarryWeapon,
 } from '../game/engine';
 import { playSfx } from '../game/audio';
+import { getTurnActionCount } from '../game/utils';
 import type { GameState, Tile, WeaponInstance } from '../game/types';
 
 interface ArmorySubTabProps {
@@ -329,13 +330,21 @@ export const AssetsSubTab: React.FC<AssetsSubTabProps> = ({
             <div className="font-semibold text-[#6fa2d4]">${state.player.bank}</div>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() => onLaunderCash(150)}
-          className="h-8 w-full border border-[#4a7ba7] bg-[#141d26] text-[10px] font-medium text-[#ecebe4]"
-        >
-          Launder $150 Street Cash (Laundromat / Business Front)
-        </button>
+        {(() => {
+          const launderUsed = getTurnActionCount(state, 'life:launder');
+          return (
+            <button
+              type="button"
+              disabled={launderUsed >= 2 || Boolean(state.prison)}
+              onClick={() => onLaunderCash(150)}
+              className="h-8 w-full border border-[#4a7ba7] bg-[#141d26] text-[10px] font-medium text-[#ecebe4] disabled:opacity-40"
+            >
+              {launderUsed >= 2
+                ? 'Laundered 2/2 This Month'
+                : `Launder $150 Street Cash (${2 - launderUsed}/2 left)`}
+            </button>
+          );
+        })()}
       </section>
 
       <section className="space-y-2 border border-[#262632] bg-[#111115] p-4">

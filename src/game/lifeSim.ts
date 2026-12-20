@@ -13,7 +13,7 @@ import type {
 } from './types';
 
 import { killNpc } from './mortality';
-import { clamp, cloneGameState, uid } from './utils';
+import { canUseTurnAction, clamp, cloneGameState, recordTurnAction, uid } from './utils';
 
 export function defaultSkills(): Record<SkillKey, number> {
   return { tech: 8, business: 8, music: 8, law: 5, street: 12 };
@@ -641,17 +641,28 @@ export function enrollProgram(
 }
 
 export function practiceSkill(prev: GameState, key: SkillKey): { state: GameState; ok: boolean; msg: string } {
+  if (prev.prison && key !== 'law' && key !== 'street') {
+    return { state: prev, ok: false, msg: 'Only Law & Street skills available inside.' };
+  }
+  if ((prev.player.skills?.[key] ?? 0) >= 100) {
+    return { state: prev, ok: false, msg: 'Already mastered (100/100).' };
+  }
+  if (!canUseTurnAction(prev, `skill:${key}`, 1)) {
+    return { state: prev, ok: false, msg: 'Already practiced this skill this month.' };
+  }
+  if (!canUseTurnAction(prev, 'skill:practice', 2)) {
+    return { state: prev, ok: false, msg: 'Monthly study limit reached (2/mo).' };
+  }
   const next = cloneGameState(prev);
   ensureLifeFields(next);
   const p = next.player;
-  if (next.prison && key !== 'law' && key !== 'street') {
-    return { state: prev, ok: false, msg: 'Only Law & Street skills available inside.' };
-  }
   const meta = SKILL_META.find((s) => s.key === key);
   if (!meta) return { state: prev, ok: false, msg: 'Unknown skill.' };
   if (meta.practiceCost > 0 && p.cash < meta.practiceCost) {
     return { state: prev, ok: false, msg: `Need $${meta.practiceCost} cash.` };
   }
+  recordTurnAction(next, `skill:${key}`);
+  recordTurnAction(next, 'skill:practice');
   p.cash -= meta.practiceCost;
   const gain = 5 + Math.floor(Math.random() * 6);
   p.skills![key] = clamp((p.skills![key] ?? 0) + gain, 0, 100);
@@ -678,6 +689,9 @@ export function takeOrPayLoan(
   mode: 'borrow' | 'repay',
   amount: number
 ): { state: GameState; ok: boolean; msg: string } {
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return { state: prev, ok: false, msg: 'Enter a positive loan amount.' };
+  }
   const next = cloneGameState(prev);
   ensureLifeFields(next);
   const p = next.player;
@@ -733,7 +747,7 @@ export function sellProperty(prev: GameState, tileId: string): { state: GameStat
   const next = cloneGameState(prev, { tiles: true });
   ensureLifeFields(next);
   const p = next.player;
-  const bizBonus = clamp((p.skills?.business ?? 8) * 0.0025, 0, 0.2);
+  const bizBonus = clamp((p.skills?.business ?? 8) * 0.0015, 0, 0.14);
   const invest = prop.purchasePrice + (prop.upgradeLevel === 1 ? 180 : prop.upgradeLevel === 2 ? 540 : prop.upgradeLevel === 3 ? 1080 : 0) + (prop.isFront ? 120 : 0);
   const salePrice = Math.round(invest * (0.8 + bizBonus));
 
@@ -819,6 +833,10 @@ export function launderCash(
   atLaundromatTile = false
 ): { state: GameState; ok: boolean; msg: string } {
   if (prev.prison) return { state: prev, ok: false, msg: 'Locked in county.' };
+  if (!Number.isFinite(amount) || amount <= 0) return { state: prev, ok: false, msg: 'Invalid amount.' };
+  if (!canUseTurnAction(prev, 'life:launder', 2)) {
+    return { state: prev, ok: false, msg: 'Monthly book-washing limit reached (2/mo) to avoid IRS flags.' };
+  }
   const p = prev.player;
   const hasFront = prev.properties.some((pr) => pr.isFront);
   const curTile = prev.tiles.find((t) => t.col === p.tileCol && t.row === p.tileRow);
@@ -831,6 +849,7 @@ export function launderCash(
 
   const next = cloneGameState(prev);
   ensureLifeFields(next);
+  recordTurnAction(next, 'life:launder');
   const np = next.player;
   const bizCutReduction = Math.min(0.11, (np.skills?.business ?? 0) * 0.0014);
   const feeRate = clamp((hasFront ? 0.12 : 0.2) - bizCutReduction, 0.05, 0.22);
@@ -840,7 +859,10 @@ export function launderCash(
   np.cash -= wash;
   np.bank += cleanOut;
   np.heat = clamp(np.heat - heatDrop, 0, 100);
-  if (np.skills) np.skills.business = clamp((np.skills.business ?? 8) + 2, 0, 100);
+  if (np.skills && canUseTurnAction(next, 'life:launder_skill', 1)) {
+    np.skills.business = clamp((np.skills.business ?? 8) + 2, 0, 100);
+    recordTurnAction(next, 'life:launder_skill');
+  }
   next.feed.unshift({
     id: uid('f'),
     turn: next.turn,
@@ -888,8 +910,45 @@ export function expungeRecord(prev: GameState): { state: GameState; ok: boolean;
   return { state: next, ok: true, msg: 'Record sealed cleanly!' };
 }
 
+export function quashFugitiveWarrant(prev: GameState): { state: GameState; ok: boolean; msg: string } {
+  if (prev.prison) return { state: prev, ok: false, msg: 'Cannot file warrant recall while locked inside County.' };
+  const next = cloneGameState(prev);
+  ensureLifeFields(next);
+  const p = next.player;
+  if (!p.wantedFugitive) {
+    return { state: prev, ok: false, msg: 'No active fugitive escape warrant.' };
+  }
+  if (p.heat >= 35) {
+    return { state: prev, ok: false, msg: 'Cool street heat below 35 before counsel can quash the warrant.' };
+  }
+  const cost = 750;
+  if (p.cash + p.bank < cost) {
+    return { state: prev, ok: false, msg: 'Need $750 for Courthouse Warrant Recall.' };
+  }
+  const fromBank = Math.min(p.bank, cost);
+  p.bank -= fromBank;
+  p.cash -= cost - fromBank;
+  p.wantedFugitive = false;
+  p.heat = clamp(p.heat - 10, 0, 100);
+  next.feed.unshift({
+    id: uid('f'),
+    turn: next.turn,
+    month: next.month,
+    year: next.timeline_year,
+    category: 'law',
+    location: 'County Courthouse',
+    title: 'Fugitive Warrant Recalled',
+    body: 'Defense counsel negotiated a procedural recall on your County escape warrant.',
+    deltas: [{ label: '-$750', tone: 'neg' }, { label: 'warrant cleared', tone: 'pos' }],
+  });
+  return { state: next, ok: true, msg: 'Fugitive warrant cleared!' };
+}
+
 export function treatCondition(prev: GameState, condId: HealthConditionId): { state: GameState; ok: boolean; msg: string } {
   if (prev.prison) return { state: prev, ok: false, msg: 'Use County Infirmary inside Pod B.' };
+  if (!canUseTurnAction(prev, `cond:treat:${condId}`, 1)) {
+    return { state: prev, ok: false, msg: 'Already treated this condition this month. Give meds until next turn.' };
+  }
   const next = cloneGameState(prev);
   ensureLifeFields(next);
   const p = next.player;
@@ -899,6 +958,7 @@ export function treatCondition(prev: GameState, condId: HealthConditionId): { st
   if (p.cash + p.bank < cost) {
     return { state: prev, ok: false, msg: `Need $${cost} for treatment.` };
   }
+  recordTurnAction(next, `cond:treat:${condId}`);
   const fromBank = Math.min(p.bank, cost);
   p.bank -= fromBank;
   p.cash -= cost - fromBank;

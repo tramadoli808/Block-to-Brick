@@ -2,6 +2,13 @@ import { createInjury } from './bodyAndEncounters';
 import { getPoiTile } from './cityGenerator';
 import { JOBS, PRISON_JOBS, STREET_RANKS, WORLD_NEWS_POOL } from './data';
 import { getGangTreatyStatus, rollAutoProgressionEvent } from './worldDrama';
+import {
+  attachCellmateToPrison,
+  buildTrialFromCrimes,
+  getCellmateNpc,
+  stripPrisonShanks,
+  syncPrisonState,
+} from './prisonAndCourt';
 import type { GamePlugin, GameState, PendingAmbush, PendingEvent, PluginContext, ReminderItem, Tile } from './types';
 
 import { clamp, pick } from './utils';
@@ -215,17 +222,40 @@ export const policeAndPrisonPlugin: GamePlugin = {
         if (npc.prisonMonths <= 0) {
           npc.inPrison = false;
           npc.prisonMonths = 0;
+          const wasCellmate = Boolean(
+            (state.prison && state.prison.cellmateNpcId === npc.id) || npc.role === 'Cellmate'
+          );
+          if (npc.role === 'Cellmate') {
+            npc.role = 'Ex-Cellmate';
+          }
+          if (wasCellmate && state.prison) {
+            state.prison.cellmateNpcId = undefined;
+          }
           addFeed({
             category: 'law',
             location: 'County Gates',
-            title: `${npc.name} Released From County`,
-            body: npc.grudge === 'blood' ? `${npc.name} walked free swearing blood payback.` : `${npc.name} got dropped off near Commercial.`,
+            title: wasCellmate ? `Cellmate Released: ${npc.name}` : `${npc.name} Released From County`,
+            body: wasCellmate
+              ? npc.grudge === 'blood' || npc.grudge === 'beef'
+                ? `${npc.name} packed up their bunk and walked out glaring—swore you’d cross paths outside.`
+                : `${npc.name} finished their short bid, packed their sheets, and gave you their outside contact (${npc.bond >= 20 ? 'ready to chop it up on the ave' : 'around town'}).`
+              : npc.grudge === 'blood'
+                ? `${npc.name} walked free swearing blood payback.`
+                : `${npc.name} got dropped off near Commercial.`,
             speakerName: npc.name,
             speakerId: npc.id,
-            deltas: [npc.grudge === 'blood' ? { label: 'blood threat', tone: 'neg' } : { label: 'released', tone: 'neutral' }],
+            deltas: [
+              npc.grudge === 'blood'
+                ? { label: 'blood threat', tone: 'neg' }
+                : wasCellmate
+                  ? { label: 'ex-cellmate free', tone: 'blue' }
+                  : { label: 'released', tone: 'neutral' },
+            ],
           });
           if (npc.grudge === 'blood') {
             addBanner({ title: 'Nemesis Released', detail: `${npc.name} is out with a Blood grudge.`, tone: 'brick' });
+          } else if (wasCellmate) {
+            addBanner({ title: 'Cellmate Walked Out', detail: `${npc.name} is free outside now.`, tone: 'blue' });
           }
         }
       }
@@ -265,18 +295,32 @@ export const policeAndPrisonPlugin: GamePlugin = {
         });
       }
 
-      p.prisonMonths = pr.monthsLeft;
+      // Assign a fresh cellmate if previous cellmate walked out and time remains
+      if (pr.monthsLeft > 1 && !getCellmateNpc(state)) {
+        const nextMate = attachCellmateToPrison(state, pr, rng);
+        addFeed({
+          category: 'law',
+          location: 'County Pod B',
+          title: `New Cellmate: ${nextMate.name}`,
+          body: `Intake moved ${nextMate.name} (${nextMate.prisonMonths}m bid) onto the top bunk.`,
+          speakerName: nextMate.name,
+          speakerId: nextMate.id,
+          deltas: [{ label: `${nextMate.prisonMonths}m bid`, tone: 'neutral' }],
+        });
+      }
+
+      syncPrisonState(state);
       if (pr.monthsLeft <= 0) {
+        const mate = getCellmateNpc(state);
+        if (mate && mate.role === 'Cellmate') {
+          mate.role = 'Ex-Cellmate';
+        }
         state.prison = null;
         p.prisonMonths = 0;
         p.wantedFugitive = false;
         p.heat = clamp(p.heat - 28, 0, 100);
         p.fresh = 32;
-        const carryW = p.carryWeaponId ? p.weapons.find((w) => w.id === p.carryWeaponId) : undefined;
-        if (carryW && carryW.defId === 'shank' && carryW.origin === 'crafted') {
-          p.carryWeaponId = null;
-        }
-        p.weapons = p.weapons.filter((w) => !(w.defId === 'shank' && w.origin === 'crafted'));
+        stripPrisonShanks(p);
         addFeed({
           category: 'law',
           location: 'County Release Gate',
@@ -326,28 +370,8 @@ export const policeAndPrisonPlugin: GamePlugin = {
         }
       }
 
-      let weaponFoundName: string | undefined;
-      let severity: 'misdemeanor' | 'felony' | 'weapons' | 'violent' = 'felony';
-      let baseMonths = 3 + Math.floor(rng() * 5);
-      let charge = 'Street Disturbance & Warrants';
-
-      if (carryWep && carryWep.illegal) {
-        weaponFoundName = carryWep.name;
-        severity = 'weapons';
-        baseMonths += 3;
-        charge = `Unlawful Carry (${carryWep.name})`;
-        // Confiscate illegal weapon caught in Carry slot
-        p.weapons = p.weapons.filter((w) => w.id !== carryWep.id);
-        p.carryWeaponId = null;
-      } else if (p.wantedFugitive) {
-        severity = 'violent';
-        baseMonths += 6;
-        charge = 'Escape & Flight From County';
-      } else if (p.kills > 0 && rng() < 0.45) {
-        severity = 'violent';
-        baseMonths += 5;
-        charge = 'Aggravated Felony Assault';
-      }
+      const built = buildTrialFromCrimes(state, rng, { idPrefix: 'tr', carryWep });
+      const weaponFoundName = built.weaponFoundName;
 
       const activeVeh = p.activeVehicleId ? p.vehicles.find((v) => v.id === p.activeVehicleId && !v.impounded) : undefined;
       let impoundedVehName: string | undefined;
@@ -359,21 +383,19 @@ export const policeAndPrisonPlugin: GamePlugin = {
         p.hasCar = Boolean(p.activeVehicleId);
       }
 
-      const bail = Math.max(180, Math.round(baseMonths * 95 + p.heat * 2));
-      const karmaEvMod = (p.karma ?? 0) >= 30 ? -10 : (p.karma ?? 0) <= -30 ? 8 : 0;
       state.pendingTrial = {
-        id: `tr_${state.turn}`,
-        charge,
-        severity,
-        evidence: clamp(Math.round(35 + p.heat * 0.55 + (weaponFoundName ? 22 : 0) + karmaEvMod), 20, 95),
-        bailAmount: bail,
-        baseMonths,
+        id: built.id,
+        charge: built.charge,
+        severity: built.severity,
+        evidence: built.evidence,
+        bailAmount: built.bailAmount,
+        baseMonths: built.baseMonths,
         weaponFoundName,
       };
       addFeed({
         category: 'law',
         location: 'County Courthouse',
-        title: `Arrested — ${charge}`,
+        title: `Arrested — ${built.charge}`,
         body: weaponFoundName
           ? `Units tossed you on the hood and pulled your ${weaponFoundName} from your Carry slot.${impoundedVehName ? ` City tow hooked your ${impoundedVehName} too.` : ''} Your court date is up.`
           : `Units ran your name during the sweep and hauled you downtown for a hearing.${impoundedVehName ? ` ${impoundedVehName} towed to Impound.` : ''}`,
@@ -383,7 +405,7 @@ export const policeAndPrisonPlugin: GamePlugin = {
           ...(impoundedVehName ? [{ label: `${impoundedVehName} impounded`, tone: 'neg' as const }] : []),
         ],
       });
-      addBanner({ title: 'Court Hearing', detail: charge, tone: 'brick' });
+      addBanner({ title: 'Court Hearing', detail: built.charge, tone: 'brick' });
     }
   },
 };
@@ -469,21 +491,16 @@ export const nemesisHuntPlugin: GamePlugin = {
       p.heat = clamp(p.heat + 22, 0, 100);
       state.city.policeSweepActive = true;
       if (!state.pendingTrial && (p.heat >= 45 || carryWep?.illegal)) {
-        const seized = carryWep?.illegal ? carryWep.name : undefined;
-        const baseMonths = 4 + Math.floor(rng() * 5) + (seized ? 2 : 0);
+        const built = buildTrialFromCrimes(state, rng, { idPrefix: 'tr_tip', sting: true, carryWep });
         state.pendingTrial = {
-          id: `tr_tip_${state.turn}`,
-          charge: seized ? `Rival Setup · Unlawful ${seized}` : 'Anonymous Tip & Warrant Sweep',
-          severity: seized ? 'weapons' : 'felony',
-          evidence: clamp(54 + Math.round(p.heat * 0.35), 40, 95),
-          bailAmount: Math.max(220, baseMonths * 105),
-          baseMonths,
-          weaponFoundName: seized,
+          id: built.id,
+          charge: built.charge,
+          severity: built.severity,
+          evidence: built.evidence,
+          bailAmount: built.bailAmount,
+          baseMonths: built.baseMonths,
+          weaponFoundName: built.weaponFoundName,
         };
-        if (seized && carryWep) {
-          p.weapons = p.weapons.filter((w) => w.id !== carryWep.id);
-          p.carryWeaponId = null;
-        }
         addBanner({ title: 'You Got Set Up!', detail: `${hunter.name} dropped a dime.`, tone: 'brick' });
       }
       addFeed({

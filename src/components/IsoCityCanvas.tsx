@@ -1,9 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { LocateFixed, Minus, Plus } from 'lucide-react';
+import { Layers, LocateFixed, Minus, Plus } from 'lucide-react';
 import { getAsset, getGangTurfVisualTokens, getLoadedAssetImage } from '../game/assetRegistry';
 import { getTile } from '../game/cityGenerator';
 import { GRID_SIZE } from '../game/data';
 import { drawPixelSkybox, drawTimeOfDayTint } from '../game/pixelSkybox';
+import {
+  buildTerritorySignature,
+  computeTerritoryOverlay,
+  type TerritoryOverlayData,
+} from '../game/territoryOverlay';
 import { clamp } from '../game/utils';
 import type {
   District,
@@ -44,6 +49,8 @@ interface IsoCityCanvasProps {
   settings: GameSettings;
   timeOfDay: 'day' | 'dusk' | 'night';
   policeSweepActive: boolean;
+  showTerritories: boolean;
+  onToggleTerritories: () => void;
   focusRequest: { col: number; row: number; nonce: number } | null;
   onSelectTile: (tileId: string) => void;
 }
@@ -96,6 +103,8 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
   settings,
   timeOfDay,
   policeSweepActive,
+  showTerritories,
+  onToggleTerritories,
   focusRequest,
   onSelectTile,
 }) => {
@@ -108,6 +117,18 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
   );
 
   const roadRuns = useMemo(() => buildRoadRuns(tiles, gridSize), [tiles, gridSize]);
+
+  // Memoize outer border edges & cluster centroids; only recompute when turf ownership or diplomacy actually changes
+  const territoryCacheRef = useRef<TerritoryOverlayData | null>(null);
+  const territoryOverlay = useMemo<TerritoryOverlayData>(() => {
+    const signature = buildTerritorySignature(tiles, gangs, gridSize);
+    if (territoryCacheRef.current && territoryCacheRef.current.signature === signature) {
+      return territoryCacheRef.current;
+    }
+    const computed = computeTerritoryOverlay(tiles, gangs, gridSize, signature);
+    territoryCacheRef.current = computed;
+    return computed;
+  }, [tiles, gangs, gridSize]);
 
   const camRef = useRef({
     x: 0,
@@ -581,9 +602,10 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
             );
           }
 
-          // Gang turf tint, palette inheritance trim & pattern overlay (decoupled via assetRegistry tokens)
-          if (gang) {
+          // Gang territory tinted wash & lineage stripes (only rendered when overlay toggle is ON)
+          if (showTerritories && gang) {
             const tokens = getGangTurfVisualTokens(gang);
+            const isSplinter = Boolean(gang.kind === 'set' || gang.parentGangId || tokens.isFlippedBetrayal);
             ctx.save();
             ctx.beginPath();
             ctx.moveTo(sx, sy);
@@ -591,47 +613,39 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
             ctx.lineTo(sx, sy + tileH);
             ctx.lineTo(sx - halfW, sy + halfH);
             ctx.closePath();
-            ctx.globalAlpha = tokens.overlayAlpha;
+            ctx.globalAlpha = isSplinter ? 0.21 : 0.16;
             ctx.fillStyle = tokens.primary;
             ctx.fill();
-            ctx.globalAlpha = tokens.isFlippedBetrayal ? 0.72 : 0.54;
-            ctx.strokeStyle = tokens.isFlippedBetrayal ? tokens.accent : tokens.primary;
-            ctx.lineWidth = tokens.isFlippedBetrayal ? 1.5 : 1.2;
-            ctx.stroke();
 
-            if (tokens.showSecondaryTrim && zoom >= 0.48) {
+            if (isSplinter && zoom >= 0.44) {
               ctx.clip();
-              // Secondary/accent inner corner chevron marking splinter sets & flipped betrayals
-              ctx.beginPath();
-              ctx.moveTo(sx - halfW * 0.5, sy + halfH);
-              ctx.lineTo(sx, sy + tileH - 4 * zoom);
-              ctx.lineTo(sx + halfW * 0.5, sy + halfH);
-              ctx.strokeStyle = tokens.isFlippedBetrayal ? tokens.secondary : tokens.accent;
-              ctx.globalAlpha = tokens.isFlippedBetrayal ? 0.65 : 0.42;
+              // Subtle diagonal corner stripes in mutated secondary/accent hue to show parent lineage
+              ctx.strokeStyle = tokens.isFlippedBetrayal ? tokens.accent : tokens.secondary;
+              ctx.globalAlpha = tokens.isFlippedBetrayal ? 0.46 : 0.34;
               ctx.lineWidth = Math.max(0.9, 1.3 * zoom);
-              ctx.stroke();
-            }
-
-            if (settings.colorBlindPatterns || tokens.isFlippedBetrayal) {
+              for (let k = -halfW; k < halfW; k += 8 * zoom) {
+                ctx.beginPath();
+                ctx.moveTo(sx + k, sy);
+                ctx.lineTo(sx + k + (tokens.isFlippedBetrayal ? -14 : 14) * zoom, sy + tileH);
+                ctx.stroke();
+              }
+            } else if (settings.colorBlindPatterns) {
               ctx.clip();
-              ctx.strokeStyle = tokens.isFlippedBetrayal ? tokens.secondary : tokens.primary;
-              ctx.globalAlpha = tokens.isFlippedBetrayal ? 0.36 : 0.34;
+              ctx.strokeStyle = tokens.primary;
+              ctx.globalAlpha = 0.28;
               ctx.lineWidth = 0.9;
-              if (gang.pattern === 'diag' || gang.pattern === 'slash' || tokens.isFlippedBetrayal) {
-                for (let k = -halfW; k < halfW; k += 6 * zoom) {
+              if (gang.pattern === 'diag' || gang.pattern === 'slash') {
+                for (let k = -halfW; k < halfW; k += 7 * zoom) {
                   ctx.beginPath();
                   ctx.moveTo(sx + k, sy);
-                  ctx.lineTo(
-                    sx + k + (tokens.isFlippedBetrayal ? -12 : gang.pattern === 'diag' ? 12 : -12) * zoom,
-                    sy + tileH
-                  );
+                  ctx.lineTo(sx + k + (gang.pattern === 'diag' ? 12 : -12) * zoom, sy + tileH);
                   ctx.stroke();
                 }
               } else {
                 for (let dx = -halfW * 0.55; dx <= halfW * 0.55; dx += 7 * zoom) {
                   for (let dy = 4 * zoom; dy <= tileH - 4 * zoom; dy += 6 * zoom) {
                     ctx.fillStyle = tokens.primary;
-                    ctx.fillRect(sx + dx, sy + dy, 1.6 * zoom, 1.6 * zoom);
+                    ctx.fillRect(sx + dx, sy + dy, 1.5 * zoom, 1.5 * zoom);
                   }
                 }
               }
@@ -702,6 +716,96 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
         }
       });
 
+      // PASS A.5: Cached outer-only gang territory borders (drawn beneath vehicles, buildings, POIs & labels)
+      if (showTerritories && territoryOverlay.edges.length > 0) {
+        ctx.save();
+        ctx.lineCap = 'round';
+        const dashOffset = -(now * 0.018) % 16;
+
+        for (const edge of territoryOverlay.edges) {
+          const sx = (edge.col - edge.row) * halfW + camX;
+          const sy = (edge.col + edge.row) * halfH + camY;
+          if (
+            sx + tileW < -60 ||
+            sx - tileW > rect.width + 60 ||
+            sy + tileH + 40 < -60 ||
+            sy - 40 > rect.height + 60
+          ) {
+            continue;
+          }
+
+          let x1 = sx;
+          let y1 = sy;
+          let x2 = sx + halfW;
+          let y2 = sy + halfH;
+          if (edge.side === 'bottom_right') {
+            x1 = sx + halfW;
+            y1 = sy + halfH;
+            x2 = sx;
+            y2 = sy + tileH;
+          } else if (edge.side === 'bottom_left') {
+            x1 = sx;
+            y1 = sy + tileH;
+            x2 = sx - halfW;
+            y2 = sy + halfH;
+          } else if (edge.side === 'top_left') {
+            x1 = sx - halfW;
+            y1 = sy + halfH;
+            x2 = sx;
+            y2 = sy;
+          }
+
+          if (edge.borderKind === 'blood') {
+            ctx.setLineDash([4.5 * Math.max(0.75, zoom), 3.5 * Math.max(0.75, zoom)]);
+            ctx.lineDashOffset = dashOffset;
+            ctx.strokeStyle = `rgba(229, 72, 72, ${0.72 + pulse * 0.28})`;
+            ctx.lineWidth = clamp(2.6 * zoom, 2.0, 4.0);
+            ctx.beginPath();
+            ctx.moveTo(x1, y1);
+            ctx.lineTo(x2, y2);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.lineDashOffset = 0;
+          } else if (edge.borderKind === 'contested') {
+            ctx.setLineDash([4 * Math.max(0.7, zoom), 3 * Math.max(0.7, zoom)]);
+            ctx.strokeStyle = '#d6a754';
+            ctx.lineWidth = clamp(2.1 * zoom, 1.5, 3.1);
+            ctx.beginPath();
+            ctx.moveTo(x1, y1);
+            ctx.lineTo(x2, y2);
+            ctx.stroke();
+            ctx.setLineDash([]);
+          } else {
+            // Solid outer perimeter line in primary hue
+            ctx.strokeStyle = edge.primaryColor;
+            ctx.globalAlpha = 0.86;
+            ctx.lineWidth = clamp(1.9 * zoom, 1.35, 2.8);
+            ctx.beginPath();
+            ctx.moveTo(x1, y1);
+            ctx.lineTo(x2, y2);
+            ctx.stroke();
+
+            // Splinter/betrayal secondary/accent inner edge trim for lineage clarity
+            if (edge.isSplinter && zoom >= 0.45) {
+              const mx = (x1 + x2) / 2;
+              const my = (y1 + y2) / 2;
+              const cx = sx;
+              const cy = sy + halfH;
+              const pull = 0.2;
+              ctx.strokeStyle = edge.trimColor;
+              ctx.globalAlpha = edge.isFlippedBetrayal ? 0.92 : 0.78;
+              ctx.lineWidth = clamp(1.2 * zoom, 0.9, 1.9);
+              ctx.beginPath();
+              ctx.moveTo(x1 + (cx - mx) * pull, y1 + (cy - my) * pull);
+              ctx.lineTo(x2 + (cx - mx) * pull, y2 + (cy - my) * pull);
+              ctx.stroke();
+            }
+            ctx.globalAlpha = 1;
+          }
+        }
+        ctx.restore();
+      }
+
       // Ambient vehicles gliding smoothly on dynamic road runs
       if (settings.ambientTraffic === 'on' && roadRuns.length > 0) {
         for (const car of carsRef.current) {
@@ -755,7 +859,7 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
         const roofStroke =
           tile.owner === 'player'
             ? '#58c083'
-            : gang
+            : showTerritories && gang
               ? getGangTurfVisualTokens(gang).roofStroke
               : proc.strokeColor;
 
@@ -999,6 +1103,45 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
           ctx.fillText(txt, dx, dy);
         }
         ctx.textBaseline = 'alphabetic';
+      }
+
+      // Subtle non-blocking floating set labels over each gang/set's largest contiguous cluster (when overlay ON)
+      if (showTerritories && territoryOverlay.labels.length > 0 && zoom >= 0.36 && zoom <= 1.38) {
+        const fadeIn = clamp((zoom - 0.36) / 0.14, 0, 1);
+        const fadeOut = clamp((1.38 - zoom) / 0.25, 0, 1);
+        const labelAlpha = fadeIn * fadeOut * 0.88;
+        if (labelAlpha > 0.05) {
+          ctx.save();
+          ctx.globalAlpha = labelAlpha;
+          const fontSize = clamp(Math.round(8.5 * zoom + 2.5), 8, 12);
+          ctx.font = `700 ${fontSize}px "JetBrains Mono", monospace`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          for (const lbl of territoryOverlay.labels) {
+            if (lbl.tileCount < 2 && zoom < 0.65) continue;
+            const lx = (lbl.centerCol - lbl.centerRow) * halfW + camX;
+            const ly = (lbl.centerCol + lbl.centerRow) * halfH + camY - 18 * zoom;
+            if (lx < -50 || lx > rect.width + 50 || ly < -24 || ly > rect.height + 24) continue;
+            const txt = lbl.isSplinter ? `${lbl.tag}*` : lbl.tag;
+            const tw = ctx.measureText(txt).width;
+            const pw = tw + 13;
+            const ph = fontSize + 5;
+            ctx.fillStyle = 'rgba(10, 10, 12, 0.62)';
+            ctx.fillRect(lx - pw / 2, ly - ph / 2, pw, ph);
+            // Two-tone left lineage bar (primary + mutated trim)
+            ctx.fillStyle = lbl.primaryColor;
+            ctx.fillRect(lx - pw / 2, ly - ph / 2, 2.5, ph / 2);
+            ctx.fillStyle = lbl.isFlippedBetrayal ? lbl.accentColor : lbl.secondaryColor;
+            ctx.fillRect(lx - pw / 2, ly, 2.5, ph / 2);
+            ctx.strokeStyle = lbl.isFlippedBetrayal ? lbl.accentColor : lbl.primaryColor;
+            ctx.lineWidth = 0.9;
+            ctx.strokeRect(lx - pw / 2, ly - ph / 2, pw, ph);
+            ctx.fillStyle = '#ecebe4';
+            ctx.fillText(txt, lx + 1.5, ly + 0.5);
+          }
+          ctx.textBaseline = 'alphabetic';
+          ctx.restore();
+        }
       }
 
       // Subtle pixel-friendly atmospheric tint & vignette before the unoccluded player beacon
@@ -1252,6 +1395,8 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
     settings,
     timeOfDay,
     policeSweepActive,
+    showTerritories,
+    territoryOverlay,
     getTileGeom,
     centerWholeCity,
   ]);
@@ -1361,13 +1506,25 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
       />
 
       {/* Gang & grid legend */}
-      <div className="pointer-events-none absolute top-2.5 left-2.5 flex max-w-[78%] flex-wrap items-center gap-x-2.5 gap-y-1 border border-[#262632] bg-[#0a0a0c]/88 px-2.5 py-1.5 text-[10px] text-[#9896a3]">
-        {gangs.map((g) => (
-          <span key={g.id} className="inline-flex items-center gap-1 whitespace-nowrap">
-            <span className="inline-block h-2 w-2" style={{ backgroundColor: g.color }} />
-            {g.tag}
-          </span>
-        ))}
+      <div className="pointer-events-none absolute top-2.5 left-2.5 flex max-w-[76%] flex-wrap items-center gap-x-2.5 gap-y-1 border border-[#262632] bg-[#0a0a0c]/88 px-2.5 py-1.5 text-[10px] text-[#9896a3]">
+        {showTerritories ? (
+          gangs
+            .filter((g) => g.isActive)
+            .map((g) => {
+              const tokens = getGangTurfVisualTokens(g);
+              return (
+                <span key={g.id} className="inline-flex items-center gap-1 whitespace-nowrap">
+                  <span className="inline-flex h-2 w-2.5 overflow-hidden border border-[#09090b]">
+                    <span className="h-full w-2/3" style={{ backgroundColor: tokens.primary }} />
+                    <span className="h-full w-1/3" style={{ backgroundColor: tokens.isFlippedBetrayal ? tokens.accent : tokens.secondary }} />
+                  </span>
+                  {g.tag}
+                </span>
+              );
+            })
+        ) : (
+          <span className="text-[#6c6a76]">Turf Off</span>
+        )}
         <span className="inline-flex items-center gap-1 whitespace-nowrap font-semibold text-[#ecebe4]">
           <span
             className="inline-block h-2.5 w-2.5 rounded-full border border-[#09090b]"
@@ -1397,8 +1554,23 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
         <div className="pointer-events-none absolute inset-0 border-2 border-[#b23a3a]/70 shadow-[inset_0_0_60px_rgba(178,58,58,0.22)]" />
       )}
 
-      {/* Zoom & camera controls */}
+      {/* Map overlay, zoom & camera controls */}
       <div className="absolute top-2.5 right-2.5 flex flex-col gap-1">
+        <button
+          type="button"
+          onClick={onToggleTerritories}
+          aria-pressed={showTerritories}
+          aria-label="Toggle gang territory overlay"
+          title={showTerritories ? 'Hide gang territories' : 'Show gang territories'}
+          className={`flex h-9 min-w-9 flex-col items-center justify-center border px-1.5 text-[8px] font-bold leading-none transition-colors ${
+            showTerritories
+              ? 'border-[#d8d4c8] bg-[#2a2238] text-[#ecebe4]'
+              : 'border-[#262632] bg-[#111115]/95 text-[#9896a3] hover:bg-[#18181f] hover:text-[#ecebe4]'
+          }`}
+        >
+          <Layers className="h-3.5 w-3.5" />
+          <span className="mt-0.5 tracking-wider">TURF</span>
+        </button>
         <button
           type="button"
           onClick={() => adjustZoom(1.18)}

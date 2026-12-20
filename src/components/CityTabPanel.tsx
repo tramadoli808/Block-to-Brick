@@ -25,7 +25,7 @@ export const CityTabPanel: React.FC<CityTabPanelProps> = ({
   const summary = getGangPoliticsSummary(state);
 
   return (
-    <div className="h-full overflow-y-auto px-3 py-4 sm:px-5">
+    <div className="touch-scroll h-full overflow-y-auto px-3 pt-3.5 pb-8 sm:px-5 sm:py-4">
       <div className="mx-auto grid w-full max-w-5xl grid-cols-1 gap-4 md:grid-cols-2">
         <section className="border border-[#262632] bg-[#111115] p-4">
           <div className="flex items-center justify-between border-b border-[#262632] pb-2">

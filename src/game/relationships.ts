@@ -17,8 +17,8 @@ import {
 import { recordDeath } from './legacy';
 import { addHealthCondition, getPrimaryCommittedPartner } from './lifeSim';
 import { damageActiveVehicle, damageCarryWeapon, getCarryWeapon } from './economy';
-import { createPrisonState } from './prisonAndCourt';
-import { clamp, cloneGameState, createRng, formatDate, pick, pronouns, uid } from './utils';
+import { createPrisonState, recordPlayerCrime } from './prisonAndCourt';
+import { canUseTurnAction, clamp, cloneGameState, createRng, formatDate, pick, pronouns, recordTurnAction, uid } from './utils';
 import type { CreateNpcFn } from './gangOps';
 import type {
   FeedCategory,
@@ -69,7 +69,59 @@ export const RELATIONSHIP_ACTIONS: NpcActionMeta[] = [
   { id: 'cut_off', label: 'Cut Off', group: 'crew' },
 ];
 
+const REPEATABLE_NPC_ACTIONS = new Set<RelationshipActionId>([
+  'talk',
+  'hang_out',
+  'compliment',
+  'intro',
+  'gift',
+  'ask_cash',
+  'crash_couch',
+  'job_plug',
+  'borrow_car',
+  'lay_low',
+  'flirt',
+  'date',
+  'make_love',
+  'argue',
+  'intimidate',
+  'beat_up',
+  'rob',
+  'call_backup',
+  'promote',
+  'demote',
+]);
+
+const GLOBAL_NPC_CAPS: Partial<Record<RelationshipActionId, { key: string; max: number; reason: string }>> = {
+  intro: { key: 'npc:intro_total', max: 2, reason: 'Monthly intro limit (2/mo)' },
+  ask_cash: { key: 'npc:ask_cash_total', max: 2, reason: 'Monthly cash ask limit (2/mo)' },
+  rob: { key: 'npc:rob_total', max: 2, reason: 'Monthly shakedown limit (2/mo)' },
+  intimidate: { key: 'npc:intimidate_total', max: 2, reason: 'Monthly pressure limit (2/mo)' },
+  lay_low: { key: 'npc:lay_low_total', max: 1, reason: 'Already laid low this month' },
+  crash_couch: { key: 'npc:crash_couch_total', max: 1, reason: 'Already crashed this month' },
+  call_backup: { key: 'npc:call_backup_total', max: 1, reason: 'Already called backup this month' },
+  job_plug: { key: 'npc:job_plug_total', max: 1, reason: 'Already took a job plug this month' },
+  borrow_car: { key: 'npc:borrow_car_total', max: 1, reason: 'Already borrowed a whip this month' },
+};
+
 export function getRelationshipActionRule(
+  state: GameState,
+  npc: Npc,
+  action: RelationshipActionId
+): { visible: boolean; enabled: boolean; label?: string; reason?: string } {
+  const baseRule = getBaseRelationshipActionRule(state, npc, action);
+  if (!baseRule.visible || !baseRule.enabled) return baseRule;
+  if (REPEATABLE_NPC_ACTIONS.has(action) && !canUseTurnAction(state, `npc:${npc.id}:${action}`, 1)) {
+    return { ...baseRule, enabled: false, reason: 'Done this month' };
+  }
+  const gCap = GLOBAL_NPC_CAPS[action];
+  if (gCap && !canUseTurnAction(state, gCap.key, gCap.max)) {
+    return { ...baseRule, enabled: false, reason: gCap.reason };
+  }
+  return baseRule;
+}
+
+function getBaseRelationshipActionRule(
   state: GameState,
   npc: Npc,
   action: RelationshipActionId
@@ -797,6 +849,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       p.clout += 14;
       p.heat = clamp(p.heat + 16, 0, 100);
       p.karma = clamp((p.karma ?? 0) - 8, -100, 100);
+      recordPlayerCrime(p, 'assault');
       npc.hp = clamp(npc.hp - (36 + wepBoost + Math.max(0, Math.round(perc.intimidateBonus * 0.8))), 10, 100);
       npc.bruises = Math.min(3, npc.bruises + 2);
       upgradeGrudge(npc, 36);
@@ -820,6 +873,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       p.cash += haul;
       p.peakCash = Math.max(p.peakCash, p.cash + p.bank);
       p.heat = clamp(p.heat + 20, 0, 100);
+      recordPlayerCrime(p, 'robbery');
       upgradeGrudge(npc, 44);
       title = `Ran ${npc.name}'s Pockets`;
       body = `Stripped $${haul} behind ${spot}.`;
@@ -848,6 +902,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       npc.grudge = 'blood';
       npc.grudgeScore = 100;
       p.kills += 1;
+      recordPlayerCrime(p, 'murder');
       p.clout += 28;
       p.heat = clamp(p.heat + 38, 0, 100);
       if (gang) {
@@ -926,6 +981,13 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       break;
   }
 
+  if (REPEATABLE_NPC_ACTIONS.has(action)) {
+    recordTurnAction(next, `npc:${npc.id}:${action}`);
+  }
+  const gCap = GLOBAL_NPC_CAPS[action];
+  if (gCap) {
+    recordTurnAction(next, gCap.key);
+  }
   npc.lastSeenTurn = next.turn;
   npc.history.unshift({ turn: next.turn, date: dStr, note: title });
   npc.history = npc.history.slice(0, 10);

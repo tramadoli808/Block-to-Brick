@@ -295,6 +295,16 @@ export interface PendingTrial {
   weaponFoundName?: string;
 }
 
+export type CrimeType =
+  | 'murder'
+  | 'robbery'
+  | 'gta'
+  | 'drugs'
+  | 'burglary'
+  | 'fraud'
+  | 'assault'
+  | 'misdemeanor';
+
 export interface PrisonState {
   monthsLeft: number;
   totalSentence: number;
@@ -303,6 +313,7 @@ export interface PrisonState {
   jobId: PrisonJobId;
   solitaryMonths: number;
   hasShank: boolean;
+  cellmateNpcId?: string;
   cellmateName: string;
   cellmateGender: Gender;
   cellmateBond: number;
@@ -760,6 +771,7 @@ export interface PlayerState {
   skills?: Record<SkillKey, number>;
   enrolled?: EnrollmentState | null;
   criminalRecord?: string[];
+  recentCrimes?: Partial<Record<CrimeType, number>>;
   conditions?: HealthCondition[];
   loanDebt?: number;
   debtMonths?: number;
@@ -823,6 +835,7 @@ export interface GameState {
   pendingAmbush: PendingAmbush | null;
   pendingEncounter: StreetEncounter | null;
   eventCooldowns: Record<string, number>;
+  turnActions?: Record<string, number>;
   banners: MilestoneBanner[];
   lastSavedAt: string | null;
 }

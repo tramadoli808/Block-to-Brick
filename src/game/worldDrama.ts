@@ -10,6 +10,12 @@ import {
   tickDynamicGangPolitics,
 } from './gangPolitics';
 import { killNpc } from './mortality';
+import {
+  buildTrialFromCrimes,
+  getCellmateNpc,
+  hasPrisonShank,
+  stripPrisonShanks,
+} from './prisonAndCourt';
 import type { CreateNpcFn } from './gangOps';
 import type {
   FeedEntry,
@@ -508,6 +514,7 @@ export function tickLivingGangWars(
         } else if (actor.id === state.player.gangId) {
           addBanner({ title: 'Crew Cavalry Score', detail: `${leadRider?.name ?? 'Crew'} took ${flippedLabels}!`, tone: 'gold' });
         }
+        tickDynamicGangPolitics(state, rng, createNpcFn, addFeed, addBanner);
         return;
       }
 
@@ -555,6 +562,7 @@ export function tickLivingGangWars(
         if (prevGang.id === state.player.gangId) {
           addBanner({ title: 'Turf Lost', detail: `${actor.name} took ${target.label}.`, tone: 'brick' });
         }
+        tickDynamicGangPolitics(state, rng, createNpcFn, addFeed, addBanner);
         return;
       }
     } else if (rng() < 0.45) {
@@ -562,6 +570,7 @@ export function tickLivingGangWars(
       target.turfOwnerId = actor.id;
       target.hasGraffiti = true;
       actor.lastMove = `Claimed open block ${target.label}.`;
+      tickDynamicGangPolitics(state, rng, createNpcFn, addFeed, addBanner);
       return;
     }
   }
@@ -623,7 +632,7 @@ export function rollAutoProgressionEvent(state: GameState, rng: () => number): P
       quote: 'Everybody hands on the wall right now!',
       speakerName: 'Correctional Officer',
       choices: [
-        { id: 'hide', label: 'Tuck Iron Behind Vent', preview: pr.hasShank ? 'Risk +2m solitary' : 'Clean toss', risk: pr.hasShank ? 'high' : 'low' },
+        { id: 'hide', label: 'Tuck Iron Behind Vent', preview: hasPrisonShank(state.player, pr) ? 'Risk +2m solitary' : 'Clean toss', risk: hasPrisonShank(state.player, pr) ? 'high' : 'low' },
         { id: 'bribe', label: 'Pass $20 Commissary', preview: '-$20 comm · guards look away', risk: 'low' },
         { id: 'cooperate', label: 'Stand Quietly & Comply', preview: '+8 behavior · safe', risk: 'low' },
       ],
@@ -1308,11 +1317,10 @@ export function resolveWorldDramaChoice(
       if (!pr) return 'Cell doors rattled shut.';
       if (choiceId === 'hide') {
         const caughtOdds = pr.gangId === 'east_pod' ? 0.2 : 0.42;
-        if (pr.hasShank && rng() < caughtOdds) {
+        if (hasPrisonShank(p, pr) && rng() < caughtOdds) {
           pr.hasShank = false;
-          p.weapons = p.weapons.filter((w) => w.defId !== 'shank');
-          if (carry?.defId === 'shank') p.carryWeaponId = null;
-          pr.solitaryMonths = 2;
+          stripPrisonShanks(p);
+          pr.solitaryMonths = Math.max(pr.solitaryMonths, 2);
           pr.goodBehavior = clamp(pr.goodBehavior - 20, 0, 100);
           deltas.push({ label: 'shank seized', tone: 'neg' }, { label: '2m solitary', tone: 'heat' });
           return 'Guards popped the air vent grille and dragged you down to Solitary.';
@@ -1347,7 +1355,7 @@ export function resolveWorldDramaChoice(
       if (choiceId === 'stand') {
         const perc = getPerceptionBonus(p);
         const yardBonus = pr.gangId === 'south_yard' ? 0.18 : 0;
-        const win = rng() < clamp(0.48 + perc.fightBonus + yardBonus + (pr.hasShank ? 0.2 : 0), 0.2, 0.9);
+        const win = rng() < clamp(0.48 + perc.fightBonus + yardBonus + (hasPrisonShank(p, pr) ? 0.2 : 0), 0.2, 0.9);
         if (win) {
           p.clout += 14;
           p.hp = clamp(p.hp - 10, 1, p.maxHp);
@@ -1375,14 +1383,17 @@ export function resolveWorldDramaChoice(
     case 'auto_prison_cellmate': {
       const pr = next.prison;
       if (!pr) return 'Lights dimmed across Pod B.';
+      const mate = getCellmateNpc(next);
       if (choiceId === 'hold') {
         if (rng() < 0.25) {
           pr.goodBehavior = clamp(pr.goodBehavior - 12, 0, 100);
           pr.cellmateBond = clamp(pr.cellmateBond + 14, -100, 100);
+          if (mate) mate.bond = clamp(mate.bond + 14, -100, 100);
           deltas.push({ label: '-12 behavior', tone: 'heat' }, { label: '+14 mate bond', tone: 'pos' });
           return 'Caught a minor write-up during laundry swap, though your cellmate swore loyalty.';
         }
         pr.cellmateBond = clamp(pr.cellmateBond + 22, -100, 100);
+        if (mate) mate.bond = clamp(mate.bond + 22, -100, 100);
         pr.commissaryBalance += 18;
         deltas.push({ label: '+22 mate bond', tone: 'pos' }, { label: '+$18 comm', tone: 'pos' });
         return `${pr.cellmateName} slipped eighteen commissary credits onto your sheet by Friday.`;
@@ -1390,10 +1401,12 @@ export function resolveWorldDramaChoice(
       if (choiceId === 'share') {
         p.food = clamp(p.food + 14, 0, 100);
         pr.cellmateBond = clamp(pr.cellmateBond + 10, -100, 100);
+        if (mate) mate.bond = clamp(mate.bond + 10, -100, 100);
         deltas.push({ label: '+14 food', tone: 'pos' }, { label: '+10 mate bond', tone: 'pos' });
         return 'Mixed crushed chips and noodles in a hot cup while talking outside plans.';
       }
       pr.cellmateBond = clamp(pr.cellmateBond - 10, -100, 100);
+      if (mate) mate.bond = clamp(mate.bond - 10, -100, 100);
       pr.goodBehavior = clamp(pr.goodBehavior + 6, 0, 100);
       deltas.push({ label: '+6 behavior', tone: 'pos' });
       return 'Kept your mattress spotless and stayed off the CO radar.';
@@ -1582,20 +1595,16 @@ export function resolveWorldDramaChoice(
       p.heat = clamp(p.heat + 26, 0, 100);
       next.city.policeSweepActive = true;
       if (!next.pendingTrial) {
-        const months = 4 + Math.floor(rng() * 5);
+        const built = buildTrialFromCrimes(next, rng, { idPrefix: 'tr_setup', sting: true, carryWep: carry });
         next.pendingTrial = {
-          id: `tr_setup_${next.turn}`,
-          charge: carry?.illegal ? `Sting Arrest & Unlawful ${carry.name}` : 'Conspiracy & Street Sting Warrant',
-          severity: carry?.illegal ? 'weapons' : 'felony',
-          evidence: clamp(58 + Math.round(p.heat * 0.35), 45, 95),
-          bailAmount: Math.max(250, months * 110),
-          baseMonths: months,
-          weaponFoundName: carry?.illegal ? carry.name : undefined,
+          id: built.id,
+          charge: built.charge,
+          severity: built.severity,
+          evidence: built.evidence,
+          bailAmount: built.bailAmount,
+          baseMonths: built.baseMonths,
+          weaponFoundName: built.weaponFoundName,
         };
-        if (carry?.illegal) {
-          p.weapons = p.weapons.filter((w) => w.id !== carry.id);
-          p.carryWeaponId = null;
-        }
       }
       deltas.push({ label: 'set up: court trial', tone: 'heat' }, { label: '+26 heat', tone: 'heat' });
       return `Detectives thanked ${sp?.name ?? 'an anonymous caller'} over the radio as cuffs clicked onto your wrists.`;
@@ -1893,8 +1902,10 @@ export function resolveWorldDramaChoice(
     case 'auto_prison_care_pkg': {
       const pr = next.prison;
       if (!pr) return 'Mail room closed cleanly.';
+      const mate = getCellmateNpc(next);
       if (choiceId === 'share') {
         pr.cellmateBond = clamp(pr.cellmateBond + 18, -100, 100);
+        if (mate) mate.bond = clamp(mate.bond + 18, -100, 100);
         p.stress = clamp(p.stress - 12, 0, 100);
         p.karma = clamp((p.karma ?? 0) + 6, -100, 100);
         p.food = clamp(p.food + 12, 0, 100);
@@ -1911,8 +1922,10 @@ export function resolveWorldDramaChoice(
     case 'auto_prison_hoops': {
       const pr = next.prison;
       if (!pr) return 'Whistle called yard in.';
+      const mate = getCellmateNpc(next);
       if (choiceId === 'cards') {
         if (pr) pr.cellmateBond = clamp(pr.cellmateBond + 14, -100, 100);
+        if (mate) mate.bond = clamp(mate.bond + 14, -100, 100);
         p.stress = clamp(p.stress - 14, 0, 100);
         deltas.push({ label: '+14 mate bond', tone: 'pos' }, { label: '-14 stress', tone: 'pos' });
         return 'Ran three straight spades books laughing till guards blinked the lights.';

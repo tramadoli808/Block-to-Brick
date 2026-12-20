@@ -1,11 +1,50 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { Download, FileJson, RotateCcw, Save, Terminal, Upload, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Check,
+  ClipboardCopy,
+  Dices,
+  Download,
+  FileJson,
+  MapPin,
+  RotateCcw,
+  Save,
+  Sparkles,
+  Terminal,
+  Upload,
+  Users,
+  X,
+} from 'lucide-react';
 import { exportAssetManifest, logAssetManifestToConsole } from '../game/assetRegistry';
+import {
+  type CustomCityPools,
+  type CustomGangPools,
+  type CustomNamePools,
+  type CustomPacksBundle,
+  buildPaletteFromColors,
+  defaultGangTemplates,
+  exportCustomPacksJson,
+  gangsToTemplates,
+  generateProceduralGangs,
+  getEffectiveCityNamePresets,
+  hydrateTemplatesToGangs,
+  importCustomPacksJson,
+  loadCustomPacks,
+  resetCustomPacks,
+  sanitizeWordList,
+  saveCustomPacks,
+  summarizeCustomPacks,
+} from '../game/customPacks';
+import { assignStreetNickname, generateHeritage, nameFromHeritage } from '../game/heritage';
 import { ALL_PLUGINS } from '../game/plugins';
-import type { GameSettings, GameState } from '../game/types';
+import { createRng } from '../game/utils';
+import type { GameSettings, GameState, Gang } from '../game/types';
+import { GangCustomizerPanel } from './GangCustomizerPanel';
+
+export type SettingsModalTab = 'general' | 'custom' | 'saves';
 
 interface SettingsModalProps {
   open: boolean;
+  initialTab?: SettingsModalTab;
   state: GameState;
   onClose: () => void;
   onUpdateSettings: (patch: Partial<GameSettings>) => void;
@@ -13,10 +52,66 @@ interface SettingsModalProps {
   onManualSave: () => void;
   onImportState: (imported: GameState) => void;
   onWipeNewCity: () => void;
+  onApplyCityPools?: (rollCityName: boolean) => void;
+  onSyncCustomGangs?: (gangs: Gang[]) => void;
+  onCustomPacksChanged?: (bundle: CustomPacksBundle) => void;
 }
+
+interface PoolFieldEditorProps {
+  label: string;
+  placeholder: string;
+  items: string[];
+  onCommit: (next: string[]) => void;
+}
+
+const PoolFieldEditor: React.FC<PoolFieldEditorProps> = ({ label, placeholder, items, onCommit }) => {
+  const [text, setText] = useState(() => items.join(', '));
+
+  useEffect(() => {
+    setText(items.join(', '));
+  }, [items]);
+
+  const commit = (raw: string) => {
+    const cleaned = sanitizeWordList(raw);
+    onCommit(cleaned);
+    setText(cleaned.join(', '));
+  };
+
+  return (
+    <div className="space-y-1 border border-[#262632] bg-[#0a0a0c] p-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-medium text-[#d8d4c8]">{label}</span>
+        <div className="flex items-center gap-2">
+          <span className="text-[10px] tabular-nums text-[#4fb477]">{items.length} custom</span>
+          {items.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setText('');
+                onCommit([]);
+              }}
+              className="text-[10px] text-[#9896a3] hover:text-[#f0a3a3]"
+            >
+              Clear
+            </button>
+          )}
+        </div>
+      </div>
+      <textarea
+        rows={2}
+        value={text}
+        placeholder={placeholder}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={(e) => commit(e.target.value)}
+        className="w-full resize-y border border-[#262632] bg-[#111115] px-2.5 py-1.5 text-[11px] text-[#ecebe4] placeholder-[#595763] focus:border-[#d8d4c8] focus:outline-none"
+      />
+    </div>
+  );
+};
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
+  initialTab = 'general',
   state,
   onClose,
   onUpdateSettings,
@@ -24,17 +119,71 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onManualSave,
   onImportState,
   onWipeNewCity,
+  onApplyCityPools,
+  onSyncCustomGangs,
+  onCustomPacksChanged,
 }) => {
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const packFileRef = useRef<HTMLInputElement | null>(null);
+  const [activeTab, setActiveTab] = useState<SettingsModalTab>(initialTab);
+  const [customSubTab, setCustomSubTab] = useState<'names' | 'cities' | 'gangs'>('names');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [confirmWipe, setConfirmWipe] = useState(false);
   const [showManifestKeys, setShowManifestKeys] = useState(false);
 
+  const [packs, setPacks] = useState<CustomPacksBundle>(() => loadCustomPacks());
+  const [showPasteBox, setShowPasteBox] = useState(false);
+  const [pasteText, setPasteText] = useState('');
+  const [copiedPack, setCopiedPack] = useState(false);
+  const [testSample, setTestSample] = useState<string | null>(null);
+  const [testGangSample, setTestGangSample] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setActiveTab(initialTab);
+      setPacks(loadCustomPacks());
+    }
+  }, [open, initialTab]);
+
   const manifest = useMemo(() => exportAssetManifest(state.tiles, false), [state.tiles]);
+
+  const customPanelGangs = useMemo<Gang[]>(() => {
+    const rng = createRng(state.city.seed + 911);
+    const tpls = packs.customGangs && packs.customGangs.length > 0 ? packs.customGangs : defaultGangTemplates();
+    return hydrateTemplatesToGangs(tpls, rng, () => 'Shotcaller');
+  }, [packs.customGangs, state.city.seed]);
 
   if (!open) return null;
 
   const s = state.settings;
+
+  const updateAndPersistPacks = (next: CustomPacksBundle, message?: string) => {
+    const saved = saveCustomPacks(next);
+    setPacks(saved);
+    onCustomPacksChanged?.(saved);
+    if (message) setStatusMsg(message);
+  };
+
+  const updateNamePools = (patch: Partial<CustomNamePools>, msg?: string) => {
+    updateAndPersistPacks(
+      { ...packs, namePools: { ...packs.namePools, ...patch } },
+      msg
+    );
+  };
+
+  const updateCityPools = (patch: Partial<CustomCityPools>, msg?: string) => {
+    updateAndPersistPacks(
+      { ...packs, cityPools: { ...packs.cityPools, ...patch } },
+      msg
+    );
+  };
+
+  const updateGangPools = (patch: Partial<CustomGangPools>, msg?: string) => {
+    updateAndPersistPacks(
+      { ...packs, gangPools: { ...packs.gangPools, ...patch } },
+      msg
+    );
+  };
 
   const handleExportManifest = () => {
     try {
@@ -97,6 +246,88 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     e.target.value = '';
   };
 
+  const handleExportCustomPack = () => {
+    try {
+      const json = exportCustomPacksJson(packs);
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const slug = packs.packName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'custom-tings';
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `b2b-pack-${slug}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      setStatusMsg(`Exported "${packs.packName}" pack JSON.`);
+    } catch {
+      setStatusMsg('Custom pack export failed.');
+    }
+  };
+
+  const handleCopyCustomPack = async () => {
+    try {
+      const json = exportCustomPacksJson(packs);
+      await navigator.clipboard.writeText(json);
+      setCopiedPack(true);
+      setStatusMsg('Custom pack JSON copied to clipboard.');
+      window.setTimeout(() => setCopiedPack(false), 1800);
+    } catch {
+      setShowPasteBox(true);
+      setPasteText(exportCustomPacksJson(packs));
+      setStatusMsg('Clipboard blocked — pack JSON placed in box below.');
+    }
+  };
+
+  const handleImportPackFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = importCustomPacksJson(String(reader.result));
+      if (res.ok) {
+        setPacks(res.bundle);
+        onCustomPacksChanged?.(res.bundle);
+        setStatusMsg(`Imported ${res.summary}`);
+      } else {
+        setStatusMsg(res.error);
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const handleApplyPastedPack = () => {
+    const res = importCustomPacksJson(pasteText);
+    if (res.ok) {
+      setPacks(res.bundle);
+      onCustomPacksChanged?.(res.bundle);
+      setShowPasteBox(false);
+      setPasteText('');
+      setStatusMsg(`Imported ${res.summary}`);
+    } else {
+      setStatusMsg(res.error);
+    }
+  };
+
+  const handleResetAllPacks = () => {
+    const fresh = resetCustomPacks();
+    setPacks(fresh);
+    onCustomPacksChanged?.(fresh);
+    setStatusMsg('All custom name, city, and gang packs reset to defaults.');
+  };
+
+  const handleTestRollSample = () => {
+    const rng = createRng(Date.now());
+    const h = generateHeritage(rng);
+    const male = nameFromHeritage(h, rng, 'man').name;
+    const female = nameFromHeritage(h, rng, 'woman').name;
+    const nick = assignStreetNickname(male, [], rng, false);
+    const cityPool = getEffectiveCityNamePresets(packs);
+    const city = cityPool[Math.floor(rng() * cityPool.length)] ?? 'Port Marrow';
+    setTestSample(`${male} ("${nick}") · ${female} · ${city}`);
+  };
+
   const btnCls = (active: boolean) =>
     `h-9 border px-2.5 text-[11px] transition-colors whitespace-nowrap ${
       active
@@ -105,312 +336,910 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }`;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 backdrop-blur-sm">
-      <div className="flex max-h-[90vh] w-full max-w-2xl flex-col border border-[#262632] bg-[#111115]">
-        <div className="flex items-center justify-between border-b border-[#262632] px-4 py-3">
+    <div className="safe-modal fixed inset-0 z-50 flex flex-col overflow-y-auto bg-black/75 backdrop-blur-sm">
+      <div className="mx-auto my-auto flex max-h-[86dvh] w-full max-w-3xl flex-col border border-[#262632] bg-[#111115]">
+        {/* Modal Header */}
+        <div className="flex shrink-0 items-center justify-between border-b border-[#262632] px-4 py-3">
           <div>
-            <h2 className="font-pixel text-2xl leading-none text-[#ecebe4]">Settings & Modules</h2>
-            <p className="mt-0.5 text-[11px] text-[#9896a3]">Every toggle takes effect live and persists locally.</p>
+            <h2 className="font-pixel text-2xl leading-none text-[#ecebe4]">Settings &amp; Custom Tings</h2>
+            <p className="mt-0.5 text-[11px] text-[#9896a3]">
+              Gameplay rules, custom name/city pools, crew templates &amp; pack export/import.
+            </p>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close settings"
-            className="flex h-9 w-9 items-center justify-center border border-[#262632] bg-[#0a0a0c] text-[#9896a3] hover:text-[#ecebe4]"
+            className="flex h-9 w-9 shrink-0 items-center justify-center border border-[#262632] bg-[#0a0a0c] text-[#9896a3] hover:text-[#ecebe4]"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="flex-1 space-y-5 overflow-y-auto p-4 text-xs">
-          {/* Gameplay & Pacing */}
-          <section className="space-y-3">
-            <h3 className="text-xs font-semibold text-[#d8d4c8]">Gameplay & pacing</h3>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <span className="text-[11px] text-[#9896a3]">Text speed</span>
-                <div className="grid grid-cols-3 gap-1">
-                  {(['instant', 'snappy', 'typewriter'] as const).map((v) => (
-                    <button key={v} type="button" onClick={() => onUpdateSettings({ textSpeed: v })} className={btnCls(s.textSpeed === v)}>
-                      {v}
-                    </button>
-                  ))}
-                </div>
-              </div>
+        {/* Primary Tabs */}
+        <div className="grid shrink-0 grid-cols-3 border-b border-[#262632] bg-[#0d0d11]">
+          {(
+            [
+              { id: 'general', label: 'Gameplay & Look' },
+              { id: 'custom', label: 'Custom Tings' },
+              { id: 'saves', label: 'Plugins & Saves' },
+            ] as const
+          ).map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setActiveTab(t.id)}
+              className={`h-10 border-r border-[#262632] px-2 text-[11px] font-semibold last:border-r-0 ${
+                activeTab === t.id
+                  ? 'border-b-2 border-b-[#d8d4c8] bg-[#18181f] text-[#ecebe4]'
+                  : 'text-[#9896a3] hover:text-[#ecebe4]'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
 
-              <div className="space-y-1.5">
-                <span className="text-[11px] text-[#9896a3]">Event pop-up mode</span>
-                <div className="grid grid-cols-2 gap-1">
-                  <button type="button" onClick={() => onUpdateSettings({ eventPopupMode: 'full' })} className={btnCls(s.eventPopupMode === 'full')}>
-                    Full cards
-                  </button>
-                  <button type="button" onClick={() => onUpdateSettings({ eventPopupMode: 'inline' })} className={btnCls(s.eventPopupMode === 'inline')}>
-                    Compact inline
-                  </button>
-                </div>
-              </div>
+        {statusMsg && (
+          <div className="shrink-0 border-b border-[#2e8b57]/50 bg-[#101c15] px-4 py-1.5 text-[11px] text-[#7ed6a1]">
+            {statusMsg}
+          </div>
+        )}
 
-              <div className="space-y-1.5">
-                <span className="text-[11px] text-[#9896a3]">Auto-follow camera on transit</span>
-                <div className="grid grid-cols-2 gap-1">
-                  <button type="button" onClick={() => onUpdateSettings({ autoFollowCamera: true })} className={btnCls(s.autoFollowCamera)}>
-                    On
-                  </button>
-                  <button type="button" onClick={() => onUpdateSettings({ autoFollowCamera: false })} className={btnCls(!s.autoFollowCamera)}>
-                    Off
-                  </button>
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <span className="text-[11px] text-[#9896a3]">Ambient traffic & streetlamps</span>
-                <div className="grid grid-cols-2 gap-1">
-                  <button type="button" onClick={() => onUpdateSettings({ ambientTraffic: 'on' })} className={btnCls(s.ambientTraffic === 'on')}>
-                    On
-                  </button>
-                  <button type="button" onClick={() => onUpdateSettings({ ambientTraffic: 'low' })} className={btnCls(s.ambientTraffic === 'low')}>
-                    Low
-                  </button>
-                </div>
-              </div>
-
-              <div className="space-y-1.5 sm:col-span-2">
-                <span className="text-[11px] text-[#9896a3]">Confirm dangerous actions (kill, snitch, set up, wipe)</span>
-                <div className="grid grid-cols-2 gap-1 sm:w-60">
-                  <button type="button" onClick={() => onUpdateSettings({ confirmDangerous: true })} className={btnCls(s.confirmDangerous)}>
-                    Guard on
-                  </button>
-                  <button type="button" onClick={() => onUpdateSettings({ confirmDangerous: false })} className={btnCls(!s.confirmDangerous)}>
-                    Instant
-                  </button>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          {/* Display & Accessibility */}
-          <section className="space-y-3 border-t border-[#262632] pt-4">
-            <h3 className="text-xs font-semibold text-[#d8d4c8]">Display & accessibility</h3>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <span className="text-[11px] text-[#9896a3]">Font style</span>
-                <div className="grid grid-cols-2 gap-1">
-                  <button type="button" onClick={() => onUpdateSettings({ fontStyle: 'pixel_mono' })} className={btnCls(s.fontStyle === 'pixel_mono')}>
-                    Pixel + Mono
-                  </button>
-                  <button type="button" onClick={() => onUpdateSettings({ fontStyle: 'clean_mono' })} className={btnCls(s.fontStyle === 'clean_mono')}>
-                    Clean Mono
-                  </button>
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <span className="text-[11px] text-[#9896a3]">UI density</span>
-                <div className="grid grid-cols-2 gap-1">
-                  <button type="button" onClick={() => onUpdateSettings({ uiDensity: 'comfortable' })} className={btnCls(s.uiDensity === 'comfortable')}>
-                    Comfortable
-                  </button>
-                  <button type="button" onClick={() => onUpdateSettings({ uiDensity: 'compact' })} className={btnCls(s.uiDensity === 'compact')}>
-                    Compact
-                  </button>
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <span className="text-[11px] text-[#9896a3]">Color-blind turf hatch patterns</span>
-                <div className="grid grid-cols-2 gap-1">
-                  <button type="button" onClick={() => onUpdateSettings({ colorBlindPatterns: true })} className={btnCls(s.colorBlindPatterns)}>
-                    Enabled
-                  </button>
-                  <button type="button" onClick={() => onUpdateSettings({ colorBlindPatterns: false })} className={btnCls(!s.colorBlindPatterns)}>
-                    Off
-                  </button>
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <span className="text-[11px] text-[#9896a3]">Audio synth (Web Audio)</span>
-                <div className="grid grid-cols-2 gap-1">
-                  <button type="button" onClick={() => onUpdateSettings({ muted: false })} className={btnCls(!s.muted)}>
-                    Sound On
-                  </button>
-                  <button type="button" onClick={() => onUpdateSettings({ muted: true })} className={btnCls(s.muted)}>
-                    Muted
-                  </button>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          {/* Plugin / Simulation Module Hooks */}
-          <section className="space-y-2.5 border-t border-[#262632] pt-4">
-            <div>
-              <h3 className="text-xs font-semibold text-[#d8d4c8]">Simulation plugins</h3>
-              <p className="text-[11px] text-[#9896a3]">Toggle decoupled rule modules on or off cleanly mid-run.</p>
-            </div>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              {ALL_PLUGINS.map((plugin) => {
-                const enabled = s.enabledPlugins[plugin.id] ?? plugin.defaultEnabled;
-                return (
-                  <button
-                    key={plugin.id}
-                    type="button"
-                    onClick={() => onTogglePlugin(plugin.id)}
-                    className={`flex flex-col items-start gap-0.5 border p-2.5 text-left transition-colors ${
-                      enabled ? 'border-[#2e8b57] bg-[#121e17]' : 'border-[#262632] bg-[#0a0a0c] opacity-70'
-                    }`}
-                  >
-                    <div className="flex w-full items-center justify-between gap-2">
-                      <span className="text-[11px] font-semibold text-[#ecebe4]">{plugin.name}</span>
-                      <span className={`text-[10px] ${enabled ? 'text-[#4fb477]' : 'text-[#6c6a76]'}`}>
-                        {enabled ? 'ON' : 'OFF'}
-                      </span>
-                    </div>
-                    <span className="text-[10px] leading-snug text-[#9896a3]">{plugin.description}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-
-          {/* Decoupled Asset Registry & Manifest Exporter */}
-          <section className="space-y-2.5 border-t border-[#262632] pt-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="text-xs font-semibold text-[#d8d4c8]">Decoupled Asset Manifest</h3>
-                <p className="text-[11px] text-[#9896a3]">
-                  {manifest.uniqueKeysUsed} unique assetKeys used across {manifest.totalTiles} tiles (seed #{state.city.seed}).
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowManifestKeys((v) => !v)}
-                className="h-8 border border-[#262632] bg-[#0a0a0c] px-2.5 text-[10px] text-[#d8d4c8] hover:border-[#d8d4c8]"
-              >
-                {showManifestKeys ? 'Hide Keys' : 'Inspect Keys'}
-              </button>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={handleExportManifest}
-                className="flex h-9 items-center gap-1.5 border border-[#4a7ba7] bg-[#141d26] px-3 text-[11px] text-[#ecebe4] hover:border-[#6fa2d4]"
-              >
-                <FileJson className="h-3.5 w-3.5 text-[#6fa2d4]" />
-                Export Manifest JSON
-              </button>
-              <button
-                type="button"
-                onClick={handleLogManifest}
-                className="flex h-9 items-center gap-1.5 border border-[#262632] bg-[#18181f] px-3 text-[11px] text-[#ecebe4] hover:border-[#d8d4c8]"
-              >
-                <Terminal className="h-3.5 w-3.5 text-[#c8963e]" />
-                Dump to Console
-              </button>
-            </div>
-            {showManifestKeys && (
-              <div className="max-h-48 divide-y divide-[#262632] overflow-y-auto border border-[#262632] bg-[#0a0a0c] text-[10px]">
-                {manifest.entries.map((entry) => (
-                  <div key={entry.assetKey} className="flex items-center justify-between gap-2 px-2.5 py-1.5">
-                    <div className="min-w-0">
-                      <div className="truncate font-mono text-[#ecebe4]">{entry.assetKey}</div>
-                      <div className="truncate text-[#6c6a76]">
-                        {entry.category} · {entry.label}
-                      </div>
-                    </div>
-                    <div className="shrink-0 text-right tabular-nums">
-                      <div className="text-[#4fb477]">{entry.count}×</div>
-                      <div className="text-[9px] text-[#9896a3]">
-                        {entry.hasCustomOverride ? 'custom' : 'procedural'}
-                      </div>
+        <div className="touch-scroll flex-1 space-y-5 overflow-y-auto p-4 text-xs">
+          {/* ===================== TAB 1: GENERAL & DISPLAY ===================== */}
+          {activeTab === 'general' && (
+            <>
+              <section className="space-y-3">
+                <h3 className="text-xs font-semibold text-[#d8d4c8]">Gameplay &amp; pacing</h3>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <span className="text-[11px] text-[#9896a3]">Text speed</span>
+                    <div className="grid grid-cols-3 gap-1">
+                      {(['instant', 'snappy', 'typewriter'] as const).map((v) => (
+                        <button
+                          key={v}
+                          type="button"
+                          onClick={() => onUpdateSettings({ textSpeed: v })}
+                          className={btnCls(s.textSpeed === v)}
+                        >
+                          {v}
+                        </button>
+                      ))}
                     </div>
                   </div>
-                ))}
-              </div>
-            )}
-          </section>
 
-          {/* Save Management */}
-          <section className="space-y-3 border-t border-[#262632] pt-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-xs font-semibold text-[#d8d4c8]">Save management</h3>
-              <span className="text-[10px] text-[#6c6a76] tabular-nums">
-                Last saved: {state.lastSavedAt ? new Date(state.lastSavedAt).toLocaleTimeString() : 'Never'}
-              </span>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  onManualSave();
-                  setStatusMsg('Saved to local storage.');
-                }}
-                className="flex h-10 items-center gap-1.5 border border-[#262632] bg-[#18181f] px-3 text-xs text-[#ecebe4] hover:border-[#d8d4c8]"
-              >
-                <Save className="h-3.5 w-3.5" />
-                Save Now
-              </button>
-              <button
-                type="button"
-                onClick={handleExport}
-                className="flex h-10 items-center gap-1.5 border border-[#262632] bg-[#18181f] px-3 text-xs text-[#ecebe4] hover:border-[#d8d4c8]"
-              >
-                <Download className="h-3.5 w-3.5" />
-                Export .json
-              </button>
-              <button
-                type="button"
-                onClick={() => fileRef.current?.click()}
-                className="flex h-10 items-center gap-1.5 border border-[#262632] bg-[#18181f] px-3 text-xs text-[#ecebe4] hover:border-[#d8d4c8]"
-              >
-                <Upload className="h-3.5 w-3.5" />
-                Import .json
-              </button>
-              <input ref={fileRef} type="file" accept="application/json" onChange={handleImportFile} className="hidden" />
-            </div>
+                  <div className="space-y-1.5">
+                    <span className="text-[11px] text-[#9896a3]">Event pop-up mode</span>
+                    <div className="grid grid-cols-2 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => onUpdateSettings({ eventPopupMode: 'full' })}
+                        className={btnCls(s.eventPopupMode === 'full')}
+                      >
+                        Full cards
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateSettings({ eventPopupMode: 'inline' })}
+                        className={btnCls(s.eventPopupMode === 'inline')}
+                      >
+                        Compact inline
+                      </button>
+                    </div>
+                  </div>
 
-            {statusMsg && <p className="text-[11px] text-[#4fb477]">{statusMsg}</p>}
+                  <div className="space-y-1.5">
+                    <span className="text-[11px] text-[#9896a3]">Auto-follow camera on transit</span>
+                    <div className="grid grid-cols-2 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => onUpdateSettings({ autoFollowCamera: true })}
+                        className={btnCls(s.autoFollowCamera)}
+                      >
+                        On
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateSettings({ autoFollowCamera: false })}
+                        className={btnCls(!s.autoFollowCamera)}
+                      >
+                        Off
+                      </button>
+                    </div>
+                  </div>
 
-            <div className="border-t border-[#262632] pt-3">
-              {!confirmWipe ? (
+                  <div className="space-y-1.5">
+                    <span className="text-[11px] text-[#9896a3]">Ambient traffic &amp; streetlamps</span>
+                    <div className="grid grid-cols-2 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => onUpdateSettings({ ambientTraffic: 'on' })}
+                        className={btnCls(s.ambientTraffic === 'on')}
+                      >
+                        On
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateSettings({ ambientTraffic: 'low' })}
+                        className={btnCls(s.ambientTraffic === 'low')}
+                      >
+                        Low
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5 sm:col-span-2">
+                    <span className="text-[11px] text-[#9896a3]">
+                      Confirm dangerous actions (kill, snitch, set up, wipe)
+                    </span>
+                    <div className="grid grid-cols-2 gap-1 sm:w-60">
+                      <button
+                        type="button"
+                        onClick={() => onUpdateSettings({ confirmDangerous: true })}
+                        className={btnCls(s.confirmDangerous)}
+                      >
+                        Guard on
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateSettings({ confirmDangerous: false })}
+                        className={btnCls(!s.confirmDangerous)}
+                      >
+                        Instant
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <section className="space-y-3 border-t border-[#262632] pt-4">
+                <h3 className="text-xs font-semibold text-[#d8d4c8]">Display &amp; accessibility</h3>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <span className="text-[11px] text-[#9896a3]">Font style</span>
+                    <div className="grid grid-cols-2 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => onUpdateSettings({ fontStyle: 'pixel_mono' })}
+                        className={btnCls(s.fontStyle === 'pixel_mono')}
+                      >
+                        Pixel + Mono
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateSettings({ fontStyle: 'clean_mono' })}
+                        className={btnCls(s.fontStyle === 'clean_mono')}
+                      >
+                        Clean Mono
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <span className="text-[11px] text-[#9896a3]">UI density</span>
+                    <div className="grid grid-cols-2 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => onUpdateSettings({ uiDensity: 'comfortable' })}
+                        className={btnCls(s.uiDensity === 'comfortable')}
+                      >
+                        Comfortable
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateSettings({ uiDensity: 'compact' })}
+                        className={btnCls(s.uiDensity === 'compact')}
+                      >
+                        Compact
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <span className="text-[11px] text-[#9896a3]">Color-blind turf hatch patterns</span>
+                    <div className="grid grid-cols-2 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => onUpdateSettings({ colorBlindPatterns: true })}
+                        className={btnCls(s.colorBlindPatterns)}
+                      >
+                        Enabled
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateSettings({ colorBlindPatterns: false })}
+                        className={btnCls(!s.colorBlindPatterns)}
+                      >
+                        Off
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <span className="text-[11px] text-[#9896a3]">Audio synth (Web Audio)</span>
+                    <div className="grid grid-cols-2 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => onUpdateSettings({ muted: false })}
+                        className={btnCls(!s.muted)}
+                      >
+                        Sound On
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateSettings({ muted: true })}
+                        className={btnCls(s.muted)}
+                      >
+                        Muted
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </section>
+            </>
+          )}
+
+          {/* ===================== TAB 2: CUSTOM TINGS ===================== */}
+          {activeTab === 'custom' && (
+            <div className="space-y-4">
+              {/* Custom Pack Export / Import Bar */}
+              <section className="space-y-2.5 border border-[#262632] bg-[#0a0a0c] p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="flex items-center gap-1.5 text-xs font-semibold text-[#ecebe4]">
+                      <Sparkles className="h-3.5 w-3.5 text-[#c8963e]" />
+                      Custom Tings Pack (Export / Import)
+                    </h3>
+                    <p className="text-[10px] text-[#9896a3]">{summarizeCustomPacks(packs)}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleResetAllPacks}
+                    className="flex h-8 items-center gap-1 border border-[#b23a3a]/60 bg-[#1d1112] px-2.5 text-[10px] text-[#f0a3a3] hover:border-[#b23a3a]"
+                  >
+                    <RotateCcw className="h-3 w-3" /> Reset Packs
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    value={packs.packName}
+                    maxLength={40}
+                    onChange={(e) => setPacks((p) => ({ ...p, packName: e.target.value }))}
+                    onBlur={(e) => updateAndPersistPacks({ ...packs, packName: e.target.value.trim() || 'Custom Pack' })}
+                    placeholder="Pack Name..."
+                    className="h-9 min-w-[160px] flex-1 border border-[#262632] bg-[#111115] px-2.5 text-xs text-[#ecebe4]"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleExportCustomPack}
+                    className="flex h-9 items-center gap-1.5 border border-[#4a7ba7] bg-[#141d26] px-2.5 text-[11px] text-[#ecebe4] hover:border-[#7fb1de]"
+                  >
+                    <Download className="h-3.5 w-3.5 text-[#6fa2d4]" /> Export Pack
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCopyCustomPack}
+                    className="flex h-9 items-center gap-1.5 border border-[#262632] bg-[#18181f] px-2.5 text-[11px] text-[#d8d4c8] hover:border-[#d8d4c8]"
+                  >
+                    {copiedPack ? <Check className="h-3.5 w-3.5 text-[#4fb477]" /> : <ClipboardCopy className="h-3.5 w-3.5" />}
+                    Copy JSON
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => packFileRef.current?.click()}
+                    className="flex h-9 items-center gap-1.5 border border-[#2e8b57] bg-[#121e17] px-2.5 text-[11px] text-[#9be0b7] hover:bg-[#192b21]"
+                  >
+                    <Upload className="h-3.5 w-3.5" /> Import .json
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowPasteBox((v) => !v)}
+                    className="h-9 border border-[#262632] bg-[#111115] px-2.5 text-[11px] text-[#9896a3] hover:text-[#ecebe4]"
+                  >
+                    {showPasteBox ? 'Hide Paste' : 'Paste JSON'}
+                  </button>
+                  <input
+                    ref={packFileRef}
+                    type="file"
+                    accept="application/json"
+                    onChange={handleImportPackFile}
+                    className="hidden"
+                  />
+                </div>
+
+                {showPasteBox && (
+                  <div className="space-y-2 border-t border-[#262632] pt-2">
+                    <textarea
+                      rows={4}
+                      value={pasteText}
+                      onChange={(e) => setPasteText(e.target.value)}
+                      placeholder='Paste exported custom pack JSON here...'
+                      className="w-full border border-[#262632] bg-[#111115] p-2 font-mono text-[10px] text-[#ecebe4]"
+                    />
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={handleApplyPastedPack}
+                        className="h-8 border border-[#2e8b57] bg-[#121e17] px-3 text-[11px] font-semibold text-[#9be0b7]"
+                      >
+                        Apply Pasted Pack
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </section>
+
+              {/* Sub-navigation for Name Pools / City Pools / Gangs */}
+              <div className="grid grid-cols-3 gap-1.5">
                 <button
                   type="button"
-                  onClick={() => {
-                    if (s.confirmDangerous) setConfirmWipe(true);
-                    else {
-                      onWipeNewCity();
-                      onClose();
-                    }
-                  }}
-                  className="flex h-10 items-center gap-1.5 border border-[#b23a3a] bg-[#241313] px-3 text-xs text-[#f0a3a3] hover:bg-[#351818]"
+                  onClick={() => setCustomSubTab('names')}
+                  className={`flex h-9 items-center justify-center gap-1.5 border text-[11px] font-semibold ${
+                    customSubTab === 'names'
+                      ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]'
+                      : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
+                  }`}
                 >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  Wipe & Start New City
+                  <Users className="h-3.5 w-3.5" /> Name Pools
                 </button>
-              ) : (
-                <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCustomSubTab('cities')}
+                  className={`flex h-9 items-center justify-center gap-1.5 border text-[11px] font-semibold ${
+                    customSubTab === 'cities'
+                      ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]'
+                      : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
+                  }`}
+                >
+                  <MapPin className="h-3.5 w-3.5" /> City Pools
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCustomSubTab('gangs')}
+                  className={`flex h-9 items-center justify-center gap-1.5 border text-[11px] font-semibold ${
+                    customSubTab === 'gangs'
+                      ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]'
+                      : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
+                  }`}
+                >
+                  <Sparkles className="h-3.5 w-3.5" /> Gang Roster
+                </button>
+              </div>
+
+              {/* NAME POOLS */}
+              {customSubTab === 'names' && (
+                <section className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h4 className="text-xs font-semibold text-[#ecebe4]">Person &amp; Nickname Pools</h4>
+                      <p className="text-[10px] text-[#9896a3]">
+                        Separate entries with commas or new lines. Persists across New City wipes.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => updateNamePools({ mode: 'merge' }, 'Name pools set to Mix w/ Defaults.')}
+                        className={btnCls(packs.namePools.mode === 'merge')}
+                      >
+                        Mix w/ Defaults
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => updateNamePools({ mode: 'override' }, 'Name pools set to Custom Only.')}
+                        className={btnCls(packs.namePools.mode === 'override')}
+                      >
+                        Custom Only
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <PoolFieldEditor
+                      label="Male First Names"
+                      placeholder="e.g. Tariq, Khalil, Damon, Vance..."
+                      items={packs.namePools.maleFirst}
+                      onCommit={(maleFirst) => updateNamePools({ maleFirst }, 'Saved Male First Names.')}
+                    />
+                    <PoolFieldEditor
+                      label="Female First Names"
+                      placeholder="e.g. Aaliyah, Nia, Serena, Kiera..."
+                      items={packs.namePools.femaleFirst}
+                      onCommit={(femaleFirst) => updateNamePools({ femaleFirst }, 'Saved Female First Names.')}
+                    />
+                    <PoolFieldEditor
+                      label="Neutral First Names"
+                      placeholder="e.g. River, Rowan, Sage, Onyx..."
+                      items={packs.namePools.neutralFirst}
+                      onCommit={(neutralFirst) => updateNamePools({ neutralFirst }, 'Saved Neutral First Names.')}
+                    />
+                    <PoolFieldEditor
+                      label="Last Names / Surnames"
+                      placeholder="e.g. Sterling, Mercer, Vance, Thorne..."
+                      items={packs.namePools.lastNames}
+                      onCommit={(lastNames) => updateNamePools({ lastNames }, 'Saved Last Names.')}
+                    />
+                    <PoolFieldEditor
+                      label="Street Nicknames"
+                      placeholder="e.g. Razor, Frost, Bricks, Ace..."
+                      items={packs.namePools.nicknames}
+                      onCommit={(nicknames) => updateNamePools({ nicknames }, 'Saved Street Nicknames.')}
+                    />
+                    <PoolFieldEditor
+                      label="Scar / Battle Nicknames"
+                      placeholder="e.g. Deadeye, Notch, Ironjaw..."
+                      items={packs.namePools.scarNicknames}
+                      onCommit={(scarNicknames) => updateNamePools({ scarNicknames }, 'Saved Scar Nicknames.')}
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 border border-[#262632] bg-[#0a0a0c] px-3 py-2">
+                    <button
+                      type="button"
+                      onClick={handleTestRollSample}
+                      className="flex h-8 items-center gap-1.5 border border-[#262632] bg-[#18181f] px-2.5 text-[11px] text-[#ecebe4] hover:border-[#d8d4c8]"
+                    >
+                      <Dices className="h-3.5 w-3.5 text-[#c8963e]" /> Test Roll Name &amp; City
+                    </button>
+                    <span className="text-[11px] text-[#9896a3]">
+                      {testSample ?? 'Click to preview random output from your active pools.'}
+                    </span>
+                  </div>
+                </section>
+              )}
+
+              {/* CITY POOLS */}
+              {customSubTab === 'cities' && (
+                <section className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h4 className="text-xs font-semibold text-[#ecebe4]">City, District &amp; Street Pools</h4>
+                      <p className="text-[10px] text-[#9896a3]">
+                        Used when generating new maps, rolling city names, or re-skinning the active city.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => updateCityPools({ mode: 'merge' }, 'City pools set to Mix w/ Defaults.')}
+                        className={btnCls(packs.cityPools.mode === 'merge')}
+                      >
+                        Mix w/ Defaults
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => updateCityPools({ mode: 'override' }, 'City pools set to Custom Only.')}
+                        className={btnCls(packs.cityPools.mode === 'override')}
+                      >
+                        Custom Only
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <PoolFieldEditor
+                      label="City Names"
+                      placeholder="e.g. New Veridia, Iron Harbor, Southhaven..."
+                      items={packs.cityPools.cityNames}
+                      onCommit={(cityNames) => updateCityPools({ cityNames }, 'Saved City Names.')}
+                    />
+                    <PoolFieldEditor
+                      label="District Names"
+                      placeholder="e.g. Lower Docks, Neon Heights, Redbrick Row..."
+                      items={packs.cityPools.districtNames}
+                      onCommit={(districtNames) => updateCityPools({ districtNames }, 'Saved District Names.')}
+                    />
+                    <PoolFieldEditor
+                      label="Street &amp; Block Names"
+                      placeholder="e.g. Mercer Blvd, Cobalt Row, Rail Spur..."
+                      items={packs.cityPools.streetNames}
+                      onCommit={(streetNames) => updateCityPools({ streetNames }, 'Saved Street Names.')}
+                    />
+                    <PoolFieldEditor
+                      label="Apartment / Starting Cribs"
+                      placeholder="e.g. Harbor Lofts 4C, Crown Courts 2A..."
+                      items={packs.cityPools.aptLabels}
+                      onCommit={(aptLabels) => updateCityPools({ aptLabels }, 'Saved Apartment Names.')}
+                    />
+                    <div className="sm:col-span-2">
+                      <PoolFieldEditor
+                        label="Waterway / River / Bay Names"
+                        placeholder="e.g. Obsidian Channel, Westbay Reach..."
+                        items={packs.cityPools.waterNames}
+                        onCommit={(waterNames) => updateCityPools({ waterNames }, 'Saved Water Names.')}
+                      />
+                    </div>
+                  </div>
+
+                  {onApplyCityPools && (
+                    <div className="flex flex-wrap items-center gap-2 border border-[#262632] bg-[#0a0a0c] p-2.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onApplyCityPools(true);
+                          setStatusMsg('Rolled new city name & re-skinned map labels from City Pools!');
+                        }}
+                        className="flex h-9 items-center gap-1.5 border border-[#4a7ba7] bg-[#141d26] px-3 text-[11px] font-semibold text-[#cfe4f7] hover:border-[#7fb1de]"
+                      >
+                        <Dices className="h-3.5 w-3.5" /> Rename &amp; Re-skin Active City
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onApplyCityPools(false);
+                          setStatusMsg('Updated active district, street, and river labels from City Pools!');
+                        }}
+                        className="h-9 border border-[#262632] bg-[#18181f] px-3 text-[11px] text-[#d8d4c8] hover:border-[#d8d4c8]"
+                      >
+                        Re-skin Streets &amp; Districts Only
+                      </button>
+                    </div>
+                  )}
+                </section>
+              )}
+
+              {/* CUSTOM GANG POOLS & ROSTER */}
+              {customSubTab === 'gangs' && (
+                <section className="space-y-4">
+                  {/* Procedural Gang Name & Count Generator Settings */}
+                  <div className="space-y-3 border border-[#262632] bg-[#0a0a0c] p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h4 className="text-xs font-semibold text-[#ecebe4]">Gang Name Pool &amp; World Generation</h4>
+                        <p className="text-[10px] text-[#9896a3]">
+                          New cities randomly roll crew counts, tags, colors, initiations, and attributes from these pools.
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => updateGangPools({ mode: 'merge' }, 'Gang name pools set to Mix w/ Defaults.')}
+                          className={btnCls(packs.gangPools.mode === 'merge')}
+                        >
+                          Mix w/ Defaults
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => updateGangPools({ mode: 'override' }, 'Gang name pools set to Custom Only.')}
+                          className={btnCls(packs.gangPools.mode === 'override')}
+                        >
+                          Custom Only
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      <div className="space-y-1">
+                        <span className="text-[10px] text-[#9896a3]">New World Gang Mode</span>
+                        <div className="grid grid-cols-2 gap-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateGangPools({ rosterMode: 'random' }, 'New cities will generate random crews.')
+                            }
+                            className={btnCls(packs.gangPools.rosterMode === 'random')}
+                          >
+                            Random Crews
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateGangPools({ rosterMode: 'fixed' }, 'New cities will use your Fixed Roster below.')
+                            }
+                            className={btnCls(packs.gangPools.rosterMode === 'fixed')}
+                          >
+                            Fixed Roster
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="space-y-1">
+                        <span className="text-[10px] text-[#9896a3]">
+                          Random Crew Count Range ({packs.gangPools.minCount}–{packs.gangPools.maxCount})
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <label className="flex flex-1 items-center gap-1.5 text-[10px] text-[#9896a3]">
+                            Min
+                            <input
+                              type="number"
+                              min={2}
+                              max={10}
+                              value={packs.gangPools.minCount}
+                              onChange={(e) => {
+                                const minV = Math.max(2, Math.min(10, Number(e.target.value) || 2));
+                                const maxV = Math.max(minV, packs.gangPools.maxCount);
+                                updateGangPools({ minCount: minV, maxCount: maxV });
+                              }}
+                              className="h-9 w-full border border-[#262632] bg-[#111115] px-2 text-xs text-[#ecebe4] tabular-nums"
+                            />
+                          </label>
+                          <label className="flex flex-1 items-center gap-1.5 text-[10px] text-[#9896a3]">
+                            Max
+                            <input
+                              type="number"
+                              min={packs.gangPools.minCount}
+                              max={12}
+                              value={packs.gangPools.maxCount}
+                              onChange={(e) => {
+                                const maxV = Math.max(packs.gangPools.minCount, Math.min(12, Number(e.target.value) || 9));
+                                updateGangPools({ maxCount: maxV });
+                              }}
+                              className="h-9 w-full border border-[#262632] bg-[#111115] px-2 text-xs text-[#ecebe4] tabular-nums"
+                            />
+                          </label>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      <PoolFieldEditor
+                        label="Full Crew Names"
+                        placeholder="e.g. 8 Trey Syndicate, Southside Vipers, Blacktop Mob..."
+                        items={packs.gangPools.fullNames}
+                        onCommit={(fullNames) => updateGangPools({ fullNames }, 'Saved Full Crew Names.')}
+                      />
+                      <PoolFieldEditor
+                        label="Crew Name Prefixes"
+                        placeholder="e.g. North, Velvet, Cinder, Brass, Westside..."
+                        items={packs.gangPools.prefixes}
+                        onCommit={(prefixes) => updateGangPools({ prefixes }, 'Saved Crew Prefixes.')}
+                      />
+                      <PoolFieldEditor
+                        label="Crew Name Suffixes"
+                        placeholder="e.g. Syndicate, Boyz, Cartel, Block, Ward..."
+                        items={packs.gangPools.suffixes}
+                        onCommit={(suffixes) => updateGangPools({ suffixes }, 'Saved Crew Suffixes.')}
+                      />
+                      <PoolFieldEditor
+                        label="Crew Vibes / Mottos"
+                        placeholder="e.g. Armored vans & harbor drops, Silent corners..."
+                        items={packs.gangPools.vibes}
+                        onCommit={(vibes) => updateGangPools({ vibes }, 'Saved Crew Vibes.')}
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 border-t border-[#262632] pt-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const rng = createRng(Date.now());
+                          const rolled = generateProceduralGangs(
+                            rng,
+                            () => nameFromHeritage(generateHeritage(rng), rng, rng() < 0.78 ? 'man' : 'woman').name,
+                            packs
+                          );
+                          setTestGangSample(
+                            `${rolled.length} crews: ${rolled.map((g) => `${g.name} [${g.tag}]`).join(' · ')}`
+                          );
+                        }}
+                        className="flex h-8 items-center gap-1.5 border border-[#262632] bg-[#18181f] px-2.5 text-[11px] text-[#ecebe4] hover:border-[#d8d4c8]"
+                      >
+                        <Dices className="h-3.5 w-3.5 text-[#c8963e]" /> Test Roll Gang Roster
+                      </button>
+                      <span className="text-[11px] text-[#9896a3]">
+                        {testGangSample ?? 'Preview random crew generation from your current Gang Pool.'}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Fixed Roster Template Editor */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h4 className="text-xs font-semibold text-[#ecebe4]">Fixed Gang Roster Templates</h4>
+                      <p className="text-[10px] text-[#9896a3]">
+                        Used when New World Gang Mode is set to Fixed Roster, or apply directly to current city.
+                      </p>
+                    </div>
+                    {onSyncCustomGangs && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSyncCustomGangs(customPanelGangs);
+                          setStatusMsg('Applied custom gang names, tags & colors to current city!');
+                        }}
+                        className="h-8 border border-[#2e8b57] bg-[#121e17] px-2.5 text-[10px] font-semibold text-[#9be0b7] hover:bg-[#192b21]"
+                      >
+                        Apply Styles to Current City
+                      </button>
+                    )}
+                  </div>
+                  <GangCustomizerPanel
+                    gangs={customPanelGangs}
+                    onChange={(nextGangs) => {
+                      const hydrated = nextGangs.map((g) => ({
+                        ...g,
+                        palette: buildPaletteFromColors(
+                          g.color,
+                          g.palette?.tagStyle ?? 'solid',
+                          g.palette?.accent
+                        ),
+                      }));
+                      updateAndPersistPacks(
+                        {
+                          ...packs,
+                          gangPools: { ...packs.gangPools, rosterMode: 'fixed' },
+                          customGangs: gangsToTemplates(hydrated),
+                        },
+                        'Saved Fixed Roster template & switched mode to Fixed Roster.'
+                      );
+                    }}
+                  />
+                </section>
+              )}
+            </div>
+          )}
+
+          {/* ===================== TAB 3: PLUGINS, MANIFEST & SAVES ===================== */}
+          {activeTab === 'saves' && (
+            <>
+              <section className="space-y-2.5">
+                <div>
+                  <h3 className="text-xs font-semibold text-[#d8d4c8]">Simulation plugins</h3>
+                  <p className="text-[11px] text-[#9896a3]">Toggle decoupled rule modules on or off cleanly mid-run.</p>
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {ALL_PLUGINS.map((plugin) => {
+                    const enabled = s.enabledPlugins[plugin.id] ?? plugin.defaultEnabled;
+                    return (
+                      <button
+                        key={plugin.id}
+                        type="button"
+                        onClick={() => onTogglePlugin(plugin.id)}
+                        className={`flex flex-col items-start gap-0.5 border p-2.5 text-left transition-colors ${
+                          enabled ? 'border-[#2e8b57] bg-[#121e17]' : 'border-[#262632] bg-[#0a0a0c] opacity-70'
+                        }`}
+                      >
+                        <div className="flex w-full items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold text-[#ecebe4]">{plugin.name}</span>
+                          <span className={`text-[10px] ${enabled ? 'text-[#4fb477]' : 'text-[#6c6a76]'}`}>
+                            {enabled ? 'ON' : 'OFF'}
+                          </span>
+                        </div>
+                        <span className="text-[10px] leading-snug text-[#9896a3]">{plugin.description}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+
+              <section className="space-y-2.5 border-t border-[#262632] pt-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-semibold text-[#d8d4c8]">Decoupled Asset Manifest</h3>
+                    <p className="text-[11px] text-[#9896a3]">
+                      {manifest.uniqueKeysUsed} unique assetKeys used across {manifest.totalTiles} tiles (seed #{state.city.seed}).
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowManifestKeys((v) => !v)}
+                    className="h-8 border border-[#262632] bg-[#0a0a0c] px-2.5 text-[10px] text-[#d8d4c8] hover:border-[#d8d4c8]"
+                  >
+                    {showManifestKeys ? 'Hide Keys' : 'Inspect Keys'}
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={handleExportManifest}
+                    className="flex h-9 items-center gap-1.5 border border-[#4a7ba7] bg-[#141d26] px-3 text-[11px] text-[#ecebe4] hover:border-[#6fa2d4]"
+                  >
+                    <FileJson className="h-3.5 w-3.5 text-[#6fa2d4]" />
+                    Export Manifest JSON
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleLogManifest}
+                    className="flex h-9 items-center gap-1.5 border border-[#262632] bg-[#18181f] px-3 text-[11px] text-[#ecebe4] hover:border-[#d8d4c8]"
+                  >
+                    <Terminal className="h-3.5 w-3.5 text-[#c8963e]" />
+                    Dump to Console
+                  </button>
+                </div>
+                {showManifestKeys && (
+                  <div className="max-h-48 divide-y divide-[#262632] overflow-y-auto border border-[#262632] bg-[#0a0a0c] text-[10px]">
+                    {manifest.entries.map((entry) => (
+                      <div key={entry.assetKey} className="flex items-center justify-between gap-2 px-2.5 py-1.5">
+                        <div className="min-w-0">
+                          <div className="truncate font-mono text-[#ecebe4]">{entry.assetKey}</div>
+                          <div className="truncate text-[#6c6a76]">
+                            {entry.category} · {entry.label}
+                          </div>
+                        </div>
+                        <div className="shrink-0 text-right tabular-nums">
+                          <div className="text-[#4fb477]">{entry.count}×</div>
+                          <div className="text-[9px] text-[#9896a3]">
+                            {entry.hasCustomOverride ? 'custom' : 'procedural'}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              <section className="space-y-3 border-t border-[#262632] pt-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs font-semibold text-[#d8d4c8]">Save management</h3>
+                  <span className="text-[10px] tabular-nums text-[#6c6a76]">
+                    Last saved: {state.lastSavedAt ? new Date(state.lastSavedAt).toLocaleTimeString() : 'Never'}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
                     onClick={() => {
-                      onWipeNewCity();
-                      setConfirmWipe(false);
-                      onClose();
+                      onManualSave();
+                      setStatusMsg('Saved to local storage.');
                     }}
-                    className="h-10 border border-[#b23a3a] bg-[#b23a3a] px-4 text-xs font-semibold text-[#ecebe4]"
+                    className="flex h-10 items-center gap-1.5 border border-[#262632] bg-[#18181f] px-3 text-xs text-[#ecebe4] hover:border-[#d8d4c8]"
                   >
-                    Confirm Full Wipe
+                    <Save className="h-3.5 w-3.5" />
+                    Save Now
                   </button>
                   <button
                     type="button"
-                    onClick={() => setConfirmWipe(false)}
-                    className="h-10 border border-[#262632] bg-[#0a0a0c] px-4 text-xs text-[#9896a3]"
+                    onClick={handleExport}
+                    className="flex h-10 items-center gap-1.5 border border-[#262632] bg-[#18181f] px-3 text-xs text-[#ecebe4] hover:border-[#d8d4c8]"
                   >
-                    Cancel
+                    <Download className="h-3.5 w-3.5" />
+                    Export Save .json
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => fileRef.current?.click()}
+                    className="flex h-10 items-center gap-1.5 border border-[#262632] bg-[#18181f] px-3 text-xs text-[#ecebe4] hover:border-[#d8d4c8]"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    Import Save .json
+                  </button>
+                  <input ref={fileRef} type="file" accept="application/json" onChange={handleImportFile} className="hidden" />
                 </div>
-              )}
-            </div>
-          </section>
+
+                <div className="border-t border-[#262632] pt-3">
+                  {!confirmWipe ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (s.confirmDangerous) setConfirmWipe(true);
+                        else {
+                          onWipeNewCity();
+                          onClose();
+                        }
+                      }}
+                      className="flex h-10 items-center gap-1.5 border border-[#b23a3a] bg-[#241313] px-3 text-xs text-[#f0a3a3] hover:bg-[#351818]"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      Wipe &amp; Start New City
+                    </button>
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onWipeNewCity();
+                          setConfirmWipe(false);
+                          onClose();
+                        }}
+                        className="h-10 border border-[#b23a3a] bg-[#b23a3a] px-4 text-xs font-semibold text-[#ecebe4]"
+                      >
+                        Confirm Full Wipe
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmWipe(false)}
+                        className="h-10 border border-[#262632] bg-[#0a0a0c] px-4 text-xs text-[#9896a3]"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </section>
+            </>
+          )}
         </div>
       </div>
     </div>

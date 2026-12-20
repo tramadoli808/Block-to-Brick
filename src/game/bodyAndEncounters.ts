@@ -16,7 +16,7 @@ import type {
   Tile,
 } from './types';
 
-import { clamp, cloneGameState, pick, uid } from './utils';
+import { canUseTurnAction, clamp, cloneGameState, pick, recordTurnAction, uid } from './utils';
 
 export function defaultBodyState(): BodyState {
   return {
@@ -187,7 +187,17 @@ export function trainMuscleState(
   muscle: MuscleGroup,
   intensity: 'form' | 'heavy' | 'ego'
 ): { state: GameState; msg: string } {
+  if (prev.prison && prev.prison.solitaryMonths > 0) {
+    return { state: prev, msg: 'Solitary lock-down — no Yard Iron access.' };
+  }
+  if ((prev.player.body?.fatigue ?? 0) >= 95) {
+    return { state: prev, msg: 'Exhausted (95%+ fatigue) — take a Rest Day or advance month.' };
+  }
+  if (!canUseTurnAction(prev, 'body:train', 2)) {
+    return { state: prev, msg: 'Hit your 2-workout limit for this month. Rest or advance turn.' };
+  }
   const next = cloneGameState(prev);
+  recordTurnAction(next, 'body:train');
   const p = next.player;
   if (!p.body) p.body = defaultBodyState();
   if (!p.injuries) p.injuries = [];
@@ -294,31 +304,92 @@ export function trainMuscleState(
 
 export function bodyActionState(
   prev: GameState,
-  action: 'protein' | 'creatine' | 'meal_prep' | 'rest' | 'rehab_clinic' | 'rehab_pt'
+  action: 'protein' | 'creatine' | 'meal_prep' | 'rest' | 'rehab_clinic' | 'rehab_pt' | 'cardio_bag' | 'quick_meal'
 ): { state: GameState; ok: boolean; msg: string } {
-  if (prev.prison && action !== 'rest') {
+  if (prev.prison && action !== 'rest' && action !== 'cardio_bag') {
     return { state: prev, ok: false, msg: 'Use County Infirmary / Commissary while locked up.' };
+  }
+  if (prev.prison && prev.prison.solitaryMonths > 0 && action === 'cardio_bag') {
+    return { state: prev, ok: false, msg: 'Locked in Solitary — cannot hit the Yard.' };
   }
   const next = cloneGameState(prev);
   const p = next.player;
   if (!p.body) p.body = defaultBodyState();
   if (!p.injuries) p.injuries = [];
 
+  if (action === 'cardio_bag') {
+    if (!canUseTurnAction(prev, 'body:cardio_bag', 1)) {
+      return { state: prev, ok: false, msg: 'Already ran bag/conditioning this month.' };
+    }
+    const cost = next.prison ? 0 : 18;
+    if (p.cash < cost) return { state: prev, ok: false, msg: `Need $${cost} cash for heavy bag session.` };
+    recordTurnAction(next, 'body:cardio_bag');
+    p.cash -= cost;
+    const maxGain = next.prison ? 1 : 2;
+    p.maxHp = Math.min(140, p.maxHp + maxGain);
+    p.hp = clamp(p.hp + 6, 0, p.maxHp);
+    p.food = clamp(p.food - 6, 0, 100);
+    p.stress = clamp(p.stress - 14, 0, 100);
+    p.body.fatigue = clamp(p.body.fatigue + 9, 0, 100);
+    p.clout += 1;
+    next.feed.unshift({
+      id: uid('f'),
+      turn: next.turn,
+      month: next.month,
+      year: next.timeline_year,
+      category: 'life',
+      location: next.prison ? 'County Yard Track' : 'Ironhouse Boxing Gym',
+      title: next.prison ? 'Yard Conditioning & Shadowbox' : 'Heavy Bag & Conditioning',
+      body: 'Worked footwork, six three-minute rounds, and core conditioning.',
+      deltas: [
+        ...(cost > 0 ? [{ label: `-$${cost}`, tone: 'neg' as const }] : []),
+        { label: `+${maxGain} maxHP`, tone: 'pos' },
+        { label: '-14 stress', tone: 'pos' },
+      ],
+    });
+    return { state: next, ok: true, msg: `+${maxGain} maxHP, -14 stress!` };
+  }
+  if (action === 'quick_meal') {
+    if (!canUseTurnAction(prev, 'body:quick_meal', 2)) {
+      return { state: prev, ok: false, msg: 'Already grabbed two hot plates this month.' };
+    }
+    if (p.food >= 100 && p.hp >= p.maxHp) {
+      return { state: prev, ok: false, msg: 'Already full and topped off on HP.' };
+    }
+    if (p.cash < 15) return { state: prev, ok: false, msg: 'Need $15 cash.' };
+    recordTurnAction(next, 'body:quick_meal');
+    p.cash -= 15;
+    p.food = clamp(p.food + 35, 0, 100);
+    p.hp = clamp(p.hp + 6, 0, p.maxHp);
+    return { state: next, ok: true, msg: 'Hot plate cleared (+35 food, +6 HP).' };
+  }
   if (action === 'protein') {
+    if (!canUseTurnAction(prev, 'body:protein', 1)) {
+      return { state: prev, ok: false, msg: 'Already downed a protein shake this month.' };
+    }
     if (p.cash < 18) return { state: prev, ok: false, msg: 'Need $18 cash.' };
+    recordTurnAction(next, 'body:protein');
     p.cash -= 18;
     p.food = clamp(p.food + 16, 0, 100);
     p.body.proteinBoost = Math.max(p.body.proteinBoost, 2);
     return { state: next, ok: true, msg: 'Protein shake down (+35% hypertrophy for 2 turns).' };
   }
   if (action === 'creatine') {
+    if (!canUseTurnAction(prev, 'body:creatine', 1)) {
+      return { state: prev, ok: false, msg: 'Already stocked creatine this month.' };
+    }
     if (p.cash + p.bank < 35) return { state: prev, ok: false, msg: 'Need $35.' };
+    recordTurnAction(next, 'body:creatine');
     p.cash >= 35 ? (p.cash -= 35) : (p.bank -= 35);
     p.body.creatineTurns = 4;
     return { state: next, ok: true, msg: 'Creatine cycle active (+25% gains for 4 turns).' };
   }
   if (action === 'meal_prep') {
+    if (!canUseTurnAction(prev, 'body:meal_prep', 1)) {
+      return { state: prev, ok: false, msg: 'Already cooked meal prep this month.' };
+    }
     if (p.cash < 45) return { state: prev, ok: false, msg: 'Need $45 cash.' };
+    recordTurnAction(next, 'body:meal_prep');
     p.cash -= 45;
     p.food = 100;
     p.body.proteinBoost = Math.max(p.body.proteinBoost, 3);
@@ -326,15 +397,23 @@ export function bodyActionState(
     return { state: next, ok: true, msg: 'Full meal prep locked in (Food 100 + protein boost 3m).' };
   }
   if (action === 'rest') {
+    if (!canUseTurnAction(prev, 'body:rest', 1)) {
+      return { state: prev, ok: false, msg: 'Already took a Rest Day this month.' };
+    }
+    recordTurnAction(next, 'body:rest');
     p.body.fatigue = clamp(p.body.fatigue - 38, 0, 100);
     p.stress = clamp(p.stress - 14, 0, 100);
     p.hp = clamp(p.hp + 10, 0, p.maxHp);
     return { state: next, ok: true, msg: 'Deep rest day (-38 fatigue, +10 HP).' };
   }
   if (action === 'rehab_clinic') {
+    if (!canUseTurnAction(prev, 'body:rehab', 1)) {
+      return { state: prev, ok: false, msg: 'Already did injury rehab this month.' };
+    }
     const active = p.injuries.filter((i) => i.monthsLeft > 0);
     if (active.length === 0) return { state: prev, ok: false, msg: 'No active injuries.' };
     if (p.cash + p.bank < 85) return { state: prev, ok: false, msg: 'Need $85 for Mercy Clinic rehab.' };
+    recordTurnAction(next, 'body:rehab');
     p.cash >= 85 ? (p.cash -= 85) : (p.bank -= 85);
     for (const inj of active) {
       inj.rehabbed = true;
@@ -344,9 +423,13 @@ export function bodyActionState(
     return { state: next, ok: true, msg: 'Clinic braced & rehabbed injuries (-2m recovery, prevents permanent wear).' };
   }
   // rehab_pt
+  if (!canUseTurnAction(prev, 'body:rehab', 1)) {
+    return { state: prev, ok: false, msg: 'Already did injury rehab this month.' };
+  }
   const worst = p.injuries.find((i) => i.monthsLeft > 0);
   if (!worst) return { state: prev, ok: false, msg: 'No active injuries.' };
   if (p.cash + p.bank < 140) return { state: prev, ok: false, msg: 'Need $140 for Physical Therapy.' };
+  recordTurnAction(next, 'body:rehab');
   p.cash >= 140 ? (p.cash -= 140) : (p.bank -= 140);
   worst.rehabbed = true;
   worst.monthsLeft = 0;
@@ -895,13 +978,30 @@ export function resolveStreetEncounterState(
    MEET NEW PEOPLE (AT PLACES, RANDOMLY, OR THROUGH CONNECTIONS)
    ============================================================================ */
 
+export function triggerStreetEncounterState(
+  prev: GameState,
+  locationLabel: string,
+  rng: () => number,
+  createNpcFn: CreateNpcFn
+): GameState {
+  if (prev.prison || prev.pendingEncounter) return prev;
+  if (!canUseTurnAction(prev, 'encounter:walk', 1)) return prev;
+  const enc = generateStreetEncounter(prev, locationLabel, rng, createNpcFn);
+  const next = cloneGameState(prev);
+  next.pendingEncounter = enc;
+  recordTurnAction(next, 'encounter:walk');
+  return next;
+}
+
 export function meetPersonAtVenue(
   prev: GameState,
   tile: Tile | null,
   createNpcFn: CreateNpcFn
 ): { state: GameState; npc: Npc | null } {
   if (prev.prison) return { state: prev, npc: null };
+  if (!canUseTurnAction(prev, 'tile:meet', 1)) return { state: prev, npc: null };
   const next = cloneGameState(prev);
+  recordTurnAction(next, 'tile:meet');
   const rng = () => Math.random();
   const spot = tile?.label ?? 'East Elm Avenue';
   const tileId = tile?.id ?? `${next.player.tileCol},${next.player.tileRow}`;
@@ -973,11 +1073,19 @@ export function introduceThroughNpc(
   createNpcFn: CreateNpcFn
 ): { state: GameState; ok: boolean; msg: string; npc?: Npc } {
   if (prev.prison) return { state: prev, ok: false, msg: 'Cannot link up through intros while locked up.' };
+  if (!canUseTurnAction(prev, `npc:${sponsorId}:intro`, 1)) {
+    return { state: prev, ok: false, msg: 'Already got an intro from them this month.' };
+  }
+  if (!canUseTurnAction(prev, 'npc:intro_total', 2)) {
+    return { state: prev, ok: false, msg: 'Monthly intro limit reached (2/mo).' };
+  }
   const sponsor = prev.npcs.find((n) => n.id === sponsorId);
   if (!sponsor || !sponsor.alive || sponsor.inPrison || sponsor.age < 18 || sponsor.bond < 20) {
     return { state: prev, ok: false, msg: 'Need +20 bond with an active adult contact for an intro.' };
   }
   const next = cloneGameState(prev);
+  recordTurnAction(next, `npc:${sponsorId}:intro`);
+  recordTurnAction(next, 'npc:intro_total');
   const rng = () => Math.random();
   const role =
     sponsor.group === 'crew'

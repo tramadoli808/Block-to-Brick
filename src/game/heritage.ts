@@ -7,6 +7,7 @@ import {
   STREET_RANKS,
   TRAIT_QUOTES,
 } from './data';
+import { loadCustomPacks, resolveNamePool } from './customPacks';
 import { clamp, pick } from './utils';
 import type {
   GameState,
@@ -88,10 +89,18 @@ export function inferGenderFromRole(role: string, rng: () => number): Gender {
 
 export function firstNameForGender(heritage: HeritageMixEntry[], gender: Gender, rng: () => number): string {
   const lead = heritage[0]?.code ?? 'blk_us';
-  const pool = HERITAGE_META[lead] ?? HERITAGE_META.blk_us;
-  if (gender === 'woman') return pick(pool.femaleNames, rng);
-  if (gender === 'non-binary') return pick(pool.neutralNames, rng);
-  return pick(pool.maleNames, rng);
+  const meta = HERITAGE_META[lead] ?? HERITAGE_META.blk_us;
+  const np = loadCustomPacks().namePools;
+  if (gender === 'woman') {
+    const pool = resolveNamePool(meta.femaleNames, np.femaleFirst, np.mode);
+    return pick(pool, rng);
+  }
+  if (gender === 'non-binary') {
+    const pool = resolveNamePool(meta.neutralNames, np.neutralFirst, np.mode);
+    return pick(pool, rng);
+  }
+  const pool = resolveNamePool(meta.maleNames, np.maleFirst, np.mode);
+  return pick(pool, rng);
 }
 
 export function nameFromHeritage(
@@ -101,9 +110,11 @@ export function nameFromHeritage(
   forcedSurname?: string
 ): { name: string; skinTone: string } {
   const lead = heritage[0]?.code ?? 'blk_us';
-  const pool = HERITAGE_META[lead] ?? HERITAGE_META.blk_us;
+  const meta = HERITAGE_META[lead] ?? HERITAGE_META.blk_us;
+  const np = loadCustomPacks().namePools;
   const first = firstNameForGender(heritage, gender, rng);
-  const last = forcedSurname?.trim() || pick(pool.lastNames, rng);
+  const lastPool = resolveNamePool(meta.lastNames, np.lastNames, np.mode);
+  const last = forcedSurname?.trim() || pick(lastPool, rng);
   return {
     name: `${first} ${last}`,
     skinTone: blendSkinFromHeritage(heritage, rng),
@@ -124,7 +135,10 @@ export function assignStreetNickname(
   isScar = false
 ): string {
   const used = new Set(existingNpcs.map((n) => n.nickname).filter(Boolean));
-  const pool = isScar ? SCAR_NICKNAMES : NICKNAME_PREFIXES;
+  const np = loadCustomPacks().namePools;
+  const basePool = isScar ? SCAR_NICKNAMES : NICKNAME_PREFIXES;
+  const customList = isScar ? np.scarNicknames : np.nicknames;
+  const pool = resolveNamePool(basePool, customList, np.mode);
   const fresh = pool.filter((nick) => !used.has(nick));
   const candidates = fresh.length > 0 ? fresh : pool;
   const chosen = pick(candidates, rng);

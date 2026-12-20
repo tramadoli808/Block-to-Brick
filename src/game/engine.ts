@@ -24,6 +24,13 @@ import {
   getPerceptionBonus,
   tickBodyRecovery,
 } from './bodyAndEncounters';
+import {
+  buildPaletteFromColors,
+  generateProceduralGangs,
+  getEffectiveCityNamePresets,
+  hydrateTemplatesToGangs,
+  loadCustomPacks,
+} from './customPacks';
 import { ensureGangRoster } from './gangOps';
 import {
   generateProceduralCity,
@@ -39,12 +46,12 @@ import {
   getTile,
   getTurfValueScore,
 } from './cityGenerator';
-import { exportGangPoliticsJson, getGangPoliticsSummary, hydrateGangPolitics } from './gangPolitics';
+import { buildBasePalette, exportGangPoliticsJson, getGangPoliticsSummary, hydrateGangPolitics } from './gangPolitics';
 import { addHealthCondition, defaultSkills, ensureLifeFields, getPrimaryCommittedPartner, tickAgingBillsAndHealth } from './lifeSim';
 import { ALL_PLUGINS, isPluginActive, runTurnPlugins } from './plugins';
 import { tickNpcMortality, tickPlayerLethalRisks } from './mortality';
 import { resolveWorldDramaChoice, seedAllGangNpcs, tickLivingGangWars } from './worldDrama';
-import { clamp, cloneGameState, createRng, formatDate, pick, pronouns, uid } from './utils';
+import { canUseTurnAction, clamp, cloneGameState, createRng, formatDate, pick, pronouns, recordTurnAction, uid } from './utils';
 import {
   assignStreetNickname,
   blendSkinFromHeritage,
@@ -79,6 +86,7 @@ import {
 import {
   createPrisonState,
   executePrisonAction,
+  recordPlayerCrime,
   resolveCourtTrial,
   type PrisonActionId,
 } from './prisonAndCourt';
@@ -306,8 +314,13 @@ export function generateInitialNpcs(
   const laundryId = findPoi('laundromat', homeId);
   const autoId = findPoi('autoshop', homeId);
   const studioId = findPoi('studio', homeId);
-  const g4Tile = findGangTile(gangs[3]?.id ?? 'g4', homeId);
-  const g1Tile = findGangTile(gangs[0]?.id ?? 'g1', homeId);
+  const pickGang = (idx: number) => (gangs.length > 0 ? gangs[idx % gangs.length] : undefined);
+  const gA = pickGang(0);
+  const gB = pickGang(1);
+  const gC = pickGang(2);
+  const gD = pickGang(3);
+  const gDTile = findGangTile(gD?.id ?? 'g1', homeId);
+  const gATile = findGangTile(gA?.id ?? 'g1', homeId);
 
   originDef.familyRoles.forEach((role, i) => {
     const famGender = inferGenderFromRole(role, rng);
@@ -316,7 +329,7 @@ export function generateInitialNpcs(
         `npc_fam_${i + 1}`,
         role,
         'family',
-        origin === 'older sibling only' && i === 0 ? gangs[2]?.id ?? null : null,
+        origin === 'older sibling only' && i === 0 ? gC?.id ?? null : null,
         homeId,
         role === 'Grandma' ? 66 : role === 'Younger Sibling' ? 16 : role === 'Older Sister' || role === 'Older Brother' ? 23 : 42 - i * 2,
         clamp(originDef.bond - i * 5, 20, 90),
@@ -328,19 +341,19 @@ export function generateInitialNpcs(
   });
 
   npcs.push(createNpc('npc_homie_1', 'Day-One Homie', 'homie', null, dinerId, 19, 34, rng));
-  npcs.push(createNpc('npc_homie_2', 'Barber Regular', 'homie', gangs[2]?.id ?? null, barberId, 22, 28, rng));
-  npcs.push(createNpc('npc_crew_contact', 'Bone Crew Scout', 'homie', gangs[1]?.id ?? null, laundryId, 24, 24, rng));
+  npcs.push(createNpc('npc_homie_2', 'Barber Regular', 'homie', gC?.id ?? null, barberId, 22, 28, rng));
+  npcs.push(createNpc('npc_crew_contact', `${gB?.name ?? 'Crew'} Scout`, 'homie', gB?.id ?? null, laundryId, 24, 24, rng));
   npcs.push(createNpc('npc_coworker_1', 'Shop Contact', 'coworker', null, autoId, 28, 16, rng, { glasses: true }));
   npcs.push(createNpc('npc_partner_pot', 'Local Singer', 'homie', null, studioId, 20, 28, rng));
   npcs.push(
-    createNpc('npc_rival_1', `${gangs[3]?.name ?? 'Brick Row'} Enforcer`, 'rival', gangs[3]?.id ?? 'g4', g4Tile, 23, -34, rng, {
+    createNpc('npc_rival_1', `${gD?.name ?? 'Rival'} Enforcer`, 'rival', gD?.id ?? null, gDTile, 23, -34, rng, {
       grudge: 'beef',
       grudgeScore: 48,
       scars: 1,
     })
   );
   npcs.push(
-    createNpc('npc_rival_2', `${gangs[0]?.name ?? 'Violet Nine'} Lookout`, 'rival', gangs[0]?.id ?? 'g1', g1Tile, 21, -20, rng, {
+    createNpc('npc_rival_2', `${gA?.name ?? 'Street'} Lookout`, 'rival', gA?.id ?? null, gATile, 21, -20, rng, {
       grudge: 'tension',
       grudgeScore: 26,
     })
@@ -349,35 +362,48 @@ export function generateInitialNpcs(
   return npcs;
 }
 
-export function createNewGameState(seed?: number, customCityName?: string, customGangs?: Gang[]): GameState {
+export function createNewGameState(
+  seed?: number,
+  customCityName?: string,
+  customGangs?: Gang[],
+  customStartYear?: number
+): GameState {
   const worldSeed = seed ?? Math.floor(Math.random() * 900000 + 100000);
   const rng = createRng(worldSeed);
-  const gangs: Gang[] = customGangs
-    ? customGangs.map((g) => ({
+  const packs = loadCustomPacks();
+  const startYear =
+    typeof customStartYear === 'number' && Number.isFinite(customStartYear)
+      ? clamp(Math.round(customStartYear), 1920, 2100)
+      : 2026;
+  const rollLeader = () =>
+    nameFromHeritage(generateHeritage(rng), rng, rng() < 0.78 ? 'man' : 'woman').name;
+
+  const gangs: Gang[] = customGangs && customGangs.length > 0
+    ? customGangs.map((g, idx) => ({
         ...g,
         treasury: g.treasury ?? 1800 + Math.floor(rng() * 1800),
         aggression: g.aggression ?? Number((0.4 + rng() * 0.4).toFixed(2)),
         cohesion: g.cohesion ?? Number((0.65 + rng() * 0.3).toFixed(2)),
         relations: g.relations ?? {},
         shotCallerTurnsDown: g.shotCallerTurnsDown ?? 0,
+        leaderName: g.leaderName?.trim() || rollLeader(),
+        palette:
+          g.palette?.primary === g.color
+            ? g.palette
+            : buildBasePalette(g.color, g.palette?.tagStyle ?? 'solid', g.palette?.accent),
+        isActive: g.isActive !== false,
+        strength: g.strength ?? 44 + Math.floor(rng() * 30),
+        heat: g.heat ?? 10 + Math.floor(rng() * 20),
+        relation: g.relation ?? (idx === 2 ? 12 : idx === 3 ? -16 : 0),
+        grudge: g.grudge ?? (idx === 3 ? 'beef' : 'none'),
+        lastMove: g.lastMove || 'Holding blocks steady.',
       }))
-    : DEFAULT_GANGS.map((g, i) => ({
-        ...g,
-        strength: 40 + Math.floor(rng() * 34),
-        treasury: 1800 + Math.floor(rng() * 1800),
-        aggression: Number((0.4 + rng() * 0.4).toFixed(2)),
-        cohesion: Number((0.65 + rng() * 0.3).toFixed(2)),
-        relations: {},
-        heat: 10 + Math.floor(rng() * 20),
-        relation: i === 2 ? 14 : i === 3 ? -18 : -2,
-        grudge: i === 3 ? 'beef' : 'none',
-        lastMove: 'Holding blocks steady.',
-        leaderName: nameFromHeritage(generateHeritage(rng), rng, rng() < 0.78 ? 'man' : 'woman').name,
-        shotCallerTurnsDown: 0,
-        isActive: true,
-      }));
+    : packs.gangPools.rosterMode === 'fixed' && packs.customGangs && packs.customGangs.length > 0
+      ? hydrateTemplatesToGangs(packs.customGangs, rng, rollLeader)
+      : generateProceduralGangs(rng, rollLeader, packs);
 
-  const generated = generateProceduralCity(worldSeed, GRID_SIZE);
+  const activeGangIds = gangs.filter((g) => g.isActive !== false).map((g) => g.id);
+  const generated = generateProceduralCity(worldSeed, GRID_SIZE, activeGangIds);
   const { tiles, districts, pois, roads, homeTileId } = generated;
   const homeTile = tiles.find((t) => t.id === homeTileId) ?? tiles[0];
   const heritage = generateHeritage(rng);
@@ -386,11 +412,12 @@ export function createNewGameState(seed?: number, customCityName?: string, custo
   const playerSurname = look.name.split(/\s+/).slice(-1)[0];
   const npcs = generateInitialNpcs('two-parent', gangs, rng, playerSurname, tiles, homeTileId);
   const openerNews = pick(WORLD_NEWS_POOL, rng);
+  const cityNamePool = getEffectiveCityNamePresets(packs);
 
   const initial: GameState = {
     version: 4,
     city: {
-      name: customCityName?.trim() || pick(CITY_NAME_PRESETS, rng),
+      name: customCityName?.trim() || pick(cityNamePool.length > 0 ? cityNamePool : CITY_NAME_PRESETS, rng),
       seed: worldSeed,
       gridSize: generated.gridSize,
       geographyType: generated.geographyLabel,
@@ -470,6 +497,7 @@ export function createNewGameState(seed?: number, customCityName?: string, custo
       skills: defaultSkills(),
       enrolled: null,
       criminalRecord: [],
+      recentCrimes: {},
       conditions: [],
       loanDebt: 0,
       debtMonths: 0,
@@ -485,7 +513,7 @@ export function createNewGameState(seed?: number, customCityName?: string, custo
         id: uid('nw'),
         turn: 1,
         month: 1,
-        year: 2026,
+        year: startYear,
         scope: openerNews.scope,
         headline: openerNews.headline,
         detail: openerNews.detail,
@@ -498,12 +526,13 @@ export function createNewGameState(seed?: number, customCityName?: string, custo
     memorials: [],
     settings: defaultSettings(),
     turn: 1,
-    timeline_year: 2026,
+    timeline_year: startYear,
     month: 1,
     pendingEvent: null,
     pendingAmbush: null,
     pendingEncounter: null,
     eventCooldowns: {},
+    turnActions: {},
     gangPoliticsLog: [],
     banners: [],
     lastSavedAt: null,
@@ -697,7 +726,9 @@ export type LifeActivityId =
 
 export function executeLifeActivity(prev: GameState, act: LifeActivityId): GameState {
   if (prev.prison) return prev;
+  if (!canUseTurnAction(prev, `life:${act}`, 1)) return prev;
   const next = cloneGameState(prev);
+  recordTurnAction(next, `life:${act}`);
   const p = next.player;
   const rng = createRng(next.city.seed + next.turn * 47 + Math.floor(Math.random() * 999));
   const carry = getCarryWeapon(next);
@@ -826,6 +857,7 @@ export function executeLifeActivity(prev: GameState, act: LifeActivityId): GameS
     case 'pickpocket':
       category = 'conflict';
       p.karma = clamp(k - 4, -100, 100);
+      recordPlayerCrime(p, 'misdemeanor');
       if (rng() < 0.62 + streetBonus) {
         const take = 35 + Math.floor(rng() * 75);
         p.cash += take;
@@ -843,6 +875,7 @@ export function executeLifeActivity(prev: GameState, act: LifeActivityId): GameS
     case 'shoplift':
       category = 'conflict';
       p.karma = clamp(k - 4, -100, 100);
+      recordPlayerCrime(p, 'misdemeanor');
       if (rng() < 0.68 + streetBonus) {
         const take = 45 + Math.floor(rng() * 65);
         p.cash += take;
@@ -860,6 +893,7 @@ export function executeLifeActivity(prev: GameState, act: LifeActivityId): GameS
     case 'porch_pirate':
       category = 'conflict';
       p.karma = clamp(k - 6, -100, 100);
+      recordPlayerCrime(p, 'misdemeanor');
       if (rng() < 0.66 + streetBonus) {
         const haul = 60 + Math.floor(rng() * 110);
         p.cash += haul;
@@ -877,6 +911,7 @@ export function executeLifeActivity(prev: GameState, act: LifeActivityId): GameS
     case 'burglary':
       category = 'conflict';
       p.karma = clamp(k - 10, -100, 100);
+      recordPlayerCrime(p, 'burglary');
       if (rng() < 0.46 + wepBonus + streetBonus + techBonus * 0.75) {
         const haul = 220 + Math.floor(rng() * 280);
         p.cash += haul;
@@ -896,6 +931,7 @@ export function executeLifeActivity(prev: GameState, act: LifeActivityId): GameS
     case 'boost_car':
       category = 'conflict';
       p.karma = clamp(k - 12, -100, 100);
+      recordPlayerCrime(p, 'gta');
       if (rng() < 0.4 + (p.hasCar ? 0.1 : 0) + streetBonus + techBonus) {
         const haul = 340 + Math.floor(rng() * 380);
         p.cash += haul;
@@ -915,6 +951,7 @@ export function executeLifeActivity(prev: GameState, act: LifeActivityId): GameS
     case 'drug_corner':
       category = 'conflict';
       p.karma = clamp(k - 8, -100, 100);
+      recordPlayerCrime(p, 'drugs');
       if (rng() < 0.7 + streetBonus) {
         const haul = 95 + Math.floor(rng() * 95) + (p.gangId ? 30 : 0);
         p.cash += haul;
@@ -937,6 +974,7 @@ export function executeLifeActivity(prev: GameState, act: LifeActivityId): GameS
       category = 'conflict';
       if (!carry && perc.intimidateBonus < 10 && !p.gangId) return prev;
       p.karma = clamp(k - 12, -100, 100);
+      recordPlayerCrime(p, 'robbery');
       if (rng() < 0.62 + perc.fightBonus + wepBonus) {
         const haul = 120 + Math.floor(rng() * 110);
         p.cash += haul;
@@ -1000,6 +1038,7 @@ export function executeLifeActivity(prev: GameState, act: LifeActivityId): GameS
       }
       category = 'conflict';
       p.karma = clamp(k - 22, -100, 100);
+      recordPlayerCrime(p, 'robbery');
       if (carry.ammo > 0) carry.ammo = Math.max(0, carry.ammo - Math.min(3, carry.ammo));
       const wear = damageCarryWeapon(next, 14, rng);
       const odds = clamp(0.38 + wepBonus + streetBonus + techBonus * 0.6 + (p.hasCar ? 0.1 : 0) - (wear.jammed ? 0.2 : 0), 0.15, 0.86);
@@ -1025,6 +1064,7 @@ export function executeLifeActivity(prev: GameState, act: LifeActivityId): GameS
     case 'card_skimming': {
       category = 'conflict';
       p.karma = clamp(k - 8, -100, 100);
+      recordPlayerCrime(p, 'fraud');
       if (!p.skills) p.skills = defaultSkills();
       if (rng() < 0.56 + techBonus) {
         const take = 80 + Math.round((p.skills.tech ?? 8) * 2.4 + rng() * 65);
@@ -1071,6 +1111,7 @@ export function executeLifeActivity(prev: GameState, act: LifeActivityId): GameS
       const hasFront = next.properties.some((pr) => pr.isFront);
       if (!hasFront && (p.skills?.business ?? 0) < 25) return prev;
       category = 'money';
+      recordPlayerCrime(p, 'fraud');
       if (!p.skills) p.skills = defaultSkills();
       const cut = 110 + Math.round((p.skills.business ?? 8) * 2.1 + (hasFront ? 45 : 0));
       p.cash += cut;
@@ -1087,9 +1128,10 @@ export function executeLifeActivity(prev: GameState, act: LifeActivityId): GameS
       p.cash -= 130;
       p.heat = clamp(p.heat - 28, 0, 100);
       p.karma = clamp(k - 4, -100, 100);
-      if (p.wantedFugitive && p.heat < 48) p.wantedFugitive = false;
       title = 'Greased Precinct Sergeant';
-      body = 'Dropped a thick white envelope beside the diner booth. Certain files vanished off the clipboard.';
+      body = p.wantedFugitive
+        ? 'Paid off patrol eyes to cool heat, though your County escape warrant stays active downtown.'
+        : 'Dropped a thick white envelope beside the diner booth. Certain files vanished off the clipboard.';
       deltas.push({ label: '-$130', tone: 'neg' }, { label: '-28 heat', tone: 'pos' });
       break;
     }
@@ -1129,7 +1171,11 @@ export function executeLifeActivity(prev: GameState, act: LifeActivityId): GameS
 export function playGambling(prev: GameState, game: 'dice' | 'blackjack' | 'lottery', wager: number): GameState {
   if (prev.prison) return prev;
   if (prev.player.cash < wager || wager <= 0) return prev;
+  const gKey = game === 'lottery' ? 'gamble:lottery' : 'gamble:table';
+  const gMax = game === 'lottery' ? 1 : 3;
+  if (!canUseTurnAction(prev, gKey, gMax)) return prev;
   const next = cloneGameState(prev);
+  recordTurnAction(next, gKey);
   const p = next.player;
   p.cash -= wager;
 
@@ -1255,6 +1301,7 @@ export function computeStreetPath(
 
 export function advanceTurnState(prev: GameState): GameState {
   const next: GameState = cloneGameState(prev);
+  next.turnActions = {};
   next.turn += 1;
   next.month += 1;
   if (next.month > 12) {

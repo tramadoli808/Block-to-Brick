@@ -35,8 +35,8 @@ export const OverlaysAndModals: React.FC<OverlaysAndModalsProps> = ({
   return (
     <>
       {state.pendingTrial && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md space-y-3 border border-[#b23a3a] bg-[#111115] p-5">
+        <div className="safe-modal fixed inset-0 z-50 flex flex-col overflow-y-auto bg-black/75 backdrop-blur-sm">
+          <div className="mx-auto my-auto w-full max-w-md shrink-0 space-y-3 border border-[#b23a3a] bg-[#111115] p-4 sm:p-5">
             <div className="flex items-center gap-2 text-xs font-semibold text-[#d96363]">
               <Gavel className="h-4 w-4" /> County Courthouse · Hearing
             </div>
@@ -95,8 +95,8 @@ export const OverlaysAndModals: React.FC<OverlaysAndModalsProps> = ({
         !state.pendingTrial &&
         (!state.prison || state.pendingEvent.templateId.startsWith('auto_prison_')) &&
         state.settings.eventPopupMode === 'full' && (
-          <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-            <div className="w-full max-w-lg border border-[#d8d4c8] bg-[#111115] p-5">
+          <div className="safe-modal fixed inset-0 z-40 flex flex-col overflow-y-auto bg-black/70 backdrop-blur-sm">
+            <div className="mx-auto my-auto w-full max-w-lg shrink-0 border border-[#d8d4c8] bg-[#111115] p-4 sm:p-5">
               <div className="flex items-start gap-3">
                 {state.pendingEvent.speakerNpcId && (() => {
                   const sp = state.npcs.find((n) => n.id === state.pendingEvent?.speakerNpcId);
@@ -148,8 +148,8 @@ export const OverlaysAndModals: React.FC<OverlaysAndModalsProps> = ({
         )}
 
       {state.pendingEncounter && !state.pendingTrial && !state.pendingAmbush && !state.prison && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-lg border border-[#c8963e] bg-[#111115] p-5">
+        <div className="safe-modal fixed inset-0 z-40 flex flex-col overflow-y-auto bg-black/75 backdrop-blur-sm">
+          <div className="mx-auto my-auto w-full max-w-lg shrink-0 border border-[#c8963e] bg-[#111115] p-4 sm:p-5">
             <div className="flex items-start gap-3">
               <PixelPortrait
                 skinTone={state.pendingEncounter.speakerSkin}
@@ -197,8 +197,8 @@ export const OverlaysAndModals: React.FC<OverlaysAndModalsProps> = ({
       )}
 
       {confirmDanger && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-sm border border-[#b23a3a] bg-[#111115] p-5">
+        <div className="safe-modal fixed inset-0 z-50 flex flex-col overflow-y-auto bg-black/75 backdrop-blur-sm">
+          <div className="mx-auto my-auto w-full max-w-sm shrink-0 border border-[#b23a3a] bg-[#111115] p-4 sm:p-5">
             <h3 className="text-sm font-semibold text-[#ecebe4]">Confirm Action</h3>
             <p className="mt-1.5 text-xs text-[#9896a3]">
               Execute <span className="text-[#f0a3a3]">{confirmDanger.label}</span>? This creates lasting grudge/heat consequences.
