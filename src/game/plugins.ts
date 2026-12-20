@@ -4,13 +4,7 @@ import { JOBS, PRISON_JOBS, STREET_RANKS, WORLD_NEWS_POOL } from './data';
 import { getGangTreatyStatus, rollAutoProgressionEvent } from './worldDrama';
 import type { GamePlugin, GameState, PendingAmbush, PendingEvent, PluginContext, ReminderItem, Tile } from './types';
 
-function clamp(v: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, v));
-}
-
-function pick<T>(arr: T[], rng: () => number): T {
-  return arr[Math.floor(rng() * arr.length)];
-}
+import { clamp, pick } from './utils';
 
 export const worldNewsPlugin: GamePlugin = {
   id: 'world_news',
@@ -92,18 +86,27 @@ export const survivalPlugin: GamePlugin = {
           { label: 'food 0', tone: 'neg' },
         ],
       });
+      if (p.hp <= 0) {
+        p.dead = true;
+        p.causeOfDeath = 'Starved after going weeks without food.';
+        return;
+      }
     }
 
     const activeInjCount = (p.injuries ?? []).filter((inj) => inj.monthsLeft > 0).length;
     if (activeInjCount >= 2 && p.hp > 0 && p.hp < 55) {
-      p.hp = clamp(p.hp - 5, 0, p.maxHp);
+      p.hp = clamp(p.hp - 7, 0, p.maxHp);
       addFeed({
         category: 'life',
         location: isJailed ? 'County Pod B' : 'Your Room',
         title: 'Untreated Wounds Festering',
         body: 'Ignoring multiple injuries wore your body down even further.',
-        deltas: [{ label: '-5 hp', tone: 'neg' }],
+        deltas: [{ label: '-7 hp', tone: 'neg' }],
       });
+      if (p.hp <= 0) {
+        p.dead = true;
+        p.causeOfDeath = 'Succumbed to sepsis from untreated injuries.';
+      }
     }
   },
 };
@@ -299,6 +302,30 @@ export const policeAndPrisonPlugin: GamePlugin = {
     state.city.heatLevel = clamp(Math.round(p.heat * 0.65 + (state.city.policeSweepActive ? 14 : 6)), 10, 95);
 
     if (p.heat >= arrestThreshold && rng() < clamp((p.heat - arrestThreshold + 18) / 100 + sweepBonus + wepHeat + karmaMod, 0.05, 0.88)) {
+      // High-heat armed raid shootout risk (fugitive or heat >= 85 with illegal firearm)
+      if ((p.heat >= 85 || p.wantedFugitive) && carryWep && carryWep.illegal && carryWep.kind !== 'melee' && rng() < 0.14) {
+        const fatal = rng() < 0.45 || p.hp <= 42;
+        const dmg = fatal ? p.hp : 34 + Math.floor(rng() * 14);
+        p.hp = clamp(p.hp - dmg, 0, p.maxHp);
+        p.heat = clamp(p.heat + 15, 0, 100);
+        if (!fatal && !p.injuries) p.injuries = [];
+        if (!fatal) p.injuries!.push(createInjury('ambush', rng));
+        addFeed({
+          category: 'conflict',
+          location: 'Tactical Raid',
+          title: fatal ? 'Fatal Police Shootout' : 'Shots Fired in Taskforce Raid',
+          body: fatal
+            ? `Taskforce officers breached while you reached for your ${carryWep.name}. Multiple rounds ended the standoff on the hallway floor.`
+            : `Exchange of gunfire erupted during the breach—you caught heavy rounds before medics cuffed you to a stretcher.`,
+          deltas: [{ label: `-${dmg} hp`, tone: 'neg' }, { label: 'raid shootout', tone: 'heat' }],
+        });
+        if (fatal || p.hp <= 0) {
+          p.dead = true;
+          p.causeOfDeath = 'Killed in a shootout during a police taskforce raid.';
+          return;
+        }
+      }
+
       let weaponFoundName: string | undefined;
       let severity: 'misdemeanor' | 'felony' | 'weapons' | 'violent' = 'felony';
       let baseMonths = 3 + Math.floor(rng() * 5);

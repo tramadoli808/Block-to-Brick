@@ -597,11 +597,15 @@ export interface FeedEntry {
   deltas: StatDelta[];
 }
 
+export type EventChoicePayload = Record<string, string | number | boolean>;
+
 export interface EventChoice {
   id: string;
   label: string;
   preview: string;
   risk?: 'low' | 'med' | 'high';
+  /** Structured metadata consumed by event resolvers instead of encoding values into choice IDs. */
+  payload?: EventChoicePayload;
 }
 
 export interface PendingEvent {

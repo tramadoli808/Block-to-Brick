@@ -1,0 +1,216 @@
+import {
+  DEFAULT_GANGS,
+  GRID_SIZE,
+  HERITAGE_META,
+  NATURAL_HAIR_COLORS,
+  STORAGE_KEY,
+  hairPoolForGender,
+} from './data';
+import { defaultBodyState } from './bodyAndEncounters';
+import { getFallbackHomeTileId } from './cityGenerator';
+import { hydrateGangPolitics } from './gangPolitics';
+import { firstNameForGender, generateHeritage, inferGenderFromRole, nameFromHeritage } from './heritage';
+import { defaultSkills, ensureLifeFields } from './lifeSim';
+import { ALL_PLUGINS } from './plugins';
+import { seedAllGangNpcs } from './worldDrama';
+import { createRng, pick } from './utils';
+import type { CreateNpcFn } from './gangOps';
+import type {
+  FacialHair,
+  GameState,
+  Gender,
+  HairStyle,
+  Npc,
+  PrisonState,
+  Tile,
+} from './types';
+
+const ALL_MALE_FIRST = new Set(Object.values(HERITAGE_META).flatMap((m) => m.maleNames));
+const ALL_FEMALE_FIRST = new Set(Object.values(HERITAGE_META).flatMap((m) => m.femaleNames));
+const ALL_NEUTRAL_FIRST = new Set(Object.values(HERITAGE_META).flatMap((m) => m.neutralNames));
+
+function repairSavedNpc(n: Npc, seed: number, idx: number): Npc {
+  const rng = createRng(seed + idx * 53 + n.name.length);
+  const roleLow = (n.role || '').toLowerCase();
+  let gender: Gender = n.gender ?? inferGenderFromRole(n.role, rng);
+  if (/(mother|mom|mama|sister|grandma|grandmother|aunty|aunt)/.test(roleLow)) gender = 'woman';
+  if (/(father|dad|pops|brother|grandpa|grandfather|uncle)/.test(roleLow)) gender = 'man';
+
+  const parts = (n.name || '').trim().split(/\s+/);
+  let fixedName = n.name;
+  const first = parts[0] ?? '';
+  const last = parts.slice(1).join(' ');
+  const heritage = n.heritage && n.heritage.length > 0 ? n.heritage : generateHeritage(rng);
+  if (gender === 'woman' && ALL_MALE_FIRST.has(first) && !ALL_FEMALE_FIRST.has(first) && !ALL_NEUTRAL_FIRST.has(first)) {
+    fixedName = `${firstNameForGender(heritage, 'woman', rng)}${last ? ` ${last}` : ''}`;
+  } else if (gender === 'man' && ALL_FEMALE_FIRST.has(first) && !ALL_MALE_FIRST.has(first) && !ALL_NEUTRAL_FIRST.has(first)) {
+    fixedName = `${firstNameForGender(heritage, 'man', rng)}${last ? ` ${last}` : ''}`;
+  }
+
+  const validHairs = hairPoolForGender(gender);
+  const hairStyle: HairStyle = validHairs.includes(n.hairStyle) ? n.hairStyle : pick(validHairs, rng);
+  const facialHair: FacialHair = gender === 'man' ? (n.facialHair ?? 'none') : 'none';
+
+  return {
+    ...n,
+    name: fixedName,
+    gender,
+    heritage,
+    hairStyle,
+    hairColor: n.hairColor ?? pick(NATURAL_HAIR_COLORS, rng),
+    facialHair,
+    earrings: n.earrings ?? (gender === 'woman' ? true : false),
+    goldChain: n.goldChain ?? false,
+  };
+}
+
+export function loadSavedGameWithFactory(
+  createNewGameState: (seed?: number) => GameState,
+  defaultSettings: () => GameState['settings'],
+  createNpcFn: CreateNpcFn
+): GameState {
+  try {
+    localStorage.removeItem('block_to_brick_full_v1');
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return createNewGameState();
+    const parsed = JSON.parse(raw) as Partial<GameState>;
+    if (!parsed || !Array.isArray(parsed.tiles) || parsed.tiles.length !== GRID_SIZE * GRID_SIZE || !parsed.player) {
+      return createNewGameState();
+    }
+    const base = createNewGameState(parsed.city?.seed);
+    const seed = parsed.city?.seed ?? base.city.seed;
+    const hydratedTiles: Tile[] = (parsed.tiles ?? base.tiles).map((t, i) => ({
+      ...base.tiles[i],
+      ...t,
+      zoneType: t.zoneType ?? t.zone,
+      turfOwnerId: t.turfOwnerId ?? t.gangId ?? null,
+      heatLevel: t.heatLevel ?? t.heat ?? 12,
+      poiType: t.poiType ?? t.landmark ?? null,
+      isWater: t.isWater ?? false,
+      isWalkable: t.isWalkable ?? !(t.isWater ?? false),
+      isIndoor: t.isIndoor ?? (!t.isRoad && !(t.isWater ?? false)),
+      footTraffic: t.footTraffic ?? 45,
+      visibility: t.visibility ?? 60,
+      roadType: t.roadType ?? (t.isRoad ? 'street' : null),
+      assetKey: t.assetKey ?? base.tiles[i]?.assetKey ?? 'bldg_hood_rowhouse_01',
+    }));
+    const pGender: Gender = parsed.player.gender ?? 'man';
+    const pValidHairs = hairPoolForGender(pGender);
+    const pHair: HairStyle = pValidHairs.includes(parsed.player.hairStyle)
+      ? parsed.player.hairStyle
+      : pValidHairs[0];
+    const pFacial: FacialHair = pGender === 'man' ? (parsed.player.facialHair ?? 'none') : 'none';
+
+    let repairedPrison: PrisonState | null = parsed.prison ?? null;
+    if (repairedPrison) {
+      const cGender: Gender = repairedPrison.cellmateGender ?? (pGender === 'woman' ? 'woman' : 'man');
+      const cValidHairs = hairPoolForGender(cGender);
+      const cRng = createRng(seed + 777);
+      const cHair = cValidHairs.includes(repairedPrison.cellmateHair) ? repairedPrison.cellmateHair : cValidHairs[0];
+      const parts = (repairedPrison.cellmateName || '').trim().split(/\s+/);
+      let cName = repairedPrison.cellmateName;
+      if (cGender === 'woman' && ALL_MALE_FIRST.has(parts[0]) && !ALL_FEMALE_FIRST.has(parts[0])) {
+        cName = nameFromHeritage(generateHeritage(cRng), cRng, 'woman', parts.slice(1).join(' ') || undefined).name;
+      }
+      repairedPrison = {
+        ...repairedPrison,
+        cellmateGender: cGender,
+        cellmateHair: cHair,
+        cellmateHairColor: repairedPrison.cellmateHairColor ?? pick(NATURAL_HAIR_COLORS, cRng),
+        cellmateName: cName,
+      };
+    }
+
+    const assembled: GameState = {
+      ...base,
+      ...parsed,
+      tiles: hydratedTiles,
+      districts: Array.isArray(parsed.districts) && parsed.districts.length > 0 ? parsed.districts : base.districts,
+      pois: Array.isArray(parsed.pois) && parsed.pois.length > 0 ? parsed.pois : base.pois,
+      roads: Array.isArray(parsed.roads) && parsed.roads.length > 0 ? parsed.roads : base.roads,
+      city: { ...base.city, ...(parsed.city ?? {}), gridSize: parsed.city?.gridSize ?? GRID_SIZE },
+      settings: { ...defaultSettings(), ...(parsed.settings ?? {}) },
+      gangs: (parsed.gangs ?? base.gangs).map((g, i) => ({
+        ...DEFAULT_GANGS[i % DEFAULT_GANGS.length],
+        ...g,
+        initiationType: g.initiationType ?? DEFAULT_GANGS[i % DEFAULT_GANGS.length].initiationType,
+        treasury: g.treasury ?? 1800,
+        aggression: g.aggression ?? 0.55,
+        cohesion: g.cohesion ?? 0.8,
+        relations: g.relations ?? {},
+        treaties: g.treaties ?? {},
+        shotCallerTurnsDown: g.shotCallerTurnsDown ?? 0,
+      })),
+      player: {
+        ...base.player,
+        ...parsed.player,
+        gender: pGender,
+        hairStyle: pHair,
+        hairColor: parsed.player.hairColor ?? '#171414',
+        hairDyed: parsed.player.hairDyed ?? false,
+        tattoo: parsed.player.tattoo ?? false,
+        facialHair: pFacial,
+        earrings: parsed.player.earrings ?? false,
+        goldChain: parsed.player.goldChain ?? false,
+        karma: parsed.player.karma ?? 0,
+        body: parsed.player.body
+          ? {
+              ...defaultBodyState(),
+              ...parsed.player.body,
+              pending: { ...defaultBodyState().pending, ...(parsed.player.body.pending ?? {}) },
+            }
+          : defaultBodyState(),
+        injuries: Array.isArray(parsed.player.injuries) ? parsed.player.injuries : [],
+        weapons: (parsed.player.weapons ?? []).map((w) => ({ ...w, durability: w.durability ?? 100 })),
+        vehicles: (parsed.player.vehicles ?? []).map((v) => ({
+          ...v,
+          condition: v.condition ?? 100,
+          tuneLevel: v.tuneLevel ?? 0,
+          impounded: v.impounded ?? false,
+        })),
+        carryWeaponId: parsed.player.carryWeaponId ?? null,
+        activeVehicleId: parsed.player.activeVehicleId ?? null,
+        activeInitiation: parsed.player.activeInitiation ?? null,
+        wantedFugitive: parsed.player.wantedFugitive ?? false,
+        education: parsed.player.education ?? 'none',
+        skills: parsed.player.skills ? { ...defaultSkills(), ...parsed.player.skills } : defaultSkills(),
+        enrolled: parsed.player.enrolled ?? null,
+        criminalRecord: Array.isArray(parsed.player.criminalRecord) ? parsed.player.criminalRecord : [],
+        conditions: Array.isArray(parsed.player.conditions) ? parsed.player.conditions : [],
+        loanDebt: parsed.player.loanDebt ?? 0,
+        debtMonths: parsed.player.debtMonths ?? 0,
+        evictionStrikes: parsed.player.evictionStrikes ?? 0,
+        rentedTileId: parsed.player.rentedTileId ?? null,
+        cheatingCount: parsed.player.cheatingCount ?? 0,
+        activeMission: parsed.player.activeMission ?? null,
+      },
+      npcs: (parsed.npcs ?? base.npcs).map((n, idx) => repairSavedNpc(n, seed, idx)),
+      prison: repairedPrison,
+      pendingTrial: parsed.pendingTrial ?? null,
+      pendingEncounter: parsed.pendingEncounter ?? null,
+      newsWire: parsed.newsWire ?? base.newsWire,
+      graveyard: parsed.graveyard ?? [],
+      memorials: parsed.memorials ?? [],
+      properties: parsed.properties ?? [],
+      gangPoliticsLog: Array.isArray(parsed.gangPoliticsLog) ? parsed.gangPoliticsLog : [],
+      eventCooldowns: parsed.eventCooldowns ?? {},
+      banners: [],
+    };
+    ensureLifeFields(assembled);
+    const seeded = seedAllGangNpcs(assembled, createNpcFn, 3);
+    return hydrateGangPolitics(seeded, createRng(seed + 421));
+  } catch {
+    return createNewGameState();
+  }
+}
+
+export function saveGameNow(state: GameState): GameState {
+  const stamped: GameState = { ...state, lastSavedAt: new Date().toISOString() };
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(stamped));
+  } catch {
+    // ignore quota
+  }
+  return stamped;
+}
+

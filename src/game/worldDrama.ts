@@ -9,6 +9,7 @@ import {
   setPairTreaty,
   tickDynamicGangPolitics,
 } from './gangPolitics';
+import { killNpc } from './mortality';
 import type { CreateNpcFn } from './gangOps';
 import type {
   FeedEntry,
@@ -25,27 +26,7 @@ import type {
 type FeedAddFn = (entry: Omit<FeedEntry, 'id' | 'turn' | 'month' | 'year'>) => void;
 type BannerAddFn = (banner: Omit<MilestoneBanner, 'id'>) => void;
 
-function clamp(v: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, v));
-}
-
-function pick<T>(arr: T[], rng: () => number): T {
-  return arr[Math.floor(rng() * arr.length)];
-}
-
-function uid(prefix: string): string {
-  return `${prefix}_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
-}
-
-function simpleRng(seed: number): () => number {
-  let s = (seed >>> 0) || 4099;
-  return () => {
-    s = (s + 0x6d2b79f5) >>> 0;
-    let t = Math.imul(s ^ (s >>> 15), 1 | s);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
+import { clamp, createRng as simpleRng, pick, uid } from './utils';
 
 function bumpGrudge(npc: Npc, delta: number): void {
   npc.grudgeScore = clamp(npc.grudgeScore + delta, 0, 100);
@@ -273,23 +254,46 @@ export function tickLivingGangWars(
       g.shotCallerTurnsDown = 0;
     }
 
-    // High-heat police raids targeting real named gang NPCs
+    // High-heat police raids targeting real named gang NPCs (12% chance of a fatal shootout!)
     if (g.heat > 72 && rng() < (g.heat - 60) / 100 && freeMembers.length > 0) {
-      const nabbed = freeMembers.slice(0, 1 + Math.floor(rng() * 2));
-      for (const m of nabbed) {
-        m.inPrison = true;
-        m.prisonMonths = 4 + Math.floor(rng() * 6);
+      const raidShot = freeMembers[0];
+      if (raidShot && rng() < 0.12) {
+        g.heat = clamp(g.heat + 12, 0, 100);
+        state.city.heatLevel = clamp(state.city.heatLevel + 8, 0, 100);
+        killNpc(
+          state,
+          raidShot,
+          {
+            cause: `Killed in a taskforce raid shootout against ${g.name}.`,
+            title: `Raid Shootout: ${raidShot.name} Down`,
+            body: `Unmarked vans boxed ${turfTiles[0]?.label ?? g.name}. ${raidShot.name} reached for iron during the breach and officers opened fire.`,
+            tile: turfTiles[0] ?? null,
+            location: turfTiles[0]?.label ?? `${g.name} Turf`,
+            category: 'law',
+            paintMemorial: true,
+            deltaLabel: 'raid fatality',
+            deltaTone: 'heat',
+          },
+          addFeed,
+          addBanner
+        );
+      } else {
+        const nabbed = freeMembers.slice(0, 1 + Math.floor(rng() * 2));
+        for (const m of nabbed) {
+          m.inPrison = true;
+          m.prisonMonths = 4 + Math.floor(rng() * 6);
+        }
+        g.heat = Math.max(0, g.heat - 28);
+        addFeed({
+          category: 'law',
+          location: turfTiles[0]?.label ?? `${g.name} Turf`,
+          title: `Taskforce Raid Hits ${g.name}`,
+          body: `Unmarked vans boxed the block and picked up ${nabbed.map((x) => x.name).join(' & ')}.`,
+          speakerName: nabbed[0]?.name,
+          speakerId: nabbed[0]?.id,
+          deltas: [{ label: `${g.tag} -28 heat`, tone: 'blue' }],
+        });
       }
-      g.heat = Math.max(0, g.heat - 28);
-      addFeed({
-        category: 'law',
-        location: turfTiles[0]?.label ?? `${g.name} Turf`,
-        title: `Taskforce Raid Hits ${g.name}`,
-        body: `Unmarked vans boxed the block and picked up ${nabbed.map((x) => x.name).join(' & ')}.`,
-        speakerName: nabbed[0]?.name,
-        speakerId: nabbed[0]?.id,
-        deltas: [{ label: `${g.tag} -28 heat`, tone: 'blue' }],
-      });
     }
 
     // Rookie replacement if crew took losses
@@ -456,18 +460,22 @@ export function tickLivingGangWars(
         if (defender) {
           const outcomeRoll = rng();
           if (outcomeRoll < 0.25) {
-            defender.alive = false;
-            defender.hp = 0;
-            state.memorials.push({
-              id: uid('mur'),
-              name: defender.name,
-              tileId: target.id,
-              col: target.col,
-              row: target.row,
-              yearDied: state.timeline_year,
-              cause: `Fell defending ${target.label} from ${actor.name} cavalry.`,
-              rank: defender.role,
-            });
+            killNpc(
+              state,
+              defender,
+              {
+                cause: `Fell defending ${target.label} from ${actor.name} cavalry.`,
+                title: `Fallen Defender: ${defender.name}`,
+                body: `${defender.name} went down near the storefront lights trying to hold ${target.label} against ${actor.name}.`,
+                tile: target,
+                category: 'conflict',
+                paintMemorial: true,
+                deltaLabel: `${prevGang.tag} loss`,
+                deltaTone: 'heat',
+              },
+              addFeed,
+              addBanner
+            );
             casualtyText = ` ${defender.name} went down near the storefront lights.`;
           } else if (outcomeRoll < 0.65) {
             defender.inPrison = true;
@@ -510,12 +518,33 @@ export function tickLivingGangWars(
         actor.strength = clamp(actor.strength + 3, 10, 100);
         actor.heat = clamp(actor.heat + 8, 0, 100);
         prevGang.strength = clamp(prevGang.strength - 3, 10, 100);
+        const skirmishDef = state.npcs.find((n) => n.alive && !n.inPrison && n.gangId === prevGang.id);
+        let skirmishLoss = '';
+        if (skirmishDef && rng() < (treaty === 'blood' ? 0.14 : treaty === 'beef' ? 0.08 : 0.05)) {
+          killNpc(
+            state,
+            skirmishDef,
+            {
+              cause: `Killed during a turf clash on ${target.label} against ${actor.name}.`,
+              title: `Turf Fatality: ${skirmishDef.name}`,
+              body: `Shots popped off over paint on ${target.label}—${skirmishDef.name} didn’t make it off the corner.`,
+              tile: target,
+              category: 'conflict',
+              paintMemorial: true,
+              deltaLabel: 'block fatality',
+              deltaTone: 'heat',
+            },
+            addFeed,
+            addBanner
+          );
+          skirmishLoss = ` ${skirmishDef.name} caught a fatal round in the scuffle.`;
+        }
         actor.lastMove = `${leadRider?.name ?? actor.leaderName} took ${target.label} from ${prevGang.tag}.`;
         addFeed({
           category: 'gang',
           location: target.label,
           title: `Turf Flip: ${target.label}`,
-          body: `${leadRider?.name ?? actor.leaderName} & ${actor.tag} tagged over ${prevGang.name} walls after midnight.`,
+          body: `${leadRider?.name ?? actor.leaderName} & ${actor.tag} tagged over ${prevGang.name} walls after midnight.${skirmishLoss}`,
           speakerName: leadRider?.name,
           speakerId: leadRider?.id,
           deltas: [
@@ -1002,9 +1031,21 @@ export function rollAutoProgressionEvent(state: GameState, rng: () => number): P
         speakerNpcId: fGift.id,
         speakerName: fGift.name,
         choices: [
-          { id: `keep_${gPick.cash}_${gPick.fresh}`, label: 'Hug Them & Keep It', preview: `+${gPick.fresh} fresh · +22 bond · -14 stress`, risk: 'low' },
+          {
+            id: 'keep_gift',
+            label: 'Hug Them & Keep It',
+            preview: `+${gPick.fresh} fresh · +22 bond · -14 stress`,
+            risk: 'low',
+            payload: { fresh: gPick.fresh, cash: gPick.cash },
+          },
           { id: 'share_back', label: 'Take Them Out to Eat (-$30)', preview: '-$30 · +30 bond · +12 karma', risk: 'low' },
-          { id: `cash_in_${gPick.cash}`, label: `Ask for Receipt Cash (+$${gPick.cash})`, preview: `+$${gPick.cash} · -6 bond`, risk: 'low' },
+          {
+            id: 'cash_in',
+            label: `Ask for Receipt Cash (+$${gPick.cash})`,
+            preview: `+$${gPick.cash} · -6 bond`,
+            risk: 'low',
+            payload: { cash: gPick.cash },
+          },
         ],
       }, 5);
 
@@ -1153,6 +1194,82 @@ export function rollAutoProgressionEvent(state: GameState, rng: () => number): P
         { id: 'donate', label: 'Tip Local Pantry ($20)', preview: '+$45 · +14 karma · -14 stress', risk: 'low' },
       ],
     }, 6);
+
+    /* ---------------- HIGH-STAKES LIFE-OR-DEATH EVENTS ---------------- */
+    const activeVeh = p.activeVehicleId ? p.vehicles.find((v) => v.id === p.activeVehicleId && !v.impounded) : undefined;
+    if (activeVeh) {
+      push(p.stress >= 60 ? 1.8 : 1.0, {
+        id: `auto_car_wreck_${state.turn}`,
+        templateId: 'auto_car_wreck',
+        title: 'Wrong-Way Headlights on the Bypass',
+        location: 'City Bypass',
+        category: 'conflict',
+        body: `Rain glares across your windshield as a reckless sedan drifts straight into your lane at 65 mph inside your ${activeVeh.name}.`,
+        quote: 'Half a second to react.',
+        speakerName: 'Road Hazard',
+        choices: [
+          { id: 'brake_hard', label: 'Slam Brakes & Brace', preview: 'Safest · minor/mod crash risk', risk: 'med' },
+          { id: 'swerve_shoulder', label: 'Whip Onto Wet Shoulder', preview: 'Uses low stress · rollover risk', risk: 'high' },
+          { id: 'gun_past', label: 'Floor It Around the Gap', preview: '+clout if clean · fatal wreck risk', risk: 'high' },
+        ],
+      }, 9);
+    }
+
+    const anyBloodWar = state.gangs.some(
+      (g, i) => g.isActive && state.gangs.slice(i + 1).some((o) => o.isActive && getGangTreatyStatus(g, o.id) === 'blood')
+    );
+    if (anyBloodWar || state.city.heatLevel >= 58) {
+      push(1.4, {
+        id: `auto_stray_crossfire_${state.turn}`,
+        templateId: 'auto_stray_crossfire',
+        title: 'Gunfire Erupts Outside the Bodega',
+        location: tileLabel,
+        category: 'conflict',
+        body: 'Storefront glass shatters behind the snack aisle as two dark coupes trade rapid bursts right across the intersection.',
+        quote: 'Everybody hit the tile!',
+        speakerName: 'Corner Clerk',
+        choices: [
+          { id: 'hit_floor', label: 'Drop Flat Behind Cooler', preview: 'Safest cover · low stray risk', risk: 'low' },
+          { id: 'bolt_back', label: 'Sprint for Rear Exit', preview: 'Fast escape · exposed hallway risk', risk: 'med' },
+          { id: 'peek_shoot', label: 'Peek the Window / Grab Till', preview: '+$120 or +15 clout · lethal risk', risk: 'high' },
+        ],
+      }, 8);
+    }
+
+    push(p.fresh <= 65 || p.cash >= 140 ? 1.3 : 0.8, {
+      id: `auto_armed_robbery_${state.turn}`,
+      templateId: 'auto_armed_robbery',
+      title: 'Cold Steel at the Late-Night ATM',
+      location: tileLabel,
+      category: 'conflict',
+      body: 'A hooded stranger presses a dull barrel straight against your ribs the second the cash tray clicks open.',
+      quote: 'Run the pockets and don’t turn around.',
+      speakerName: 'Masked Stick-Up',
+      choices: [
+        { id: 'hand_over', label: 'Hand Over Cash Quietly', preview: 'Lose cash · stay alive', risk: 'low' },
+        { id: 'fight_off', label: 'Elbow & Fight Back', preview: 'Strength/carry check · lethal risk', risk: 'high' },
+        { id: 'sprint_away', label: 'Drop Card & Bolt', preview: 'Flee check · shot-in-back risk', risk: 'high' },
+      ],
+    }, 9);
+
+    const hasAddiction = (p.conditions ?? []).some((c) => c.id === 'addiction');
+    if (hasAddiction || p.stress >= 70) {
+      push(hasAddiction ? 2.1 : 1.1, {
+        id: `auto_botched_batch_${state.turn}`,
+        templateId: 'auto_botched_batch',
+        title: 'Sketchy Back-Booth Offer',
+        location: 'After-Hours Spot',
+        category: 'life',
+        body: 'Someone slides two unmarked pressed pills across the sticky table promising they’ll wipe a whole month of stress out in twenty minutes.',
+        quote: 'Strong batch tonight—half the block swore by ’em.',
+        speakerName: 'Strip Plug',
+        choices: [
+          { id: 'walk_away', label: 'Wave It Off & Drink Water', preview: '+10 karma · +2 stress · safe', risk: 'low' },
+          { id: 'half_dose', label: 'Take Half to Take Edge Off', preview: '-24 stress · OD/addiction risk', risk: 'med' },
+          { id: 'full_send', label: 'Swallow Both Right Now', preview: '-50 stress · severe fatal OD risk', risk: 'high' },
+        ],
+      }, 9);
+    }
   }
 
   if (candidates.length === 0) return null;
@@ -1808,9 +1925,11 @@ export function resolveWorldDramaChoice(
     }
 
     case 'auto_fam_gift': {
-      if (choiceId.startsWith('keep_')) {
-        const [, , freshStr] = choiceId.split('_');
-        const freshGain = Number(freshStr) || 14;
+      const selectedChoice = evt.choices.find((c) => c.id === choiceId);
+      const payload = selectedChoice?.payload;
+      if (choiceId === 'keep_gift' || choiceId.startsWith('keep_')) {
+        const freshFromPayload = typeof payload?.fresh === 'number' ? payload.fresh : undefined;
+        const freshGain = freshFromPayload ?? (Number(choiceId.split('_')[2]) || 14);
         p.fresh = clamp(p.fresh + freshGain, 0, 100);
         p.stress = clamp(p.stress - 14, 0, 100);
         p.clout += 4;
@@ -1827,7 +1946,8 @@ export function resolveWorldDramaChoice(
         deltas.push({ label: `-$${paid}`, tone: 'neg' }, { label: '+30 bond', tone: 'pos' }, { label: '+12 karma', tone: 'blue' });
         return `Treated ${sp?.name ?? 'them'} to hot plates down the block—best mood they’ve been in all month.`;
       }
-      const cashAmt = Number(choiceId.split('_')[2]) || 85;
+      const cashFromPayload = typeof payload?.cash === 'number' ? payload.cash : undefined;
+      const cashAmt = cashFromPayload ?? (Number(choiceId.split('_')[2]) || 85);
       p.cash += cashAmt;
       if (sp) sp.bond = clamp(sp.bond - 6, -100, 100);
       deltas.push({ label: `+$${cashAmt}`, tone: 'pos' }, { label: '-6 bond', tone: 'neutral' });
@@ -2033,6 +2153,221 @@ export function resolveWorldDramaChoice(
       p.stress = clamp(p.stress - 18, 0, 100);
       deltas.push({ label: '+$65', tone: 'pos' }, { label: '-18 stress', tone: 'pos' }, { label: '+12 hp', tone: 'pos' });
       return 'Zero drama, clean skies, and sixty-five extra bills in your pocket.';
+    }
+
+    case 'auto_car_wreck': {
+      const veh = p.activeVehicleId ? p.vehicles.find((v) => v.id === p.activeVehicleId && !v.impounded) : undefined;
+      const condBonus = veh ? (veh.condition - 50) * 0.004 : 0;
+      const stressPen = p.stress >= 70 ? -0.14 : 0;
+      if (choiceId === 'brake_hard') {
+        const clean = rng() < clamp(0.62 + condBonus + stressPen, 0.25, 0.85);
+        if (veh) veh.condition = clamp(veh.condition - (clean ? 14 : 32), 5, 100);
+        if (clean) {
+          p.hp = clamp(p.hp - 6, 0, p.maxHp);
+          p.stress = clamp(p.stress + 12, 0, 100);
+          deltas.push({ label: '-6 hp', tone: 'neg' }, { label: '+12 stress', tone: 'neutral' });
+          return 'Tires shrieked across the bypass—glanced the bumper hard and walked away shaking.';
+        }
+        const dmg = 26 + Math.floor(rng() * 14);
+        p.hp = clamp(p.hp - dmg, 0, p.maxHp);
+        p.stress = clamp(p.stress + 18, 0, 100);
+        if (p.hp <= 0) {
+          p.dead = true;
+          p.causeOfDeath = 'Killed in a head-on bypass collision.';
+        }
+        deltas.push({ label: `-${dmg} hp`, tone: 'neg' }, { label: 'airbag crash', tone: 'heat' });
+        return 'Airbags exploded white across the cab as metal folded against the sedan.';
+      }
+      if (choiceId === 'swerve_shoulder') {
+        if (rng() < clamp(0.5 + condBonus + stressPen, 0.2, 0.8)) {
+          p.stress = clamp(p.stress + 10, 0, 100);
+          p.clout += 6;
+          deltas.push({ label: 'clean save', tone: 'pos' }, { label: '+6 clout', tone: 'gold' });
+          return 'Kicked gravel across the wet shoulder and snapped back into your lane like a pro.';
+        }
+        if (veh) veh.condition = clamp(veh.condition - 55, 5, 100);
+        const fatal = rng() < 0.28 || p.hp <= 40;
+        const dmg = fatal ? p.hp : 34 + Math.floor(rng() * 14);
+        p.hp = clamp(p.hp - dmg, 0, p.maxHp);
+        if (p.hp <= 0) {
+          p.dead = true;
+          p.causeOfDeath = 'Killed in a highway rollover wreck.';
+        }
+        deltas.push({ label: `-${dmg} hp`, tone: 'neg' }, { label: 'rollover', tone: 'heat' });
+        return 'Hydroplaned sideways into the guardrail and flipped hard onto the wet grass.';
+      }
+      // gun_past
+      if (rng() < clamp(0.32 + condBonus + stressPen, 0.12, 0.6)) {
+        p.clout += 18;
+        p.stress = clamp(p.stress + 10, 0, 100);
+        deltas.push({ label: '+18 clout', tone: 'gold' }, { label: 'threaded gap', tone: 'pos' });
+        return 'Threaded the needle inches off their mirror—dashcam footage hit the block chat in an hour.';
+      }
+      if (veh) veh.condition = 5;
+      const fatal = rng() < 0.5 || p.hp <= 50;
+      const dmg = fatal ? p.hp : 46 + Math.floor(rng() * 16);
+      p.hp = clamp(p.hp - dmg, 0, p.maxHp);
+      if (p.hp <= 0) {
+        p.dead = true;
+        p.causeOfDeath = 'Killed in a fatal high-speed highway crash.';
+      }
+      deltas.push({ label: `-${dmg} hp`, tone: 'neg' }, { label: 'totaled', tone: 'heat' });
+      return 'Clipped the fender at full throttle and slammed dead-center into the concrete pillar.';
+    }
+
+    case 'auto_stray_crossfire': {
+      if (choiceId === 'hit_floor') {
+        if (rng() < 0.9) {
+          p.stress = clamp(p.stress + 10, 0, 100);
+          deltas.push({ label: '+10 stress', tone: 'neutral' }, { label: 'unscathed', tone: 'pos' });
+          return 'Kissed cold tile beside the milk jugs until sirens chased both coupes down the avenue.';
+        }
+        p.hp = clamp(p.hp - 16, 0, p.maxHp);
+        if (p.hp <= 0) {
+          p.dead = true;
+          p.causeOfDeath = 'Struck by a fatal stray bullet inside a corner store.';
+        }
+        deltas.push({ label: '-16 hp', tone: 'neg' }, { label: 'glass/graze', tone: 'heat' });
+        return 'A stray round blew through the cooler door and tore across your side before silence returned.';
+      }
+      if (choiceId === 'bolt_back') {
+        if (rng() < 0.65) {
+          p.stress = clamp(p.stress + 8, 0, 100);
+          deltas.push({ label: 'slipped out', tone: 'pos' });
+          return 'Vaulted two crates in the stockroom and slipped down the quiet back alley.';
+        }
+        const dmg = 28 + Math.floor(rng() * 16);
+        p.hp = clamp(p.hp - dmg, 0, p.maxHp);
+        if (p.hp <= 0) {
+          p.dead = true;
+          p.causeOfDeath = 'Caught in fatal gang crossfire fleeing a bodega.';
+        }
+        deltas.push({ label: `-${dmg} hp`, tone: 'neg' }, { label: 'crossfire hit', tone: 'heat' });
+        return 'Caught a ricochet bursting through the metal exit door.';
+      }
+      // peek_shoot
+      if (rng() < 0.34) {
+        p.cash += 120;
+        p.clout += 15;
+        p.karma = clamp((p.karma ?? 0) - 10, -100, 100);
+        deltas.push({ label: '+$120', tone: 'pos' }, { label: '+15 clout', tone: 'gold' });
+        return 'Swept dropped cash off the counter mid-chaos and ducked clean behind steel shutters.';
+      }
+      const fatal = rng() < 0.42 || p.hp <= 45;
+      const dmg = fatal ? p.hp : 44 + Math.floor(rng() * 16);
+      p.hp = clamp(p.hp - dmg, 0, p.maxHp);
+      if (p.hp <= 0) {
+        p.dead = true;
+        p.causeOfDeath = 'Shot dead in gang crossfire outside a bodega.';
+      }
+      deltas.push({ label: `-${dmg} hp`, tone: 'neg' }, { label: 'shot!', tone: 'heat' });
+      return 'Popped your head above the register right as a burst ripped straight through the window glass.';
+    }
+
+    case 'auto_armed_robbery': {
+      const perc = getPerceptionBonus(p);
+      if (choiceId === 'hand_over') {
+        const loss = Math.min(p.cash, Math.max(40, Math.round(p.cash * 0.55)));
+        p.cash -= loss;
+        p.stress = clamp(p.stress + 14, 0, 100);
+        deltas.push({ label: `-$${loss}`, tone: 'neg' }, { label: '+14 stress', tone: 'neutral' });
+        return 'Laid the bills calmly on the curb and kept breathing—money comes back, your life doesn’t.';
+      }
+      if (choiceId === 'fight_off') {
+        const hasWeapon = Boolean(carry && (carry.kind === 'melee' || carry.ammo > 0));
+        const win = rng() < clamp(0.32 + perc.fightBonus + (hasWeapon ? 0.25 : 0), 0.14, 0.78);
+        if (win) {
+          p.clout += 20;
+          p.hp = clamp(p.hp - 12, 0, p.maxHp);
+          deltas.push({ label: '+20 clout', tone: 'gold' }, { label: '-12 hp', tone: 'neg' });
+          return 'Knocked the barrel wide, dropped them against the ATM, and kept every dollar.';
+        }
+        const fatal = rng() < 0.45 || p.hp <= 45;
+        const dmg = fatal ? p.hp : 42 + Math.floor(rng() * 18);
+        p.hp = clamp(p.hp - dmg, 0, p.maxHp);
+        p.cash = 0;
+        if (p.hp <= 0) {
+          p.dead = true;
+          p.causeOfDeath = 'Shot dead during a late-night ATM robbery.';
+        }
+        deltas.push({ label: `-${dmg} hp`, tone: 'neg' }, { label: 'robbed', tone: 'heat' });
+        return 'A deafening flash lit the concrete wall—they ripped your wallet loose while sirens climbed.';
+      }
+      // sprint_away
+      if (rng() < clamp(0.45 - perc.fleePenalty, 0.15, 0.75)) {
+        p.stress = clamp(p.stress + 12, 0, 100);
+        deltas.push({ label: 'escaped', tone: 'pos' }, { label: '+12 stress', tone: 'neutral' });
+        return 'Cut sharp behind the corner mailbox and disappeared before they could line up a shot.';
+      }
+      const fatal = rng() < 0.38 || p.hp <= 40;
+      const dmg = fatal ? p.hp : 38 + Math.floor(rng() * 18);
+      p.hp = clamp(p.hp - dmg, 0, p.maxHp);
+      if (p.hp <= 0) {
+        p.dead = true;
+        p.causeOfDeath = 'Shot in the back fleeing an armed mugging.';
+      }
+      deltas.push({ label: `-${dmg} hp`, tone: 'neg' }, { label: 'grazed/shot', tone: 'heat' });
+      return 'Caught a burning round across your back rounding the crosswalk before witnesses called 911.';
+    }
+
+    case 'auto_botched_batch': {
+      if (choiceId === 'walk_away') {
+        p.karma = clamp((p.karma ?? 0) + 10, -100, 100);
+        p.stress = clamp(p.stress + 2, 0, 100);
+        deltas.push({ label: '+10 karma', tone: 'blue' }, { label: 'stayed clean', tone: 'pos' });
+        return 'Shook your head, bought a cold water instead, and walked out with a clear head.';
+      }
+      if (choiceId === 'half_dose') {
+        if (rng() < 0.65) {
+          p.stress = clamp(p.stress - 24, 0, 100);
+          deltas.push({ label: '-24 stress', tone: 'pos' });
+          return 'Edges blurred out warm and quiet for the night—dangerous habit starting to look tempting.';
+        }
+        if (!p.conditions) p.conditions = [];
+        if (!p.conditions.some((c) => c.id === 'addiction')) {
+          p.conditions.push({
+            id: 'addiction',
+            label: 'Substance Dependence',
+            kind: 'mental',
+            severity: 'severe',
+            treated: false,
+            monthsActive: 0,
+            effect: 'Drains cash & spikes stress; overdose risk if untreated',
+          });
+        }
+        const fatal = rng() < 0.2 || p.hp <= 28;
+        const dmg = fatal ? p.hp : 28;
+        p.hp = clamp(p.hp - dmg, 0, p.maxHp);
+        if (p.hp <= 0) {
+          p.dead = true;
+          p.causeOfDeath = 'Fatal accidental overdose from a laced pill.';
+        }
+        deltas.push({ label: `-${dmg} hp`, tone: 'neg' }, { label: 'laced batch', tone: 'heat' });
+        return 'Room spun violent white—medics barely caught your breathing in the parking lot.';
+      }
+      // full_send
+      if (rng() < 0.35) {
+        p.stress = clamp(p.stress - 50, 0, 100);
+        if (!p.conditions) p.conditions = [];
+        if (!p.conditions.some((c) => c.id === 'addiction')) {
+          p.conditions.push({
+            id: 'addiction',
+            label: 'Substance Dependence',
+            kind: 'mental',
+            severity: 'severe',
+            treated: false,
+            monthsActive: 0,
+            effect: 'Drains cash & spikes stress; overdose risk if untreated',
+          });
+        }
+        deltas.push({ label: '-50 stress', tone: 'pos' }, { label: 'hooked', tone: 'heat' });
+        return 'Woke up sixteen hours later feeling weirdly numb—and craving another one instantly.';
+      }
+      p.hp = 0;
+      p.dead = true;
+      p.causeOfDeath = 'Fatal overdose from a lethal pressed-pill batch.';
+      deltas.push({ label: 'fatal OD', tone: 'neg' });
+      return 'Collapsed silent on the booth floor—the pills were laced way past what anyone could survive.';
     }
 
     default:

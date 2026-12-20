@@ -31,7 +31,11 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { ArmorySubTab, AssetsSubTab } from './components/ArmoryAssetsSubTabs';
+import { CityTabPanel } from './components/CityTabPanel';
+import { DeathScreen } from './components/DeathScreen';
 import { IsoCityCanvas } from './components/IsoCityCanvas';
+import { OverlaysAndModals } from './components/OverlaysAndModals';
 import { PixelPortrait } from './components/PixelPortrait';
 import { PrisonConsole } from './components/PrisonConsole';
 import { SelfGangTab } from './components/SelfGangTab';
@@ -145,6 +149,21 @@ import {
   treatCondition,
 } from './game/lifeSim';
 import { computeReminders, runTransitPlugins } from './game/plugins';
+import {
+  bankTransferAction,
+  barberCutAction,
+  buyPropertyAction,
+  dnaTestAction,
+  dyeHairAction,
+  gasStationAction,
+  laborShiftAction,
+  moveHomeAction,
+  pickupBallAction,
+  resolveAmbushAction,
+  taxCornerAction,
+  toggleTattooAction,
+  upgradePropertyAction,
+} from './game/uiActions';
 import type {
   EducationLevel,
   FacialHair,
@@ -608,148 +627,12 @@ export default function App() {
   const resolveAmbush = (choice: 'fight' | 'dump' | 'flee' | 'backup' | 'talk') => {
     const a = state.pendingAmbush;
     if (!a) return;
-    let resumePath: Array<{ col: number; row: number }> = [];
-
-    setState((prev) => {
-      const next = structuredClone(prev);
-      const p = next.player;
-      const g = next.gangs.find((x) => x.id === a.gangId);
-      const w = getCarryWeapon(next);
-      const v = next.player.vehicles.find((x) => x.id === p.activeVehicleId && !x.impounded) ?? null;
-      const deltas: StatDelta[] = [];
-      let title = '';
-      let body = '';
-      let quote = '';
-
-      if (choice === 'fight') {
-        const perc = getPerceptionBonus(p);
-        const hasLoaded = w && (w.maxAmmo === 0 || w.ammo > 0);
-        const wepBonus = hasLoaded ? Math.min(0.32, w.damage * 0.0055) : 0;
-        if (w && w.maxAmmo > 0 && w.ammo > 0) w.ammo -= 1;
-        const wear = damageCarryWeapon(next, 7, () => Math.random());
-
-        const win = !wear.jammed && Math.random() < clamp(0.42 + p.clout * 0.003 + wepBonus + perc.fightBonus + (v ? 0.06 : 0), 0.25, 0.92);
-        const dmg = win ? Math.max(3, 10 + Math.floor(Math.random() * 12) - (hasLoaded ? 5 : 0)) : 22 + Math.floor(Math.random() * 18);
-        p.hp = clamp(p.hp - dmg, 0, p.maxHp);
-        p.bruises = Math.min(3, p.bruises + 1);
-        if (p.hp < 55 && p.scars < 3) p.scars += 1;
-        p.heat = clamp(p.heat + 16 + (w?.illegal ? 8 : 0), 0, 100);
-        deltas.push({ label: `-${dmg} hp`, tone: 'neg' }, { label: `+${16 + (w?.illegal ? 8 : 0)} heat`, tone: 'heat' });
-        if (wear.broke && wear.name) deltas.push({ label: `${wear.name} broke`, tone: 'neg' });
-        if (win) {
-          const cash = 55 + Math.floor(Math.random() * 65);
-          p.cash += cash;
-          p.peakCash = Math.max(p.peakCash, p.cash + p.bank);
-          p.clout += 18;
-          title = hasLoaded ? `Cleared ${a.gangName} (${w?.name})` : `Broke Through ${a.gangName}`;
-          body = `You cleared the curb at ${a.location} before backup rounded the corner.`;
-          deltas.push({ label: `+$${cash}`, tone: 'pos' }, { label: '+18 clout', tone: 'gold' });
-          resumePath = a.remainingPath;
-        } else {
-          p.tileCol = a.prevCol;
-          p.tileRow = a.prevRow;
-          if (Math.random() < 0.45) {
-            if (!p.injuries) p.injuries = [];
-            const inj = createInjury('ambush', () => Math.random());
-            p.injuries.push(inj);
-            deltas.push({ label: `injured: ${inj.label}`, tone: 'neg' });
-          }
-          title = wear.jammed ? `${wear.name ?? 'Weapon'} Jammed on ${a.location}` : `Dropped on ${a.location}`;
-          body = wear.jammed
-            ? `Your ${wear.name ?? 'piece'} locked up mid-draw and ${a.attackerName}'s crew shoved you back a block.`
-            : `${a.attackerName}'s crew overwhelmed you fast and sent you stumbling back a block.`;
-          deltas.push({ label: 'retreated', tone: 'neg' });
-        }
-        if (g) {
-          g.grudge = 'beef';
-          g.relation = clamp(g.relation - 18, -100, 100);
-        }
-      } else if (choice === 'dump') {
-        const esc = v ? v.escapeBonus : 0;
-        const tossed = Math.min(p.cash, Math.round(p.cash * clamp(0.22 - esc * 0.004, 0.08, 0.22)));
-        p.cash -= tossed;
-        p.heat = clamp(p.heat - 10, 0, 100);
-        p.clout = Math.max(0, p.clout - 2);
-        title = 'Dumped Heat & Skated';
-        body = `Tossed loose cash out toward the gutter at ${a.location}${v ? ` and punched the ${v.name}` : ''} while they scooped bills.`;
-        deltas.push({ label: `-$${tossed}`, tone: 'neg' }, { label: '-10 heat', tone: 'pos' });
-        resumePath = a.remainingPath;
-      } else if (choice === 'flee') {
-        const perc = getPerceptionBonus(p);
-        p.tileCol = a.prevCol;
-        p.tileRow = a.prevRow;
-        p.food = clamp(p.food - 8, 0, 100);
-        if (v) damageActiveVehicle(next, 6);
-        const scrapeChance = clamp(0.42 + perc.fleePenalty - (v ? v.escapeBonus * 0.012 : 0), 0.08, 0.85);
-        const scrape = Math.random() < scrapeChance ? 9 : 0;
-        p.hp = clamp(p.hp - scrape, 0, p.maxHp);
-        title = v ? `Reversed Out in ${v.name}` : perc.limp ? 'Limped Back Down the Alley' : 'Cut Back Down the Alley';
-        body = scrape > 0 ? 'Cleared the chain-link fence with a torn sleeve and scraped ribs.' : 'Outran lookouts straight back to the avenue light.';
-        deltas.push({ label: '-8 food', tone: 'neutral' });
-        if (scrape > 0) deltas.push({ label: `-${scrape} hp`, tone: 'neg' });
-      } else if (choice === 'backup') {
-        const ally = next.npcs.find((n) => n.alive && !n.inPrison && (n.group === 'crew' || (n.group === 'homie' && n.bond >= 20)));
-        if (ally) {
-          p.clout += 14;
-          p.stress = clamp(p.stress - 8, 0, 100);
-          title = `${ally.name} Pulled Up`;
-          body = `${ally.name} slammed a sedan sideways into ${a.location}, forcing ${a.attackerName} to back down fast.`;
-          quote = 'Touch one hair and the whole avenue lights up.';
-          deltas.push({ label: '+14 clout', tone: 'gold' }, { label: 'backed up', tone: 'pos' });
-          resumePath = a.remainingPath;
-        } else {
-          const hit = 14;
-          p.hp = clamp(p.hp - hit, 0, p.maxHp);
-          title = 'Nobody Picked Up';
-          body = 'Your phone rang straight to voicemail. You took a hard shove before breaking free.';
-          deltas.push({ label: `-${hit} hp`, tone: 'neg' });
-          p.tileCol = a.prevCol;
-          p.tileRow = a.prevRow;
-        }
-      } else {
-        const smooth = p.fresh >= 50 || p.clout >= 45;
-        if (smooth && Math.random() < 0.68) {
-          title = 'Talked Your Way Clear';
-          body = `Kept your voice steady at ${a.location}, dropped the right street names, and walked past clean.`;
-          quote = 'Alright—keep moving then. Don’t linger.';
-          deltas.push({ label: '+4 clout', tone: 'bone' });
-          resumePath = a.remainingPath;
-        } else {
-          const paid = Math.min(p.cash, a.tollCost);
-          p.cash -= paid;
-          title = 'Paid Off the Corner';
-          body = `Talking stalled out, so you handed over $${paid} to pass without throwing hands.`;
-          deltas.push({ label: `-$${paid}`, tone: 'neg' });
-          resumePath = a.remainingPath;
-        }
-      }
-
-      if (p.hp <= 0) {
-        p.dead = true;
-        p.causeOfDeath = `Killed in an ambush by ${a.gangName} at ${a.location}`;
-        recordDeath(next);
-      }
-
-      next.pendingAmbush = null;
-      next.feed.unshift({
-        id: uid('f'),
-        turn: next.turn,
-        month: next.month,
-        year: next.timeline_year,
-        category: 'conflict',
-        title,
-        location: a.location,
-        body,
-        quote: quote || undefined,
-        deltas,
-      });
-      next.feed = next.feed.slice(0, 120);
-      return next;
-    });
+    const res = resolveAmbushAction(state, choice);
+    setState(res.state);
 
     playSfx(choice === 'fight' ? 'hit' : 'click', state.settings.muted);
-    if (resumePath.length > 0 && stateRef.current.player.hp > 0) {
-      window.setTimeout(() => walkAlongPath(resumePath), 160);
+    if (res.resumePath.length > 0 && res.state.player.hp > 0) {
+      window.setTimeout(() => walkAlongPath(res.resumePath), 160);
     }
   };
 
@@ -774,43 +657,7 @@ export default function App() {
       return;
     }
     playSfx('coin', state.settings.muted);
-    setState((prev) => {
-      const next = structuredClone(prev);
-      const fromBank = Math.min(next.player.bank, tile.price);
-      next.player.bank -= fromBank;
-      next.player.cash -= tile.price - fromBank;
-      next.player.clout += 10;
-
-      const t = next.tiles.find((x) => x.id === tile.id);
-      if (t) t.owner = 'player';
-      next.properties.push({
-        tileId: tile.id,
-        label: tile.label,
-        zone: tile.zone,
-        purchasePrice: tile.price,
-        rent: tile.rent,
-        upgradeLevel: 0,
-        isFront: false,
-        acquiredTurn: next.turn,
-      });
-      next.banners.unshift({ id: uid('bn'), title: 'Property Bought', detail: `${tile.label} (+$${tile.rent}/mo)`, tone: 'emerald' });
-      next.feed.unshift({
-        id: uid('f'),
-        turn: next.turn,
-        month: next.month,
-        year: next.timeline_year,
-        category: 'money',
-        title: `Closed Deed: ${tile.label}`,
-        location: tile.label,
-        body: `You signed keys to ${tile.label} in ${ZONE_META[tile.zone].label}. Passive rent lands every month.`,
-        deltas: [
-          { label: `-$${tile.price}`, tone: 'neg' },
-          { label: `+$${tile.rent}/mo`, tone: 'pos' },
-          { label: '+10 clout', tone: 'gold' },
-        ],
-      });
-      return next;
-    });
+    setState((prev) => buyPropertyAction(prev, tile));
   };
 
   const handleUpgradeProperty = (tileId: string) => {
@@ -823,33 +670,7 @@ export default function App() {
       return;
     }
     playSfx('milestone', state.settings.muted);
-    setState((prev) => {
-      const next = structuredClone(prev);
-      const fromBank = Math.min(next.player.bank, cost);
-      next.player.bank -= fromBank;
-      next.player.cash -= cost - fromBank;
-      const pr = next.properties.find((p) => p.tileId === tileId);
-      const t = next.tiles.find((x) => x.id === tileId);
-      if (pr && t) {
-        pr.upgradeLevel = (pr.upgradeLevel + 1) as 1 | 2 | 3;
-        t.upgradeLevel = pr.upgradeLevel;
-        next.player.clout += 6;
-        const label = pr.upgradeLevel === 1 ? 'Steel Doors' : pr.upgradeLevel === 2 ? 'Security Cameras' : 'Iron Fence & Facade';
-        next.banners.unshift({ id: uid('bn'), title: `Upgraded Lvl ${pr.upgradeLevel}`, detail: `${t.label}: ${label}`, tone: 'gold' });
-        next.feed.unshift({
-          id: uid('f'),
-          turn: next.turn,
-          month: next.month,
-          year: next.timeline_year,
-          category: 'money',
-          title: `Upgraded ${t.label} (Lvl ${pr.upgradeLevel})`,
-          location: t.label,
-          body: `Installed ${label}. Rent yield jumped and the facade now stands out on the isometric map.`,
-          deltas: [{ label: `-$${cost}`, tone: 'neg' }, { label, tone: 'gold' }],
-        });
-      }
-      return next;
-    });
+    setState((prev) => upgradePropertyAction(prev, tileId, cost));
   };
 
   const handleToggleFront = (tileId: string) => {
@@ -898,35 +719,7 @@ export default function App() {
     if (state.prison) return setToast('Locked in county.');
     if (tile.owner !== 'player') return;
     playSfx('milestone', state.settings.muted);
-    setState((prev) => {
-      const next = structuredClone(prev);
-      next.tiles.forEach((t) => (t.isHome = t.id === tile.id));
-      next.player.homeTileId = tile.id;
-      next.player.tileCol = tile.col;
-      next.player.tileRow = tile.row;
-      next.player.stress = clamp(next.player.stress - 15, 0, 100);
-      next.banners.unshift({
-        id: uid('bn'),
-        title: tile.zone === 'suburbs' ? 'Made It Out' : 'Moved Home',
-        detail: `Living at ${tile.label}.`,
-        tone: 'emerald',
-      });
-      next.feed.unshift({
-        id: uid('f'),
-        turn: next.turn,
-        month: next.month,
-        year: next.timeline_year,
-        category: 'milestone',
-        title: `Moved Home to ${tile.label}`,
-        location: tile.label,
-        body:
-          tile.zone === 'suburbs'
-            ? 'Unpacked quiet boxes beneath green trees and porch lights. Just remember—blood rivals still own cars.'
-            : `Shifted your primary address to ${tile.label}.`,
-        deltas: [{ label: '-15 stress', tone: 'pos' }],
-      });
-      return next;
-    });
+    setState((prev) => moveHomeAction(prev, tile));
   };
 
   const handleDnaTest = () => {
@@ -941,47 +734,7 @@ export default function App() {
       return;
     }
     playSfx('milestone', state.settings.muted);
-    setState((prev) => {
-      const next = structuredClone(prev);
-      const fromBank = Math.min(next.player.bank, cost);
-      next.player.bank -= fromBank;
-      next.player.cash -= cost - fromBank;
-      next.player.dnaTestDone = true;
-      next.player.heritageRevealed = true;
-      const rng = createRng(next.city.seed + 909);
-      const bioGender: Gender = rng() < 0.5 ? 'woman' : 'man';
-      const clinicTileId = getPoiTile(next, 'clinic')?.id ?? getFallbackHomeTileId(next);
-      const bio = createNpc(
-        uid('bio'),
-        'Secret Bio-Sibling',
-        'family',
-        null,
-        clinicTileId,
-        next.player.ageYears + 2,
-        48,
-        rng,
-        {
-          gender: bioGender,
-          heritage: next.player.heritage,
-          skinTone: next.player.skinTone,
-          isSecretBio: true,
-        }
-      );
-      next.npcs.unshift(bio);
-      next.banners.unshift({ id: uid('bn'), title: 'DNA Results Ready', detail: `Found match: ${bio.name}.`, tone: 'blue' });
-      next.feed.unshift({
-        id: uid('f'),
-        turn: next.turn,
-        month: next.month,
-        year: next.timeline_year,
-        category: 'milestone',
-        title: 'Clinic DNA Report Unlocked',
-        location: 'Mercy Clinic & DNA Lab',
-        body: `Your full ancestry mix unlocked—and a close biological match popped up: ${bio.name} lives right inside ${next.city.name}.`,
-        deltas: [{ label: `-$${cost}`, tone: 'neg' }, { label: 'relative found', tone: 'blue' }],
-      });
-      return next;
-    });
+    setState((prev) => dnaTestAction(prev, cost, createNpc));
   };
 
   const handleBarberCut = (style: HairStyle, facial?: FacialHair, toggleEarrings?: boolean, toggleGoldChain?: boolean) => {
@@ -992,29 +745,7 @@ export default function App() {
       return;
     }
     playSfx('cut', state.settings.muted);
-    setState((prev) => {
-      const next = structuredClone(prev);
-      next.player.cash -= cost;
-      next.player.hairStyle = style;
-      if (facial && next.player.gender === 'man') next.player.facialHair = facial;
-      if (toggleEarrings) next.player.earrings = !next.player.earrings;
-      if (toggleGoldChain) next.player.goldChain = !next.player.goldChain;
-      next.player.fresh = 100;
-      next.player.stress = clamp(next.player.stress - 6, 0, 100);
-      next.player.clout += 2;
-      next.feed.unshift({
-        id: uid('f'),
-        turn: next.turn,
-        month: next.month,
-        year: next.timeline_year,
-        category: 'life',
-        title: 'Fresh Out the Chair',
-        location: 'Fade Lab Barbershop',
-        body: `Spinning red-white-blue pole outside while you walked out sharp (${style}${facial && next.player.gender === 'man' ? ` & ${facial}` : ''}${toggleEarrings ? ', studs updated' : ''}${toggleGoldChain ? ', chain updated' : ''}).`,
-        deltas: [{ label: '-$25', tone: 'neg' }, { label: 'fresh 100', tone: 'pos' }],
-      });
-      return next;
-    });
+    setState((prev) => barberCutAction(prev, cost, style, facial, toggleEarrings, toggleGoldChain));
   };
 
   const handleDyeHair = (hex: string, dyed: boolean) => {
@@ -1026,26 +757,7 @@ export default function App() {
     }
     const label = HAIR_COLORS.find((c) => c.hex === hex)?.label ?? 'Custom';
     playSfx('cut', state.settings.muted);
-    setState((prev) => {
-      const next = structuredClone(prev);
-      next.player.cash -= cost;
-      next.player.hairColor = hex;
-      next.player.hairDyed = dyed;
-      next.player.fresh = 100;
-      next.player.clout += dyed ? 4 : 2;
-      next.feed.unshift({
-        id: uid('f'),
-        turn: next.turn,
-        month: next.month,
-        year: next.timeline_year,
-        category: 'life',
-        title: `Dyed Hair ${label}`,
-        location: 'Fade Lab Barbershop',
-        body: `Sat under the cape for a ${label.toLowerCase()} color job. Heads turned on the walk out.`,
-        deltas: [{ label: '-$35', tone: 'neg' }, { label: 'fresh 100', tone: 'pos' }],
-      });
-      return next;
-    });
+    setState((prev) => dyeHairAction(prev, cost, hex, dyed));
     setToast(`Hair dyed ${label}!`);
   };
 
@@ -1058,24 +770,7 @@ export default function App() {
       return;
     }
     playSfx('hit', state.settings.muted);
-    setState((prev) => {
-      const next = structuredClone(prev);
-      next.player.cash -= cost;
-      next.player.tattoo = !removing;
-      next.player.clout += removing ? 0 : 6;
-      next.feed.unshift({
-        id: uid('f'),
-        turn: next.turn,
-        month: next.month,
-        year: next.timeline_year,
-        category: 'life',
-        title: removing ? 'Lasered Off Street Ink' : 'Fresh Neck & Cheek Ink',
-        location: 'East Side Ink Parlor',
-        body: removing ? 'Stung through three passes under the laser.' : 'Sat through the buzz for permanent ink that talks before you do.',
-        deltas: [{ label: `-$${cost}`, tone: 'neg' }, ...(!removing ? [{ label: '+6 clout', tone: 'gold' as const }] : [])],
-      });
-      return next;
-    });
+    setState((prev) => toggleTattooAction(prev, removing, cost));
   };
 
   const handleTrainMuscle = (muscle: MuscleGroup, intensity: 'form' | 'heavy' | 'ego') => {
@@ -1131,49 +826,7 @@ export default function App() {
     if (state.prison) return setToast('No bank counter access inside county.');
     if (amount <= 0) return;
     playSfx('coin', state.settings.muted);
-    setState((prev) => {
-      const next = structuredClone(prev);
-      if (mode === 'deposit') {
-        const amt = Math.min(next.player.cash, amount);
-        if (amt <= 0) return prev;
-        const hasFront = next.properties.some((pr) => pr.isFront);
-        const fee = !hasFront && next.player.heat > 40 ? Math.round(amt * 0.12) : 0;
-        next.player.cash -= amt;
-        next.player.bank += amt - fee;
-        next.feed.unshift({
-          id: uid('f'),
-          turn: next.turn,
-          month: next.month,
-          year: next.timeline_year,
-          category: 'money',
-          title: hasFront ? 'Cleaned Deposit via Business Front' : fee > 0 ? 'Cleaned & Deposited Cash' : 'Deposited at First Civic Bank',
-          location: 'First Civic Bank',
-          body: hasFront
-            ? `Deposited $${amt} smoothly under your Business Front receipts — $0 laundering fee.`
-            : fee > 0
-              ? `Ran $${amt} quietly through side receipts (-$${fee} cut).`
-              : `Moved $${amt} safely into checking.`,
-          deltas: [{ label: `+$${amt - fee} bank`, tone: 'blue' }],
-        });
-      } else {
-        const amt = Math.min(next.player.bank, amount);
-        if (amt <= 0) return prev;
-        next.player.bank -= amt;
-        next.player.cash += amt;
-        next.feed.unshift({
-          id: uid('f'),
-          turn: next.turn,
-          month: next.month,
-          year: next.timeline_year,
-          category: 'money',
-          title: 'Withdrew Street Cash',
-          location: 'First Civic Bank',
-          body: `Pulled $${amt} fresh twenties out of the teller slot.`,
-          deltas: [{ label: `+$${amt} cash`, tone: 'pos' }],
-        });
-      }
-      return next;
-    });
+    setState((prev) => bankTransferAction(prev, mode, amount));
   };
 
   const handleTaxCorner = (tile: Tile) => {
@@ -1183,40 +836,7 @@ export default function App() {
     if (!g) return;
     const isOwn = state.player.gangId === tile.gangId;
     playSfx(isOwn ? 'coin' : 'hit', state.settings.muted);
-    setState((prev) => {
-      const next = structuredClone(prev);
-      const p = next.player;
-      const gang = next.gangs.find((x) => x.id === tile.gangId);
-      const cash = 35 + Math.floor(Math.random() * 55) + (isOwn ? STREET_RANKS[p.streetRankIndex].taxBonus * 0.4 : 0);
-      p.cash += Math.round(cash);
-      p.peakCash = Math.max(p.peakCash, p.cash + p.bank);
-      p.heat = clamp(p.heat + (isOwn ? 8 : 16), 0, 100);
-      p.clout += isOwn ? 8 : 14;
-      if (!isOwn && gang) {
-        gang.grudge = 'beef';
-        gang.relation = clamp(gang.relation - 16, -100, 100);
-        const dmg = Math.random() < 0.45 ? 12 : 0;
-        p.hp = clamp(p.hp - dmg, 0, p.maxHp);
-        if (dmg > 0) p.bruises = Math.min(3, p.bruises + 1);
-        if (p.hp <= 0) {
-          p.dead = true;
-          p.causeOfDeath = `Killed spinning ${gang.name} turf on ${tile.label}`;
-          recordDeath(next);
-        }
-      }
-      next.feed.unshift({
-        id: uid('f'),
-        turn: next.turn,
-        month: next.month,
-        year: next.timeline_year,
-        category: 'gang',
-        title: isOwn ? `Taxed Corner on ${tile.label}` : `Spun ${g.name} on ${tile.label}`,
-        location: tile.label,
-        body: isOwn ? 'Collected envelopes off the stoop and checked lookouts.' : 'Hit their corner hard, grabbed street paper, and peeled out.',
-        deltas: [{ label: `+$${Math.round(cash)}`, tone: 'pos' }, { label: `+${isOwn ? 8 : 16} heat`, tone: 'heat' }],
-      });
-      return next;
-    });
+    setState((prev) => taxCornerAction(prev, tile, isOwn, g.name));
   };
 
   const handleAttemptJoinGang = (gangId: GangId) => {
@@ -1788,112 +1408,38 @@ export default function App() {
   /* ---------------- DEATH OBITUARY & INHERITANCE SCREEN ---------------- */
 
   if (state.player.dead) {
-    const potentialHeirs = state.npcs.filter((n) => n.alive && (n.isChild || n.group === 'family' || n.group === 'homie')).slice(0, 3);
     return (
-      <div className="flex h-full w-full items-center justify-center overflow-y-auto bg-[#0a0a0c] p-4">
-        <div className="w-full max-w-xl border border-[#262632] bg-[#111115] p-6 text-center">
-          <div className="mx-auto mb-3 flex justify-center">
-            <PixelPortrait
-              skinTone={state.player.skinTone}
-              gender={state.player.gender}
-              hairStyle={state.player.hairStyle}
-              hairColor={state.player.hairColor}
-              hairDyed={state.player.hairDyed}
-              tattoo={state.player.tattoo}
-              facialHair={state.player.facialHair}
-              earrings={state.player.earrings}
-              goldChain={state.player.goldChain}
-              bandanaColor={playerGang?.color ?? null}
-              scars={state.player.scars}
-              dead
-              size={96}
-              seed={state.player.name}
-            />
-          </div>
-          <p className="text-[11px] text-[#b23a3a]">Memorial Mural Painted · {state.city.name}</p>
-          <h1 className="font-pixel mt-1 text-4xl text-[#ecebe4]">{formatPersonName(state.player)}</h1>
-          <p className="mt-1 text-xs text-[#9896a3]">
-            {state.timeline_year - state.player.ageYears}–{state.timeline_year} · Gen {state.player.timelineGen}
-          </p>
-          <p className="mt-3 border-y border-[#262632] py-3 text-sm text-[#d8d4c8]">{state.player.causeOfDeath}</p>
-
-          <div className="mt-4 grid grid-cols-3 gap-px bg-[#262632] text-left text-xs tabular-nums">
-            <div className="bg-[#0a0a0c] p-2.5">
-              <div className="text-[10px] text-[#9896a3]">Age</div>
-              <div className="font-semibold text-[#ecebe4]">{state.player.ageYears}y {state.player.ageMonths}m</div>
-            </div>
-            <div className="bg-[#0a0a0c] p-2.5">
-              <div className="text-[10px] text-[#9896a3]">Peak Worth</div>
-              <div className="font-semibold text-[#4fb477]">${state.player.peakCash}</div>
-            </div>
-            <div className="bg-[#0a0a0c] p-2.5">
-              <div className="text-[10px] text-[#9896a3]">Kills</div>
-              <div className="font-semibold text-[#d96363]">{state.player.kills}</div>
-            </div>
-          </div>
-
-          {potentialHeirs.length > 0 && (
-            <div className="mt-5 text-left">
-              <div className="mb-2 text-[11px] font-semibold text-[#d8d4c8]">Continue as heir / close contact</div>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                {potentialHeirs.map((h) => (
-                  <button
-                    key={h.id}
-                    type="button"
-                    onClick={() => {
-                      const nextState = continueAsHeir(state, h.id);
-                      const nextHome = nextState.player.homeTileId || getFallbackHomeTileId(nextState);
-                      const homeTile = nextState.tiles.find((t) => t.id === nextHome);
-                      setState(nextState);
-                      setSelectedNpcId(null);
-                      setSelectedTileId(nextHome);
-                      if (homeTile) setFocusRequest({ col: homeTile.col, row: homeTile.row, nonce: Date.now() });
-                      setSelfSubTab('profile');
-                      setFeedFilter('all');
-                      setActiveTab('map');
-                      playSfx('milestone', state.settings.muted);
-                    }}
-                    className="flex flex-col items-start border border-[#262632] bg-[#18181f] p-2.5 text-left hover:border-[#c8963e]"
-                  >
-                    <span className="truncate text-xs font-semibold text-[#ecebe4]">{h.name}</span>
-                    <span className="text-[10px] text-[#9896a3]">{h.role} · {h.age}y</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          <div className="mt-5 grid grid-cols-1 gap-2 sm:grid-cols-2">
-            <button
-              type="button"
-              onClick={() => {
-                const nextState = sameTimelineNewRun(state);
-                const nextHome = nextState.player.homeTileId || getFallbackHomeTileId(nextState);
-                const homeTile = nextState.tiles.find((t) => t.id === nextHome);
-                setState(nextState);
-                setSelectedNpcId(null);
-                setSelectedTileId(nextHome);
-                if (homeTile) setFocusRequest({ col: homeTile.col, row: homeTile.row, nonce: Date.now() });
-                setSelfSubTab('profile');
-                setFeedFilter('all');
-                setActiveTab('map');
-                playSfx('turn', state.settings.muted);
-              }}
-              className="h-11 border border-[#c8963e] bg-[#211a10] text-xs font-semibold text-[#d8d4c8] hover:bg-[#2d2316]"
-            >
-              Same Timeline (+5–10 yrs)
-            </button>
-            <button
-              type="button"
-              onClick={handleWipeNewCity}
-              className="flex h-11 items-center justify-center gap-1.5 border border-[#d8d4c8] bg-[#d8d4c8] text-xs font-semibold text-[#0a0a0c] hover:bg-[#ecebe4]"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              New Timeline (Fresh Seed)
-            </button>
-          </div>
-        </div>
-      </div>
+      <DeathScreen
+        state={state}
+        playerGang={playerGang}
+        onContinueAsHeir={(heirId) => {
+          const nextState = continueAsHeir(state, heirId);
+          const nextHome = nextState.player.homeTileId || getFallbackHomeTileId(nextState);
+          const homeTile = nextState.tiles.find((t) => t.id === nextHome);
+          setState(nextState);
+          setSelectedNpcId(null);
+          setSelectedTileId(nextHome);
+          if (homeTile) setFocusRequest({ col: homeTile.col, row: homeTile.row, nonce: Date.now() });
+          setSelfSubTab('profile');
+          setFeedFilter('all');
+          setActiveTab('map');
+          playSfx('milestone', state.settings.muted);
+        }}
+        onSameTimeline={() => {
+          const nextState = sameTimelineNewRun(state);
+          const nextHome = nextState.player.homeTileId || getFallbackHomeTileId(nextState);
+          const homeTile = nextState.tiles.find((t) => t.id === nextHome);
+          setState(nextState);
+          setSelectedNpcId(null);
+          setSelectedTileId(nextHome);
+          if (homeTile) setFocusRequest({ col: homeTile.col, row: homeTile.row, nonce: Date.now() });
+          setSelfSubTab('profile');
+          setFeedFilter('all');
+          setActiveTab('map');
+          playSfx('turn', state.settings.muted);
+        }}
+        onWipeNewCity={handleWipeNewCity}
+      />
     );
   }
 
@@ -2230,25 +1776,7 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     playSfx('click', state.settings.muted);
-                    setState((prev) => {
-                      const next = structuredClone(prev);
-                      if (!next.player.body) next.player.body = defaultBodyState();
-                      next.player.body.pending.arms = Number(((next.player.body.pending.arms ?? 0) + 0.6).toFixed(1));
-                      next.player.stress = clamp(next.player.stress - 10, 0, 100);
-                      next.player.food = clamp(next.player.food - 4, 0, 100);
-                      next.feed.unshift({
-                        id: uid('f'),
-                        turn: next.turn,
-                        month: next.month,
-                        year: next.timeline_year,
-                        category: 'life',
-                        title: 'Ran Full-Court at East Elm',
-                        location: 'East Elm Court',
-                        body: 'Played 3s on hot asphalt until streetlights hummed on.',
-                        deltas: [{ label: '-10 stress', tone: 'pos' }, { label: '+0.6 arms stim', tone: 'pos' }],
-                      });
-                      return next;
-                    });
+                    setState(pickupBallAction);
                     setToast('Ran pickup ball (-10 stress)');
                   }}
                   className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#4fb477] bg-[#132018] text-[11px] text-[#ecebe4]"
@@ -2377,14 +1905,7 @@ export default function App() {
                   onClick={() => {
                     if (state.player.cash < 12) return setToast('Need $12.');
                     playSfx('coin', state.settings.muted);
-                    setState((prev) => {
-                      const next = structuredClone(prev);
-                      next.player.cash -= 12;
-                      next.player.food = clamp(next.player.food + 20, 0, 100);
-                      const v = next.player.vehicles.find((x) => x.id === next.player.activeVehicleId && !x.impounded);
-                      if (v) v.condition = clamp(v.condition + 8, 0, 100);
-                      return next;
-                    });
+                    setState(gasStationAction);
                     setToast('Fuel & corner snacks (+20 food)');
                   }}
                   className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#4fb477] bg-[#132018] text-[11px] text-[#ecebe4]"
@@ -2432,32 +1953,10 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     playSfx('coin', state.settings.muted);
-                    const pay = activePoi === 'dock' ? 96 : 82;
-                    const heatGain = activePoi === 'dock' ? 9 : 2;
-                    setState((prev) => {
-                      const next = structuredClone(prev);
-                      next.player.cash += pay;
-                      next.player.peakCash = Math.max(next.player.peakCash, next.player.cash + next.player.bank);
-                      next.player.food = clamp(next.player.food - 10, 0, 100);
-                      next.player.stress = clamp(next.player.stress + 6, 0, 100);
-                      next.player.heat = clamp(next.player.heat + heatGain, 0, 100);
-                      next.feed.unshift({
-                        id: uid('f'),
-                        turn: next.turn,
-                        month: next.month,
-                        year: next.timeline_year,
-                        category: 'money',
-                        title: activePoi === 'dock' ? 'Harbor Cargo Shift' : 'Foundry Floor Shift',
-                        location: selectedTile.label,
-                        body:
-                          activePoi === 'dock'
-                            ? 'Unloaded unmarked shipping crates down at the pier before dawn patrol rolled past.'
-                            : 'Worked double pallets along the steel line and walked out with cash.',
-                        deltas: [{ label: `+$${pay}`, tone: 'pos' }, ...(heatGain > 4 ? [{ label: `+${heatGain} heat`, tone: 'heat' as const }] : [])],
-                      });
-                      return next;
-                    });
-                    setToast(`${activePoi === 'dock' ? 'Pier gig' : 'Factory shift'} +$${pay}`);
+                    const kind = activePoi === 'dock' ? 'dock' : 'factory';
+                    const pay = kind === 'dock' ? 96 : 82;
+                    setState((prev) => laborShiftAction(prev, kind, selectedTile.label));
+                    setToast(`${kind === 'dock' ? 'Pier gig' : 'Factory shift'} +$${pay}`);
                   }}
                   className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#c8963e] bg-[#211a10] text-[11px] text-[#ecebe4]"
                 >
@@ -3828,331 +3327,29 @@ export default function App() {
 
                   {/* SUB-TAB 3: ARMORY (CARRY VS HOME STASH + PAWN + PLUG) */}
                   {selfSubTab === 'armory' && (
-                    <div className="space-y-4">
-                      <section className="border border-[#262632] bg-[#111115] p-4 space-y-2.5">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <h3 className="text-xs font-semibold text-[#ecebe4]">Active Carry Slot vs Home Stash</h3>
-                          <span className="text-[10px] text-[#d96363]">
-                            {carryWeapon?.illegal ? 'Warning: illegal item in Carry — seized on police sweep!' : 'Carry slot clean'}
-                          </span>
-                        </div>
-                        {state.player.weapons.length === 0 ? (
-                          <p className="text-xs text-[#9896a3]">No weapons owned yet. Browse Goldline Pawn or the Back-Alley Plug below.</p>
-                        ) : (
-                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                            {state.player.weapons.map((w) => {
-                              const carried = state.player.carryWeaponId === w.id;
-                              const dur = w.durability ?? 100;
-                              const repFee = getKarmaPrice(Math.max(15, Math.round((100 - dur) * 0.45)), state.player.karma ?? 0, 'clean');
-                              return (
-                                <div key={w.id} className={`border p-3 text-xs ${carried ? 'border-[#d6a754] bg-[#1d1810]' : 'border-[#262632] bg-[#0a0a0c]'}`}>
-                                  <div className="flex items-center justify-between gap-2">
-                                    <span className="font-semibold text-[#ecebe4]">{w.name}</span>
-                                    <span className="text-[10px] uppercase text-[#d6a754]">{carried ? 'CARRY' : 'STASH'}</span>
-                                  </div>
-                                  <p className="mt-0.5 text-[10px] text-[#9896a3] tabular-nums">
-                                    DMG {w.damage} · {w.maxAmmo > 0 ? `Ammo ${w.ammo}/${w.maxAmmo}` : 'Melee'} · Cond{' '}
-                                    <span className={dur < 30 ? 'text-[#d96363] font-semibold' : dur < 65 ? 'text-[#c8963e]' : 'text-[#4fb477]'}>
-                                      {dur}%{dur < 30 ? ' (Jam risk)' : ''}
-                                    </span>
-                                  </p>
-                                  <div className="mt-2 flex flex-wrap gap-1.5">
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setState((p) => setCarryWeapon(p, carried ? null : w.id));
-                                        playSfx('metal', state.settings.muted);
-                                      }}
-                                      className="h-7 border border-[#262632] bg-[#18181f] px-2 text-[10px] text-[#ecebe4]"
-                                    >
-                                      {carried ? 'Move to Stash' : 'Equip Carry'}
-                                    </button>
-                                    {w.maxAmmo > 0 && w.ammo < w.maxAmmo && (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          const r = reloadWeapon(state, w.id);
-                                          setState(r.state);
-                                          setToast(r.msg);
-                                          playSfx(r.ok ? 'reload' : 'click', state.settings.muted);
-                                        }}
-                                        className="h-7 border border-[#4a7ba7] bg-[#141d26] px-2 text-[10px] text-[#6fa2d4]"
-                                      >
-                                        Reload (${w.ammoCost})
-                                      </button>
-                                    )}
-                                    {dur < 100 && (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          const r = repairWeapon(state, w.id);
-                                          setState(r.state);
-                                          setToast(r.msg);
-                                          playSfx(r.ok ? 'metal' : 'click', state.settings.muted);
-                                        }}
-                                        className="h-7 border border-[#c8963e] bg-[#211a10] px-2 text-[10px] text-[#d6a754]"
-                                      >
-                                        Repair (${repFee})
-                                      </button>
-                                    )}
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setState((p) => sellWeapon(p, w.id));
-                                        playSfx('coin', state.settings.muted);
-                                      }}
-                                      className="h-7 border border-[#2e8b57] bg-[#132118] px-2 text-[10px] text-[#4fb477]"
-                                    >
-                                      Sell (${Math.max(10, Math.round(w.resale * clamp(dur / 100, 0.35, 1)))})
-                                    </button>
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </section>
-
-                      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                        {(['pawn', 'plug'] as const).map((src) => (
-                          <section key={src} className="border border-[#262632] bg-[#111115] p-4 space-y-2">
-                            <div className="flex items-center justify-between gap-2">
-                              <h3 className={`text-xs font-semibold ${src === 'plug' ? 'text-[#d96363]' : 'text-[#d6a754]'}`}>
-                                {src === 'plug' ? 'Back-Alley Plug (Illegal Firearms)' : 'Goldline Pawn Shop (Counter Melee)'}
-                              </h3>
-                              {src === 'plug' && (state.player.karma ?? 0) <= -25 && (
-                                <span className="text-[10px] text-[#4fb477]">-15% Rep</span>
-                              )}
-                            </div>
-                            <div className="space-y-1.5">
-                              {WEAPON_CATALOG.filter((w) => w.source === src).map((def) => {
-                                const price = getKarmaPrice(def.price, state.player.karma ?? 0, src === 'plug' ? 'plug' : 'clean');
-                                return (
-                                  <div key={def.id} className="flex items-center justify-between gap-2 border border-[#262632] bg-[#0a0a0c] p-2.5 text-xs">
-                                    <div className="min-w-0">
-                                      <div className="font-semibold text-[#ecebe4]">{def.name}</div>
-                                      <div className="text-[10px] text-[#9896a3] truncate">
-                                        DMG {def.damage}{def.maxAmmo > 0 ? ` · ${def.maxAmmo}rd` : ''} · {def.blurb}
-                                      </div>
-                                    </div>
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        const r = buyWeapon(state, def.id);
-                                        setState(r.state);
-                                        setToast(r.msg);
-                                        playSfx(r.ok ? 'metal' : 'click', state.settings.muted);
-                                      }}
-                                      className="h-8 shrink-0 border border-[#d8d4c8] bg-[#18181f] px-2.5 text-[11px] font-semibold text-[#ecebe4] tabular-nums"
-                                    >
-                                      ${price}
-                                    </button>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          </section>
-                        ))}
-                      </div>
-                    </div>
+                    <ArmorySubTab
+                      state={state}
+                      carryWeapon={carryWeapon}
+                      onSetState={setState}
+                      onToast={setToast}
+                    />
                   )}
 
                   {/* SUB-TAB 4: ASSETS (VEHICLES, PROPERTIES, BANK SUMMARY) */}
                   {selfSubTab === 'assets' && (
-                    <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                      <section className="border border-[#262632] bg-[#111115] p-4 space-y-2.5">
-                        <h3 className="flex items-center gap-1.5 text-xs font-semibold text-[#ecebe4]">
-                          <Car className="h-4 w-4 text-[#6fa2d4]" /> Owned Vehicles
-                        </h3>
-                        {state.player.vehicles.length === 0 ? (
-                          <p className="text-xs text-[#9896a3]">No whips parked yet. Buy one from Main St Auto below.</p>
-                        ) : (
-                          <div className="space-y-1.5">
-                            {state.player.vehicles.map((v) => {
-                              const active = state.player.activeVehicleId === v.id && !v.impounded;
-                              const cond = v.condition ?? 100;
-                              const tune = v.tuneLevel ?? 0;
-                              const repCost = Math.max(25, Math.round((100 - cond) * 0.95));
-                              return (
-                                <div key={v.id} className={`flex flex-wrap items-center justify-between gap-2 border p-2.5 text-xs ${v.impounded ? 'border-[#b23a3a] bg-[#1b1111]' : active ? 'border-[#6fa2d4] bg-[#141d26]' : 'border-[#262632] bg-[#0a0a0c]'}`}>
-                                  <div>
-                                    <div className="flex flex-wrap items-center gap-1.5 font-semibold text-[#ecebe4]">
-                                      <span>{v.name}</span>
-                                      {tune > 0 && <span className="text-[10px] text-[#d6a754]">[Stage {tune}]</span>}
-                                      {v.impounded && <span className="text-[10px] font-semibold text-[#d96363]">[IMPOUNDED]</span>}
-                                    </div>
-                                    <div className="text-[10px] text-[#9896a3] tabular-nums">
-                                      +{v.escapeBonus}% escape · +{v.cloutBonus} clout · Cond{' '}
-                                      <span className={cond <= 20 ? 'text-[#d96363] font-semibold' : cond < 45 ? 'text-[#d96363]' : 'text-[#4fb477]'}>
-                                        {cond}%{cond <= 20 && !v.impounded ? ' (Crash risk!)' : ''}
-                                      </span>
-                                    </div>
-                                  </div>
-                                  <div className="flex flex-wrap gap-1.5">
-                                    {v.impounded ? (
-                                      <button
-                                        type="button"
-                                        onClick={() => handleReclaimImpound(v.id)}
-                                        className="h-7 border border-[#d96363] bg-[#2a1515] px-2 text-[10px] font-semibold text-[#ecebe4]"
-                                      >
-                                        Reclaim $240
-                                      </button>
-                                    ) : (
-                                      <>
-                                        {!active && (
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              setState((p) => ({
-                                                ...p,
-                                                player: { ...p.player, activeVehicleId: v.id, hasCar: true },
-                                              }))
-                                            }
-                                            className="h-7 border border-[#262632] bg-[#18181f] px-2 text-[10px] text-[#ecebe4]"
-                                          >
-                                            Drive
-                                          </button>
-                                        )}
-                                        {cond < 100 && (
-                                          <button
-                                            type="button"
-                                            onClick={() => {
-                                              const r = repairVehicle(state, v.id);
-                                              setState(r.state);
-                                              setToast(r.msg);
-                                              playSfx(r.ok ? 'coin' : 'click', state.settings.muted);
-                                            }}
-                                            className="h-7 border border-[#c8963e] bg-[#211a10] px-2 text-[10px] text-[#d6a754]"
-                                          >
-                                            Fix ${repCost}
-                                          </button>
-                                        )}
-                                        {tune < 2 && (
-                                          <button
-                                            type="button"
-                                            onClick={() => handleTuneVehicle(v.id)}
-                                            className="h-7 border border-[#4a7ba7] bg-[#141d26] px-2 text-[10px] text-[#6fa2d4]"
-                                          >
-                                            Tune S{tune + 1} ($220)
-                                          </button>
-                                        )}
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            setState((p) => sellVehicle(p, v.id));
-                                            playSfx('coin', state.settings.muted);
-                                          }}
-                                          className="h-7 border border-[#2e8b57] bg-[#132118] px-2 text-[10px] text-[#4fb477]"
-                                        >
-                                          Sell ${Math.max(50, Math.round(v.value * clamp(cond / 100, 0.4, 1)))}
-                                        </button>
-                                      </>
-                                    )}
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
-
-                        <div className="border-t border-[#262632] pt-3 space-y-1.5">
-                          <div className="text-[11px] font-semibold text-[#d8d4c8]">Main St Auto Lot</div>
-                          {VEHICLE_CATALOG.map((def) => (
-                            <div key={def.id} className="flex items-center justify-between gap-2 border border-[#262632] bg-[#0a0a0c] p-2 text-xs">
-                              <div className="min-w-0">
-                                <div className="font-semibold text-[#ecebe4]">{def.name}</div>
-                                <div className="text-[10px] text-[#9896a3] truncate">{def.blurb}</div>
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const r = buyVehicle(state, def.id);
-                                  setState(r.state);
-                                  setToast(r.msg);
-                                  playSfx(r.ok ? 'coin' : 'click', state.settings.muted);
-                                }}
-                                className="h-8 shrink-0 border border-[#6fa2d4] bg-[#141d26] px-2.5 text-[11px] text-[#ecebe4] tabular-nums"
-                              >
-                                ${def.price}
-                              </button>
-                            </div>
-                          ))}
-                        </div>
-                      </section>
-
-                      <div className="flex flex-col gap-4">
-                        <section className="border border-[#262632] bg-[#111115] p-4 space-y-2">
-                          <div className="flex items-center justify-between">
-                            <h3 className="text-xs font-semibold text-[#ecebe4]">Bank &amp; Cash Summary</h3>
-                            <span className="text-[10px] text-[#6fa2d4] tabular-nums">
-                              APY {state.city.bankApyPct}%/mo
-                              {state.properties.some((pr) => pr.isFront) && ' · Clean Fronts Active'}
-                            </span>
-                          </div>
-                          <div className="grid grid-cols-2 gap-2 text-xs tabular-nums">
-                            <div className="border border-[#262632] bg-[#0a0a0c] p-2.5">
-                              <div className="text-[10px] text-[#9896a3]">Street Cash</div>
-                              <div className="font-semibold text-[#4fb477]">${state.player.cash}</div>
-                            </div>
-                            <div className="border border-[#262632] bg-[#0a0a0c] p-2.5">
-                              <div className="text-[10px] text-[#9896a3]">First Civic Bank</div>
-                              <div className="font-semibold text-[#6fa2d4]">${state.player.bank}</div>
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => handleLaunderCash(150)}
-                            className="h-8 w-full border border-[#4a7ba7] bg-[#141d26] text-[10px] font-medium text-[#ecebe4]"
-                          >
-                            Launder $150 Street Cash (Laundromat / Business Front)
-                          </button>
-                        </section>
-
-                        <section className="border border-[#262632] bg-[#111115] p-4 space-y-2">
-                          <div className="flex items-center justify-between">
-                            <h3 className="text-xs font-semibold text-[#ecebe4]">Properties &amp; Business Fronts</h3>
-                            <span className="text-xs text-[#4fb477] tabular-nums">+${totalMonthlyRent}/mo</span>
-                          </div>
-                          {state.properties.length === 0 ? (
-                            <p className="text-xs text-[#9896a3]">Buy affordable blocks on the Map tab to build passive income.</p>
-                          ) : (
-                            <div className="divide-y divide-[#262632]">
-                              {state.properties.map((pr) => {
-                                const tile = state.tiles.find((t) => t.id === pr.tileId);
-                                return (
-                                  <div key={pr.tileId} className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs">
-                                    <span className="text-[#ecebe4]">
-                                      {pr.label} <span className="text-[10px] text-[#c8963e]">L{pr.upgradeLevel}</span>
-                                      {pr.isFront && <span className="ml-1.5 text-[10px] text-[#6fa2d4]">[Front]</span>}
-                                    </span>
-                                    <div className="flex flex-wrap gap-1.5">
-                                      {!pr.isFront && (
-                                        <button type="button" onClick={() => handleToggleFront(pr.tileId)} className="h-7 border border-[#4a7ba7] bg-[#141d26] px-2 text-[10px] text-[#6fa2d4]">
-                                          Front $180
-                                        </button>
-                                      )}
-                                      {tile && !tile.isHome && (
-                                        <button type="button" onClick={() => handleMoveHome(tile)} className="h-7 border border-[#4fb477] bg-[#132118] px-2 text-[10px] text-[#ecebe4]">
-                                          Move Home
-                                        </button>
-                                      )}
-                                      {pr.upgradeLevel < 3 && (
-                                        <button type="button" onClick={() => handleUpgradeProperty(pr.tileId)} className="h-7 border border-[#c8963e] bg-[#211a10] px-2 text-[10px] text-[#d8d4c8]">
-                                          +L{pr.upgradeLevel + 1} (${(pr.upgradeLevel + 1) * 180})
-                                        </button>
-                                      )}
-                                      <button type="button" onClick={() => handleSellProperty(pr.tileId)} className="h-7 border border-[#5a2828] bg-[#1a1111] px-2 text-[10px] text-[#e08282]">
-                                        Sell
-                                      </button>
-                                    </div>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </section>
-                      </div>
-                    </div>
+                    <AssetsSubTab
+                      state={state}
+                      totalMonthlyRent={totalMonthlyRent}
+                      onSetState={setState}
+                      onToast={setToast}
+                      onReclaimImpound={handleReclaimImpound}
+                      onTuneVehicle={handleTuneVehicle}
+                      onLaunderCash={handleLaunderCash}
+                      onToggleFront={handleToggleFront}
+                      onMoveHome={handleMoveHome}
+                      onUpgradeProperty={handleUpgradeProperty}
+                      onSellProperty={handleSellProperty}
+                    />
                   )}
                 </>
               )}
@@ -4162,457 +3359,35 @@ export default function App() {
 
         {/* ---------------- TAB: CITY ---------------- */}
         {activeTab === 'city' && (
-          <div className="h-full overflow-y-auto px-3 py-4 sm:px-5">
-            <div className="mx-auto grid w-full max-w-5xl grid-cols-1 gap-4 md:grid-cols-2">
-              <section className="border border-[#262632] bg-[#111115] p-4">
-                <div className="flex items-center justify-between border-b border-[#262632] pb-2">
-                  <h2 className="text-sm font-semibold text-[#ecebe4]">{state.city.name} Crews</h2>
-                  <span className="text-[10px] text-[#6c6a76] tabular-nums">
-                    Heat {state.city.heatLevel} · {state.city.policeSweepActive ? 'Sweep Active' : 'Calm'}
-                  </span>
-                </div>
-                {state.city.activeModifierLabel && (
-                  <p className="mt-2 border border-[#262632] bg-[#0a0a0c] px-2.5 py-1.5 text-[10px] text-[#6fa2d4]">
-                    {state.city.activeModifierLabel}
-                  </p>
-                )}
-                <div className="mt-2 divide-y divide-[#262632]">
-                  {state.gangs.map((g) => {
-                    const turf = state.tiles.filter((t) => t.gangId === g.id).length;
-                    const activeCrew = state.npcs.filter((n) => n.alive && n.gangId === g.id).length;
-                    const wars = state.gangs
-                      .filter((o) => o.id !== g.id && g.treaties?.[o.id]?.status === 'war')
-                      .map((o) => o.tag);
-                    const truces = state.gangs
-                      .filter((o) => o.id !== g.id && g.treaties?.[o.id]?.status === 'ceasefire')
-                      .map((o) => o.tag);
-                    return (
-                      <div key={g.id} className="py-2.5 text-xs">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="flex flex-wrap items-center gap-1.5 font-semibold text-[#ecebe4]">
-                            <span className="h-2.5 w-2.5" style={{ backgroundColor: g.color }} />
-                            {g.name} <span className="text-[10px] font-normal text-[#6c6a76]">[{g.tag}]</span>
-                            {g.cavalryActive && (
-                              <span className="border border-[#b23a3a] bg-[#211313] px-1 text-[9px] text-[#f0a3a3]">CAVALRY</span>
-                            )}
-                          </span>
-                          <span className="text-[10px] text-[#9896a3] tabular-nums">
-                            {turf} blk · {activeCrew} mbr · str {g.strength} · ${g.treasury ?? 0}
-                          </span>
-                        </div>
-                        <p className="mt-0.5 text-[10px] text-[#9896a3]">
-                          Lead: {g.leaderName} · {INITIATION_LABELS[g.initiationType].name} · {g.lastMove}
-                        </p>
-                        {(wars.length > 0 || truces.length > 0) && (
-                          <div className="mt-1 flex flex-wrap gap-2 text-[9px]">
-                            {wars.length > 0 && <span className="text-[#d96363]">War: {wars.join(', ')}</span>}
-                            {truces.length > 0 && <span className="text-[#4fb477]">Cease-Fire: {truces.join(', ')}</span>}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </section>
-
-              <div className="flex flex-col gap-4">
-                <section className="border border-[#262632] bg-[#111115] p-4">
-                  <div className="flex items-center justify-between border-b border-[#262632] pb-2">
-                    <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[#ecebe4]">
-                      <Building2 className="h-4 w-4 text-[#4fb477]" /> Properties &amp; Fronts
-                    </h2>
-                    <span className="text-xs font-semibold text-[#4fb477] tabular-nums">+${totalMonthlyRent}/mo</span>
-                  </div>
-                  {state.properties.length === 0 ? (
-                    <p className="mt-3 text-xs text-[#9896a3]">Buy affordable blocks on the Map tab to build passive income and upgrade facades.</p>
-                  ) : (
-                    <div className="mt-2 divide-y divide-[#262632]">
-                      {state.properties.map((pr) => {
-                        const [c, r] = pr.tileId.split(',').map(Number);
-                        return (
-                          <div key={pr.tileId} className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs">
-                            <button type="button" onClick={() => jumpToTile(c, r)} className="flex items-center gap-1.5 text-left text-[#ecebe4] hover:text-[#4fb477]">
-                              <Crosshair className="h-3 w-3 text-[#6c6a76]" />
-                              {pr.label} <span className="text-[10px] text-[#c8963e]">L{pr.upgradeLevel}</span>
-                              {pr.isFront && <span className="text-[10px] text-[#6fa2d4]">[Front]</span>}
-                            </button>
-                            <div className="flex gap-1.5">
-                              {!pr.isFront && (
-                                <button
-                                  type="button"
-                                  disabled={Boolean(state.prison)}
-                                  onClick={() => handleToggleFront(pr.tileId)}
-                                  className="h-7 border border-[#4a7ba7] bg-[#141d26] px-2 text-[10px] text-[#6fa2d4] disabled:opacity-40"
-                                >
-                                  Front $180
-                                </button>
-                              )}
-                              {pr.upgradeLevel < 3 && (
-                                <button
-                                  type="button"
-                                  disabled={Boolean(state.prison)}
-                                  onClick={() => handleUpgradeProperty(pr.tileId)}
-                                  className="h-7 border border-[#c8963e] bg-[#211a10] px-2 text-[10px] text-[#d8d4c8] tabular-nums disabled:opacity-40"
-                                >
-                                  +L{pr.upgradeLevel + 1} (${(pr.upgradeLevel + 1) * 180})
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </section>
-
-                <section className="border border-[#262632] bg-[#111115] p-4">
-                  <div className="flex items-center justify-between border-b border-[#262632] pb-2">
-                    <h2 className="text-sm font-semibold text-[#ecebe4]">City Districts ({state.districts.length})</h2>
-                    <span className="text-[10px] text-[#6c6a76] tabular-nums">
-                      Seed #{state.city.seed} · {state.city.geographyType ? `${state.city.geographyType} · ` : ''}{state.city.gridSize ?? 24}×{state.city.gridSize ?? 24}
-                    </span>
-                  </div>
-                  <div className="mt-2 divide-y divide-[#262632]">
-                    {state.districts.map((d) => {
-                      const domGang = d.dominantGangId ? state.gangs.find((g) => g.id === d.dominantGangId) : null;
-                      return (
-                        <button
-                          key={d.id}
-                          type="button"
-                          onClick={() => jumpToTile(d.seedCol, d.seedRow)}
-                          className="flex w-full items-center justify-between gap-2 py-2 text-left text-xs hover:bg-[#18181f]/60"
-                        >
-                          <div className="min-w-0">
-                            <div className="truncate font-semibold text-[#ecebe4]">{d.name}</div>
-                            <div className="text-[10px] text-[#9896a3] tabular-nums">
-                              {ZONE_META[d.zoneType].label} · {d.tileCount} tiles · heat {d.avgHeat}
-                            </div>
-                          </div>
-                          {domGang ? (
-                            <span className="shrink-0 text-[10px] font-semibold" style={{ color: domGang.color }}>
-                              {domGang.tag}
-                            </span>
-                          ) : (
-                            <span className="shrink-0 text-[10px] text-[#6c6a76]">Neutral</span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </section>
-
-                <section className="border border-[#262632] bg-[#111115] p-4 space-y-3">
-                  {(() => {
-                    const summary = getGangPoliticsSummary(state);
-                    return (
-                      <>
-                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#262632] pb-2">
-                          <h2 className="text-sm font-semibold text-[#ecebe4]">
-                            Street Politics &amp; Lineages ({summary.totalActive})
-                          </h2>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              try {
-                                navigator.clipboard?.writeText(exportGangPoliticsJson(state));
-                                setToast('Copied gang politics JSON!');
-                              } catch {
-                                setToast('Ready via exportGangPoliticsJson().');
-                              }
-                            }}
-                            className="h-7 border border-[#262632] bg-[#0a0a0c] px-2 text-[10px] text-[#d8d4c8] hover:border-[#d6a754]"
-                          >
-                            Copy JSON
-                          </button>
-                        </div>
-                        <div className="grid grid-cols-2 gap-2 text-[10px] tabular-nums sm:grid-cols-5">
-                          <div className="border border-[#262632] bg-[#0a0a0c] p-2">
-                            <div className="text-[#6c6a76]">Umbrellas</div>
-                            <div className="font-semibold text-[#ecebe4]">{summary.umbrellas}</div>
-                          </div>
-                          <div className="border border-[#262632] bg-[#0a0a0c] p-2">
-                            <div className="text-[#6c6a76]">Sets</div>
-                            <div className="font-semibold text-[#a385e0]">{summary.sets}</div>
-                          </div>
-                          <div className="border border-[#262632] bg-[#0a0a0c] p-2">
-                            <div className="text-[#6c6a76]">Blood Wars</div>
-                            <div className="font-semibold text-[#d96363]">{summary.bloodWars.length}</div>
-                          </div>
-                          <div className="border border-[#262632] bg-[#0a0a0c] p-2">
-                            <div className="text-[#6c6a76]">Active Beefs</div>
-                            <div className="font-semibold text-[#c8963e]">{summary.activeBeefs.length}</div>
-                          </div>
-                          <div className="border border-[#262632] bg-[#0a0a0c] p-2">
-                            <div className="text-[#6c6a76]">Alliances</div>
-                            <div className="font-semibold text-[#6fa2d4]">{summary.alliances.length}</div>
-                          </div>
-                        </div>
-                        <div className="divide-y divide-[#262632]">
-                          {summary.colorLineages.map((l) => (
-                            <div key={l.id} className={`flex items-center justify-between gap-2 py-1.5 text-[11px] ${l.parentGangId ? 'pl-4' : ''}`}>
-                              <div className="flex items-center gap-2 min-w-0">
-                                <span className="inline-flex h-3 w-3 shrink-0 overflow-hidden border border-[#0a0a0c]">
-                                  <span className="h-full w-2/3" style={{ backgroundColor: l.palette.primary }} />
-                                  <span className="h-full w-1/3" style={{ backgroundColor: l.palette.accent }} />
-                                </span>
-                                <span className="truncate font-semibold text-[#ecebe4]">{l.name}</span>
-                                <span className="text-[10px] text-[#6c6a76]">[{l.tag}]</span>
-                                {l.kind === 'set' && (
-                                  <span className={`text-[9px] uppercase ${l.betrayedParent ? 'text-[#d96363]' : 'text-[#9896a3]'}`}>
-                                    {l.betrayedParent ? 'betrayed' : 'set'}
-                                  </span>
-                                )}
-                              </div>
-                              <span className="shrink-0 text-[10px] text-[#9896a3] tabular-nums">{l.turfCount} blks</span>
-                            </div>
-                          ))}
-                        </div>
-                        {summary.eventsLog.length > 0 && (
-                          <div className="border-t border-[#262632] pt-2 space-y-1">
-                            <div className="text-[10px] uppercase text-[#6c6a76]">Recent Politics Log</div>
-                            {summary.eventsLog.slice(0, 5).map((ev) => (
-                              <div key={ev.id} className="text-[11px] text-[#9896a3]">
-                                <span className="text-[#ecebe4] font-medium">{ev.title}</span> · T{ev.turn}
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </>
-                    );
-                  })()}
-                </section>
-
-                <section className="border border-[#262632] bg-[#111115] p-4">
-                  <h2 className="flex items-center gap-1.5 border-b border-[#262632] pb-2 text-sm font-semibold text-[#ecebe4]">
-                    <Skull className="h-4 w-4 text-[#c8963e]" /> Graveyard / Memorial Wall
-                  </h2>
-                  {state.graveyard.length === 0 ? (
-                    <p className="mt-3 text-xs text-[#9896a3]">No fallen legends yet. Past runs paint glowing murals right on the city walls.</p>
-                  ) : (
-                    <div className="mt-2 divide-y divide-[#262632]">
-                      {state.graveyard.map((g) => (
-                        <div key={g.id} className="flex items-center gap-3 py-2 text-xs">
-                          <PixelPortrait skinTone={g.skinTone} gender={g.gender} hairStyle={g.hairStyle} hairColor={g.hairColor} facialHair={g.facialHair} earrings={g.earrings} bandanaColor={g.bandanaColor} dead size={36} seed={g.id} />
-                          <div className="min-w-0 flex-1">
-                            <div className="font-semibold text-[#ecebe4]">{g.name} ({g.yearBorn}–{g.yearDied})</div>
-                            <div className="truncate text-[10px] text-[#9896a3]">{g.rank} · Peak ${g.peakCash} · {g.causeOfDeath}</div>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </section>
-              </div>
-            </div>
-          </div>
+          <CityTabPanel
+            state={state}
+            totalMonthlyRent={totalMonthlyRent}
+            onJumpToTile={jumpToTile}
+            onToggleFront={handleToggleFront}
+            onUpgradeProperty={handleUpgradeProperty}
+            onToast={setToast}
+          />
         )}
       </main>
 
-      {/* COURT TRIAL POP-UP MODAL */}
-      {state.pendingTrial && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md border border-[#b23a3a] bg-[#111115] p-5 space-y-3">
-            <div className="flex items-center gap-2 text-xs font-semibold text-[#d96363]">
-              <Gavel className="h-4 w-4" /> County Courthouse · Hearing
-            </div>
-            <h2 className={`${headingFont} text-2xl leading-tight text-[#ecebe4]`}>{state.pendingTrial.charge}</h2>
-            <p className="text-xs text-[#9896a3]">
-              Severity: <span className="capitalize text-[#ecebe4]">{state.pendingTrial.severity}</span> · Evidence{' '}
-              <span className="text-[#d96363] tabular-nums">{state.pendingTrial.evidence}%</span> · Facing ~{state.pendingTrial.baseMonths}m
-            </p>
-            {state.pendingTrial.weaponFoundName && (
-              <p className="border border-[#b23a3a]/60 bg-[#211313] px-2.5 py-1.5 text-[11px] text-[#f0a3a3]">
-                Confiscated from Carry slot: {state.pendingTrial.weaponFoundName}
-              </p>
-            )}
-            <div className="grid grid-cols-1 gap-2 pt-1">
-              <button
-                type="button"
-                disabled={state.player.cash + state.player.bank < getKarmaPrice(260, state.player.karma ?? 0, 'clean')}
-                onClick={() => {
-                  setState((prev) => resolveCourtTrial(prev, 'private_lawyer'));
-                  playSfx('gavel', state.settings.muted);
-                }}
-                className="flex h-11 items-center justify-between border border-[#4a7ba7] bg-[#141d26] px-3 text-xs font-semibold text-[#ecebe4] disabled:opacity-40"
-              >
-                <span>Private Defense Lawyer</span>
-                <span className="text-[#6fa2d4] tabular-nums">${getKarmaPrice(260, state.player.karma ?? 0, 'clean')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setState((prev) => resolveCourtTrial(prev, 'public_defender'));
-                  playSfx('gavel', state.settings.muted);
-                }}
-                className="flex h-11 items-center justify-between border border-[#262632] bg-[#18181f] px-3 text-xs text-[#ecebe4]"
-              >
-                <span>Public Defender</span>
-                <span className="text-[#9896a3]">Free · low odds</span>
-              </button>
-              <button
-                type="button"
-                disabled={state.player.cash + state.player.bank < state.pendingTrial.bailAmount}
-                onClick={() => {
-                  setState((prev) => resolveCourtTrial(prev, 'bail'));
-                  playSfx('coin', state.settings.muted);
-                }}
-                className="flex h-11 items-center justify-between border border-[#2e8b57] bg-[#132118] px-3 text-xs font-semibold text-[#ecebe4] disabled:opacity-40"
-              >
-                <span>Post Bail &amp; Walk Out</span>
-                <span className="text-[#4fb477] tabular-nums">${state.pendingTrial.bailAmount}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setState((prev) => resolveCourtTrial(prev, 'plead_guilty'));
-                  playSfx('prison', state.settings.muted);
-                }}
-                className="flex h-10 items-center justify-between border border-[#5a2828] bg-[#1f1313] px-3 text-xs text-[#e08282]"
-              >
-                <span>Plead Guilty</span>
-                <span className="text-[10px]">Shorter sentence</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* CHOICE EVENT FULL POP-UP MODAL */}
-      {state.pendingEvent && !state.pendingTrial && (!state.prison || state.pendingEvent.templateId.startsWith('auto_prison_')) && state.settings.eventPopupMode === 'full' && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-lg border border-[#d8d4c8] bg-[#111115] p-5">
-            <div className="flex items-start gap-3">
-              {state.pendingEvent.speakerNpcId && (() => {
-                const sp = state.npcs.find((n) => n.id === state.pendingEvent?.speakerNpcId);
-                return sp ? (
-                  <PixelPortrait
-                    skinTone={sp.skinTone}
-                    gender={sp.gender}
-                    hairStyle={sp.hairStyle}
-                    hairColor={sp.hairColor}
-                    facialHair={sp.facialHair}
-                    earrings={sp.earrings}
-                    goldChain={sp.goldChain}
-                    bandanaColor={sp.gangId ? state.gangs.find((g) => g.id === sp.gangId)?.color ?? null : null}
-                    size={56}
-                    seed={sp.id}
-                  />
-                ) : null;
-              })()}
-              <div>
-                <p className="text-[10px] text-[#c8963e]">{state.pendingEvent.location}</p>
-                <h2 className={`${headingFont} text-2xl leading-tight text-[#ecebe4]`}>{state.pendingEvent.title}</h2>
-              </div>
-            </div>
-            <p className="mt-3 text-xs leading-relaxed text-[#9896a3]">
-              <TypewriterText text={state.pendingEvent.body} speed={state.settings.textSpeed} />
-            </p>
-            {state.pendingEvent.quote && (
-              <p className="mt-2 border-y border-[#262632] py-2 text-xs italic text-[#d8d4c8]">
-                “{state.pendingEvent.quote}”
-              </p>
-            )}
-            <div className="mt-4 flex flex-col gap-2">
-              {state.pendingEvent.choices.map((c) => (
-                <button
-                  key={c.id}
-                  type="button"
-                  onClick={() => resolveEventChoice(c.id)}
-                  className="flex min-h-[46px] items-center justify-between gap-2 border border-[#262632] bg-[#18181f] px-3 py-2 text-left hover:border-[#d8d4c8]"
-                >
-                  <span className="text-xs font-semibold text-[#ecebe4]">{c.label}</span>
-                  <span className={`text-[10px] ${c.risk === 'high' ? 'text-[#d96363]' : c.risk === 'med' ? 'text-[#c8963e]' : 'text-[#4fb477]'}`}>
-                    {c.preview}
-                  </span>
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* PROCEDURAL STREET ENCOUNTER MODAL */}
-      {state.pendingEncounter && !state.pendingTrial && !state.pendingAmbush && !state.prison && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-lg border border-[#c8963e] bg-[#111115] p-5">
-            <div className="flex items-start gap-3">
-              <PixelPortrait
-                skinTone={state.pendingEncounter.speakerSkin}
-                gender={state.pendingEncounter.speakerGender}
-                hairStyle={state.pendingEncounter.speakerHair}
-                hairColor={state.pendingEncounter.speakerHairColor}
-                bandanaColor={state.pendingEncounter.speakerBandana ?? null}
-                size={60}
-                seed={state.pendingEncounter.id}
-              />
-              <div className="min-w-0 flex-1">
-                <p className="text-[10px] uppercase tracking-wider text-[#c8963e]">{state.pendingEncounter.location}</p>
-                <h2 className={`${headingFont} text-2xl leading-tight text-[#ecebe4]`}>{state.pendingEncounter.title}</h2>
-                <p className="text-[10px] text-[#9896a3]">{state.pendingEncounter.speakerName}</p>
-              </div>
-            </div>
-            {state.pendingEncounter.perceptionNote && (
-              <div className="mt-2.5 border border-[#c8963e]/40 bg-[#1e1810] px-2.5 py-1.5 text-[10px] italic text-[#d6a754]">
-                {state.pendingEncounter.perceptionNote}
-              </div>
-            )}
-            <p className="mt-3 text-xs leading-relaxed text-[#d8d4c8]">
-              <TypewriterText text={state.pendingEncounter.body} speed={state.settings.textSpeed} />
-            </p>
-            <p className="mt-2 border-y border-[#262632] py-2 text-xs italic text-[#9896a3]">
-              “{state.pendingEncounter.quote}”
-            </p>
-            <div className="mt-4 flex flex-col gap-2">
-              {state.pendingEncounter.choices.map((c) => (
-                <button
-                  key={c.id}
-                  type="button"
-                  onClick={() => handleResolveEncounter(c.id)}
-                  className="flex min-h-[44px] items-center justify-between gap-2 border border-[#262632] bg-[#18181f] px-3 py-2 text-left hover:border-[#c8963e]"
-                >
-                  <span className="text-xs font-semibold text-[#ecebe4]">{c.label}</span>
-                  <span className={`text-[10px] shrink-0 ${c.risk === 'high' ? 'text-[#d96363]' : c.risk === 'med' ? 'text-[#c8963e]' : 'text-[#4fb477]'}`}>
-                    {c.preview}
-                  </span>
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* DANGEROUS ACTION CONFIRMATION */}
-      {confirmDanger && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-sm border border-[#b23a3a] bg-[#111115] p-5">
-            <h3 className="text-sm font-semibold text-[#ecebe4]">Confirm Action</h3>
-            <p className="mt-1.5 text-xs text-[#9896a3]">
-              Execute <span className="text-[#f0a3a3]">{confirmDanger.label}</span>? This creates lasting grudge/heat consequences.
-            </p>
-            <div className="mt-4 flex gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  const updated = executeRelationshipAction(state, confirmDanger.npcId, confirmDanger.action);
-                  setState(updated);
-                  playSfx('hit', state.settings.muted);
-                  setConfirmDanger(null);
-                }}
-                className="h-10 flex-1 border border-[#b23a3a] bg-[#b23a3a] text-xs font-semibold text-[#ecebe4]"
-              >
-                Confirm
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfirmDanger(null)}
-                className="h-10 flex-1 border border-[#262632] bg-[#0a0a0c] text-xs text-[#9896a3]"
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <OverlaysAndModals
+        state={state}
+        headingFont={headingFont}
+        confirmDanger={confirmDanger}
+        onResolveTrial={(choice) => {
+          setState((prev) => resolveCourtTrial(prev, choice));
+          playSfx(choice === 'bail' ? 'coin' : choice === 'plead_guilty' ? 'prison' : 'gavel', state.settings.muted);
+        }}
+        onResolveEventChoice={resolveEventChoice}
+        onResolveEncounter={handleResolveEncounter}
+        onConfirmDanger={(target) => {
+          const updated = executeRelationshipAction(state, target.npcId, target.action);
+          setState(updated);
+          playSfx('hit', state.settings.muted);
+          setConfirmDanger(null);
+        }}
+        onCancelDanger={() => setConfirmDanger(null)}
+      />
 
       {/* SETTINGS & MODULES MODAL */}
       <SettingsModal

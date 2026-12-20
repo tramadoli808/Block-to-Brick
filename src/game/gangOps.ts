@@ -3,17 +3,7 @@ import { NATURAL_HAIR_COLORS, STREET_RANKS } from './data';
 import { getPairTreaty, mergeFactions, setPairTreaty } from './gangPolitics';
 import type { GangId, GangMission, Gender, Npc, NpcGroup, GameState } from './types';
 
-function clamp(v: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, v));
-}
-
-function uid(prefix: string): string {
-  return `${prefix}_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
-}
-
-function pick<T>(arr: T[], rng: () => number): T {
-  return arr[Math.floor(rng() * arr.length)];
-}
+import { clamp, cloneGameState, pick, uid } from './utils';
 
 export type CreateNpcFn = (
   id: string,
@@ -34,7 +24,7 @@ export function ensureGangRoster(prev: GameState, createNpcFn: CreateNpcFn, minM
   const existing = prev.npcs.filter((n) => n.alive && n.gangId === gId);
   if (existing.length >= minMembers) return prev;
 
-  const next = structuredClone(prev);
+  const next = cloneGameState(prev);
   const gang = next.gangs.find((g) => g.id === gId);
   if (!gang) return prev;
   const rng = () => Math.random();
@@ -88,7 +78,7 @@ export function ensureGangRoster(prev: GameState, createNpcFn: CreateNpcFn, minM
 export function meetNewGangMember(prev: GameState, createNpcFn: CreateNpcFn): { state: GameState; ok: boolean; msg: string } {
   const gId = prev.player.gangId;
   if (!gId) return { state: prev, ok: false, msg: 'Join a gang first.' };
-  const next = structuredClone(prev);
+  const next = cloneGameState(prev);
   const gang = next.gangs.find((g) => g.id === gId);
   if (!gang) return { state: prev, ok: false, msg: 'Crew not found.' };
   const rng = () => Math.random();
@@ -208,7 +198,7 @@ export function runGangOperation(
   if (!gId) return { state: prev, ok: false, msg: 'Join a gang first.' };
   if (prev.prison) return { state: prev, ok: false, msg: 'Handle street gang ops outside county.' };
 
-  const next = structuredClone(prev);
+  const next = cloneGameState(prev);
   const p = next.player;
   const gang = next.gangs.find((g) => g.id === gId);
   if (!gang) return { state: prev, ok: false, msg: 'Crew not found.' };

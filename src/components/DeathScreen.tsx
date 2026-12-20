@@ -1,0 +1,112 @@
+import React from 'react';
+import { RotateCcw } from 'lucide-react';
+import { PixelPortrait } from './PixelPortrait';
+import { formatPersonName } from '../game/engine';
+import type { GameState, Gang } from '../game/types';
+
+interface DeathScreenProps {
+  state: GameState;
+  playerGang: Gang | null;
+  onContinueAsHeir: (heirId: string) => void;
+  onSameTimeline: () => void;
+  onWipeNewCity: () => void;
+}
+
+export const DeathScreen: React.FC<DeathScreenProps> = ({
+  state,
+  playerGang,
+  onContinueAsHeir,
+  onSameTimeline,
+  onWipeNewCity,
+}) => {
+  const potentialHeirs = state.npcs
+    .filter((n) => n.alive && (n.isChild || n.group === 'family' || n.group === 'homie'))
+    .slice(0, 3);
+
+  return (
+    <div className="flex h-full w-full items-center justify-center overflow-y-auto bg-[#0a0a0c] p-4">
+      <div className="w-full max-w-xl border border-[#262632] bg-[#111115] p-6 text-center">
+        <div className="mx-auto mb-3 flex justify-center">
+          <PixelPortrait
+            skinTone={state.player.skinTone}
+            gender={state.player.gender}
+            hairStyle={state.player.hairStyle}
+            hairColor={state.player.hairColor}
+            hairDyed={state.player.hairDyed}
+            tattoo={state.player.tattoo}
+            facialHair={state.player.facialHair}
+            earrings={state.player.earrings}
+            goldChain={state.player.goldChain}
+            bandanaColor={playerGang?.color ?? null}
+            scars={state.player.scars}
+            dead
+            size={96}
+            seed={state.player.name}
+          />
+        </div>
+        <p className="text-[11px] text-[#b23a3a]">Memorial Mural Painted · {state.city.name}</p>
+        <h1 className="font-pixel mt-1 text-4xl text-[#ecebe4]">{formatPersonName(state.player)}</h1>
+        <p className="mt-1 text-xs text-[#9896a3]">
+          {state.timeline_year - state.player.ageYears}–{state.timeline_year} · Gen {state.player.timelineGen}
+        </p>
+        <p className="mt-3 border-y border-[#262632] py-3 text-sm text-[#d8d4c8]">{state.player.causeOfDeath}</p>
+
+        <div className="mt-4 grid grid-cols-3 gap-px bg-[#262632] text-left text-xs tabular-nums">
+          <div className="bg-[#0a0a0c] p-2.5">
+            <div className="text-[10px] text-[#9896a3]">Age</div>
+            <div className="font-semibold text-[#ecebe4]">
+              {state.player.ageYears}y {state.player.ageMonths}m
+            </div>
+          </div>
+          <div className="bg-[#0a0a0c] p-2.5">
+            <div className="text-[10px] text-[#9896a3]">Peak Worth</div>
+            <div className="font-semibold text-[#4fb477]">${state.player.peakCash}</div>
+          </div>
+          <div className="bg-[#0a0a0c] p-2.5">
+            <div className="text-[10px] text-[#9896a3]">Kills</div>
+            <div className="font-semibold text-[#d96363]">{state.player.kills}</div>
+          </div>
+        </div>
+
+        {potentialHeirs.length > 0 && (
+          <div className="mt-5 text-left">
+            <div className="mb-2 text-[11px] font-semibold text-[#d8d4c8]">Continue as heir / close contact</div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              {potentialHeirs.map((h) => (
+                <button
+                  key={h.id}
+                  type="button"
+                  onClick={() => onContinueAsHeir(h.id)}
+                  className="flex flex-col items-start border border-[#262632] bg-[#18181f] p-2.5 text-left hover:border-[#c8963e]"
+                >
+                  <span className="truncate text-xs font-semibold text-[#ecebe4]">{h.name}</span>
+                  <span className="text-[10px] text-[#9896a3]">
+                    {h.role} · {h.age}y
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="mt-5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <button
+            type="button"
+            onClick={onSameTimeline}
+            className="h-11 border border-[#c8963e] bg-[#211a10] text-xs font-semibold text-[#d8d4c8] hover:bg-[#2d2316]"
+          >
+            Same Timeline (+5–10 yrs)
+          </button>
+          <button
+            type="button"
+            onClick={onWipeNewCity}
+            className="flex h-11 items-center justify-center gap-1.5 border border-[#d8d4c8] bg-[#d8d4c8] text-xs font-semibold text-[#0a0a0c] hover:bg-[#ecebe4]"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            New Timeline (Fresh Seed)
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

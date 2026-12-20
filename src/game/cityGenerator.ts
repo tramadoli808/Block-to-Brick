@@ -97,13 +97,7 @@ function fbm2d(seed: number, x: number, y: number): number {
   );
 }
 
-function clamp(v: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, v));
-}
-
-function pick<T>(arr: T[], rng: () => number): T {
-  return arr[Math.floor(rng() * arr.length)];
-}
+import { clamp, pick } from './utils';
 
 function shuffle<T>(arr: T[], rng: () => number): T[] {
   const copy = [...arr];

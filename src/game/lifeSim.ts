@@ -12,13 +12,8 @@ import type {
   SkillKey,
 } from './types';
 
-function clamp(v: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, v));
-}
-
-function uid(prefix: string): string {
-  return `${prefix}_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
-}
+import { killNpc } from './mortality';
+import { clamp, cloneGameState, uid } from './utils';
 
 export function defaultSkills(): Record<SkillKey, number> {
   return { tech: 8, business: 8, music: 8, law: 5, street: 12 };
@@ -194,26 +189,21 @@ export function tickAgingBillsAndHealth(
       if (npc.age >= 68) {
         const deathChance = clamp((npc.age - 66) * 0.032, 0.04, 0.45);
         if (rng() < deathChance) {
-          npc.alive = false;
-          npc.hp = 0;
-          npc.married = false;
-          npc.engaged = false;
-          if (p.partnerNpcId === npc.id) p.partnerNpcId = null;
-          if (npc.group === 'family' || npc.group === 'partner') {
-            p.stress = clamp(p.stress + 24, 0, 100);
-          }
-          addFeed({
-            category: 'milestone',
-            location: 'Memorial',
-            title: `${npc.name} Passed Away`,
-            body: `${npc.role} passed peacefully at age ${npc.age}. People dropped flowers outside the stoop.`,
-            speakerName: npc.name,
-            speakerId: npc.id,
-            deltas: [{ label: `age ${npc.age}`, tone: 'neutral' }],
-          });
-          if (npc.group === 'family' || npc.group === 'partner') {
-            addBanner({ title: 'Family Loss', detail: `${npc.name} passed (${npc.age})`, tone: 'brick' });
-          }
+          killNpc(
+            state,
+            npc,
+            {
+              cause: `Passed peacefully at age ${npc.age}.`,
+              title: `${npc.name} Passed Away`,
+              body: `${npc.role} passed peacefully at age ${npc.age}. People dropped flowers outside the stoop.`,
+              location: 'Memorial',
+              category: 'milestone',
+              deltaLabel: `age ${npc.age}`,
+              deltaTone: 'neutral',
+            },
+            addFeed,
+            addBanner
+          );
         }
       }
     }
@@ -506,16 +496,25 @@ export function tickAgingBillsAndHealth(
           deltas: [{ label: 'car impounded', tone: 'neg' }],
         });
       } else {
-        p.hp = clamp(p.hp - 12, 1, p.maxHp);
-        p.bruises = Math.min(3, p.bruises + 1);
-        p.stress = clamp(p.stress + 14, 0, 100);
+        const heavyDebt = (p.loanDebt ?? 0) >= 3000 || (p.debtMonths ?? 0) >= 8;
+        const dmg = heavyDebt ? 28 : 14;
+        p.hp = clamp(p.hp - dmg, 0, p.maxHp);
+        p.bruises = Math.min(3, p.bruises + (heavyDebt ? 2 : 1));
+        p.stress = clamp(p.stress + (heavyDebt ? 20 : 14), 0, 100);
         addFeed({
           category: 'conflict',
           location: 'Sidewalk Outside Home',
-          title: 'Debt Collectors Sent Muscle',
-          body: `Two heavies caught you by the stairs over $${p.loanDebt} unpaid debt and roughed up your ribs.`,
-          deltas: [{ label: '-12 hp', tone: 'neg' }, { label: '+14 stress', tone: 'neutral' }],
+          title: heavyDebt ? 'Debt Collectors Hit Hard' : 'Debt Collectors Sent Muscle',
+          body: heavyDebt
+            ? `Enforcers cornered you over $${p.loanDebt} overdue debt and didn’t hold back.`
+            : `Two heavies caught you by the stairs over $${p.loanDebt} unpaid debt and roughed up your ribs.`,
+          deltas: [{ label: `-${dmg} hp`, tone: 'neg' }, { label: heavyDebt ? 'lethal debt' : '+14 stress', tone: heavyDebt ? 'heat' : 'neutral' }],
         });
+        if (p.hp <= 0) {
+          p.dead = true;
+          p.causeOfDeath = 'Killed by debt collector muscle over unpaid loans.';
+          return;
+        }
       }
     }
   }
@@ -529,8 +528,14 @@ export function tickAgingBillsAndHealth(
         p.conditions = p.conditions!.filter((c) => c.id !== cond.id);
       }
     } else if (cond.id === 'flu') {
-      p.hp = clamp(p.hp - (cond.treated ? 2 : 6), 1, p.maxHp);
+      const canTurnFatal = !cond.treated && (p.food < 30 || p.hp <= 15);
+      p.hp = clamp(p.hp - (cond.treated ? 2 : canTurnFatal ? 9 : 6), canTurnFatal ? 0 : 1, p.maxHp);
       p.food = clamp(p.food - 4, 0, 100);
+      if (p.hp <= 0) {
+        p.dead = true;
+        p.causeOfDeath = 'Died of untreated pneumonia & exhaustion.';
+        return;
+      }
       if (cond.monthsActive >= (cond.treated ? 2 : 4)) {
         p.conditions = p.conditions!.filter((c) => c.id !== cond.id);
       }
@@ -546,7 +551,12 @@ export function tickAgingBillsAndHealth(
       p.stress = clamp(p.stress + (cond.treated ? 2 : 8), 0, 100);
     } else if (cond.id === 'hypertension') {
       if (p.stress >= 55 && !cond.treated) {
-        p.hp = clamp(p.hp - 5, 1, p.maxHp);
+        p.hp = clamp(p.hp - 7, 0, p.maxHp);
+        if (p.hp <= 0) {
+          p.dead = true;
+          p.causeOfDeath = 'Fatal heart attack from untreated high blood pressure.';
+          return;
+        }
       }
     }
   }
@@ -594,7 +604,7 @@ export function enrollProgram(
   prev: GameState,
   programId: Exclude<EducationLevel, 'none'>
 ): { state: GameState; ok: boolean; msg: string } {
-  const next = structuredClone(prev);
+  const next = cloneGameState(prev);
   ensureLifeFields(next);
   const p = next.player;
   if (next.prison) return { state: prev, ok: false, msg: 'Cannot enroll while locked up.' };
@@ -631,7 +641,7 @@ export function enrollProgram(
 }
 
 export function practiceSkill(prev: GameState, key: SkillKey): { state: GameState; ok: boolean; msg: string } {
-  const next = structuredClone(prev);
+  const next = cloneGameState(prev);
   ensureLifeFields(next);
   const p = next.player;
   if (next.prison && key !== 'law' && key !== 'street') {
@@ -668,7 +678,7 @@ export function takeOrPayLoan(
   mode: 'borrow' | 'repay',
   amount: number
 ): { state: GameState; ok: boolean; msg: string } {
-  const next = structuredClone(prev);
+  const next = cloneGameState(prev);
   ensureLifeFields(next);
   const p = next.player;
   if (next.prison) return { state: prev, ok: false, msg: 'No bank loans inside county.' };
@@ -720,7 +730,7 @@ export function sellProperty(prev: GameState, tileId: string): { state: GameStat
   if (prev.prison) return { state: prev, ok: false, msg: 'Cannot sell deeds from county.' };
   const prop = prev.properties.find((x) => x.tileId === tileId);
   if (!prop) return { state: prev, ok: false, msg: 'Property not owned.' };
-  const next = structuredClone(prev);
+  const next = cloneGameState(prev, { tiles: true });
   ensureLifeFields(next);
   const p = next.player;
   const bizBonus = clamp((p.skills?.business ?? 8) * 0.0025, 0, 0.2);
@@ -775,7 +785,7 @@ export function rentResidentialProperty(prev: GameState, tileId: string): { stat
   if (prev.player.cash + prev.player.bank < leaseUpfront) {
     return { state: prev, ok: false, msg: `Need $${leaseUpfront} lease move-in deposit.` };
   }
-  const next = structuredClone(prev);
+  const next = cloneGameState(prev, { tiles: true });
   ensureLifeFields(next);
   const p = next.player;
   const fromBank = Math.min(p.bank, leaseUpfront);
@@ -819,7 +829,7 @@ export function launderCash(
   const wash = Math.min(amount, p.cash);
   if (wash < 40) return { state: prev, ok: false, msg: 'Need at least $40 street cash to wash.' };
 
-  const next = structuredClone(prev);
+  const next = cloneGameState(prev);
   ensureLifeFields(next);
   const np = next.player;
   const bizCutReduction = Math.min(0.11, (np.skills?.business ?? 0) * 0.0014);
@@ -847,7 +857,7 @@ export function launderCash(
 
 export function expungeRecord(prev: GameState): { state: GameState; ok: boolean; msg: string } {
   if (prev.prison) return { state: prev, ok: false, msg: 'File an appeal from County Pod first.' };
-  const next = structuredClone(prev);
+  const next = cloneGameState(prev);
   ensureLifeFields(next);
   const p = next.player;
   if ((p.criminalRecord?.length ?? 0) === 0) {
@@ -880,7 +890,7 @@ export function expungeRecord(prev: GameState): { state: GameState; ok: boolean;
 
 export function treatCondition(prev: GameState, condId: HealthConditionId): { state: GameState; ok: boolean; msg: string } {
   if (prev.prison) return { state: prev, ok: false, msg: 'Use County Infirmary inside Pod B.' };
-  const next = structuredClone(prev);
+  const next = cloneGameState(prev);
   ensureLifeFields(next);
   const p = next.player;
   const cond = p.conditions!.find((c) => c.id === condId);

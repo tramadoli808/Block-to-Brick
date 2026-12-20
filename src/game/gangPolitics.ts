@@ -28,13 +28,7 @@ import type {
 type FeedAddFn = (entry: Omit<FeedEntry, 'id' | 'turn' | 'month' | 'year'>) => void;
 type BannerAddFn = (banner: Omit<MilestoneBanner, 'id'>) => void;
 
-function clamp(v: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, v));
-}
-
-function pick<T>(arr: T[], rng: () => number): T {
-  return arr[Math.floor(rng() * arr.length)];
-}
+import { clamp, cloneGameState, pick } from './utils';
 
 function makeDeterministicId(prefix: string, seed: number, turn: number, seq: number): string {
   return `${prefix}_${(seed >>> 0).toString(36)}_${turn}_${seq}`;
@@ -476,7 +470,7 @@ export function foundPlayerGang(
     return { state: prev, ok: false, msg: `Need $${foundCost} cash for paint, burner phones, and corner buy-in.` };
   }
 
-  const next = structuredClone(prev);
+  const next = cloneGameState(prev, { tiles: true });
   const rng = () => Math.random();
   const existingTags = new Set(next.gangs.map((g) => g.tag.toUpperCase()));
   const cleanTag = (opts.tag?.trim().toUpperCase() || makeTag(cleanName, existingTags, next.gangs.length + 1)).slice(0, 4);

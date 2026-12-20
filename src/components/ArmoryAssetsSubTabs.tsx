@@ -1,0 +1,386 @@
+import React from 'react';
+import { Car } from 'lucide-react';
+import { VEHICLE_CATALOG, WEAPON_CATALOG } from '../game/data';
+import {
+  buyVehicle,
+  buyWeapon,
+  clamp,
+  getKarmaPrice,
+  reloadWeapon,
+  repairVehicle,
+  repairWeapon,
+  sellVehicle,
+  sellWeapon,
+  setCarryWeapon,
+} from '../game/engine';
+import { playSfx } from '../game/audio';
+import type { GameState, Tile, WeaponInstance } from '../game/types';
+
+interface ArmorySubTabProps {
+  state: GameState;
+  carryWeapon: WeaponInstance | null;
+  onSetState: React.Dispatch<React.SetStateAction<GameState>>;
+  onToast: (msg: string) => void;
+}
+
+export const ArmorySubTab: React.FC<ArmorySubTabProps> = ({
+  state,
+  carryWeapon,
+  onSetState,
+  onToast,
+}) => (
+  <div className="space-y-4">
+    <section className="space-y-2.5 border border-[#262632] bg-[#111115] p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-xs font-semibold text-[#ecebe4]">Active Carry Slot vs Home Stash</h3>
+        <span className="text-[10px] text-[#d96363]">
+          {carryWeapon?.illegal ? 'Warning: illegal item in Carry — seized on police sweep!' : 'Carry slot clean'}
+        </span>
+      </div>
+      {state.player.weapons.length === 0 ? (
+        <p className="text-xs text-[#9896a3]">No weapons owned yet. Browse Goldline Pawn or the Back-Alley Plug below.</p>
+      ) : (
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          {state.player.weapons.map((w) => {
+            const carried = state.player.carryWeaponId === w.id;
+            const dur = w.durability ?? 100;
+            const repFee = getKarmaPrice(Math.max(15, Math.round((100 - dur) * 0.45)), state.player.karma ?? 0, 'clean');
+            return (
+              <div key={w.id} className={`border p-3 text-xs ${carried ? 'border-[#d6a754] bg-[#1d1810]' : 'border-[#262632] bg-[#0a0a0c]'}`}>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-[#ecebe4]">{w.name}</span>
+                  <span className="text-[10px] uppercase text-[#d6a754]">{carried ? 'CARRY' : 'STASH'}</span>
+                </div>
+                <p className="mt-0.5 text-[10px] text-[#9896a3] tabular-nums">
+                  DMG {w.damage} · {w.maxAmmo > 0 ? `Ammo ${w.ammo}/${w.maxAmmo}` : 'Melee'} · Cond{' '}
+                  <span className={dur < 30 ? 'font-semibold text-[#d96363]' : dur < 65 ? 'text-[#c8963e]' : 'text-[#4fb477]'}>
+                    {dur}%{dur < 30 ? ' (Jam risk)' : ''}
+                  </span>
+                </p>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSetState((p) => setCarryWeapon(p, carried ? null : w.id));
+                      playSfx('metal', state.settings.muted);
+                    }}
+                    className="h-7 border border-[#262632] bg-[#18181f] px-2 text-[10px] text-[#ecebe4]"
+                  >
+                    {carried ? 'Move to Stash' : 'Equip Carry'}
+                  </button>
+                  {w.maxAmmo > 0 && w.ammo < w.maxAmmo && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const r = reloadWeapon(state, w.id);
+                        onSetState(r.state);
+                        onToast(r.msg);
+                        playSfx(r.ok ? 'reload' : 'click', state.settings.muted);
+                      }}
+                      className="h-7 border border-[#4a7ba7] bg-[#141d26] px-2 text-[10px] text-[#6fa2d4]"
+                    >
+                      Reload (${w.ammoCost})
+                    </button>
+                  )}
+                  {dur < 100 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const r = repairWeapon(state, w.id);
+                        onSetState(r.state);
+                        onToast(r.msg);
+                        playSfx(r.ok ? 'metal' : 'click', state.settings.muted);
+                      }}
+                      className="h-7 border border-[#c8963e] bg-[#211a10] px-2 text-[10px] text-[#d6a754]"
+                    >
+                      Repair (${repFee})
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSetState((p) => sellWeapon(p, w.id));
+                      playSfx('coin', state.settings.muted);
+                    }}
+                    className="h-7 border border-[#2e8b57] bg-[#132118] px-2 text-[10px] text-[#4fb477]"
+                  >
+                    Sell (${Math.max(10, Math.round(w.resale * clamp(dur / 100, 0.35, 1)))})
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </section>
+
+    <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+      {(['pawn', 'plug'] as const).map((src) => (
+        <section key={src} className="space-y-2 border border-[#262632] bg-[#111115] p-4">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className={`text-xs font-semibold ${src === 'plug' ? 'text-[#d96363]' : 'text-[#d6a754]'}`}>
+              {src === 'plug' ? 'Back-Alley Plug (Illegal Firearms)' : 'Goldline Pawn Shop (Counter Melee)'}
+            </h3>
+            {src === 'plug' && (state.player.karma ?? 0) <= -25 && <span className="text-[10px] text-[#4fb477]">-15% Rep</span>}
+          </div>
+          <div className="space-y-1.5">
+            {WEAPON_CATALOG.filter((w) => w.source === src).map((def) => {
+              const price = getKarmaPrice(def.price, state.player.karma ?? 0, src === 'plug' ? 'plug' : 'clean');
+              return (
+                <div key={def.id} className="flex items-center justify-between gap-2 border border-[#262632] bg-[#0a0a0c] p-2.5 text-xs">
+                  <div className="min-w-0">
+                    <div className="font-semibold text-[#ecebe4]">{def.name}</div>
+                    <div className="truncate text-[10px] text-[#9896a3]">
+                      DMG {def.damage}
+                      {def.maxAmmo > 0 ? ` · ${def.maxAmmo}rd` : ''} · {def.blurb}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const r = buyWeapon(state, def.id);
+                      onSetState(r.state);
+                      onToast(r.msg);
+                      playSfx(r.ok ? 'metal' : 'click', state.settings.muted);
+                    }}
+                    className="h-8 shrink-0 border border-[#d8d4c8] bg-[#18181f] px-2.5 text-[11px] font-semibold text-[#ecebe4] tabular-nums"
+                  >
+                    ${price}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      ))}
+    </div>
+  </div>
+);
+
+interface AssetsSubTabProps {
+  state: GameState;
+  totalMonthlyRent: number;
+  onSetState: React.Dispatch<React.SetStateAction<GameState>>;
+  onToast: (msg: string) => void;
+  onReclaimImpound: (vehicleId: string) => void;
+  onTuneVehicle: (vehicleId: string) => void;
+  onLaunderCash: (amount: number) => void;
+  onToggleFront: (tileId: string) => void;
+  onMoveHome: (tile: Tile) => void;
+  onUpgradeProperty: (tileId: string) => void;
+  onSellProperty: (tileId: string) => void;
+}
+
+export const AssetsSubTab: React.FC<AssetsSubTabProps> = ({
+  state,
+  totalMonthlyRent,
+  onSetState,
+  onToast,
+  onReclaimImpound,
+  onTuneVehicle,
+  onLaunderCash,
+  onToggleFront,
+  onMoveHome,
+  onUpgradeProperty,
+  onSellProperty,
+}) => (
+  <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+    <section className="space-y-2.5 border border-[#262632] bg-[#111115] p-4">
+      <h3 className="flex items-center gap-1.5 text-xs font-semibold text-[#ecebe4]">
+        <Car className="h-4 w-4 text-[#6fa2d4]" /> Owned Vehicles
+      </h3>
+      {state.player.vehicles.length === 0 ? (
+        <p className="text-xs text-[#9896a3]">No whips parked yet. Buy one from Main St Auto below.</p>
+      ) : (
+        <div className="space-y-1.5">
+          {state.player.vehicles.map((v) => {
+            const active = state.player.activeVehicleId === v.id && !v.impounded;
+            const cond = v.condition ?? 100;
+            const tune = v.tuneLevel ?? 0;
+            const repCost = Math.max(25, Math.round((100 - cond) * 0.95));
+            return (
+              <div
+                key={v.id}
+                className={`flex flex-wrap items-center justify-between gap-2 border p-2.5 text-xs ${
+                  v.impounded ? 'border-[#b23a3a] bg-[#1b1111]' : active ? 'border-[#6fa2d4] bg-[#141d26]' : 'border-[#262632] bg-[#0a0a0c]'
+                }`}
+              >
+                <div>
+                  <div className="flex flex-wrap items-center gap-1.5 font-semibold text-[#ecebe4]">
+                    <span>{v.name}</span>
+                    {tune > 0 && <span className="text-[10px] text-[#d6a754]">[Stage {tune}]</span>}
+                    {v.impounded && <span className="text-[10px] font-semibold text-[#d96363]">[IMPOUNDED]</span>}
+                  </div>
+                  <div className="text-[10px] text-[#9896a3] tabular-nums">
+                    +{v.escapeBonus}% escape · +{v.cloutBonus} clout · Cond{' '}
+                    <span className={cond <= 20 ? 'font-semibold text-[#d96363]' : cond < 45 ? 'text-[#d96363]' : 'text-[#4fb477]'}>
+                      {cond}%{cond <= 20 && !v.impounded ? ' (Crash risk!)' : ''}
+                    </span>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {v.impounded ? (
+                    <button
+                      type="button"
+                      onClick={() => onReclaimImpound(v.id)}
+                      className="h-7 border border-[#d96363] bg-[#2a1515] px-2 text-[10px] font-semibold text-[#ecebe4]"
+                    >
+                      Reclaim $240
+                    </button>
+                  ) : (
+                    <>
+                      {!active && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onSetState((p) => ({
+                              ...p,
+                              player: { ...p.player, activeVehicleId: v.id, hasCar: true },
+                            }))
+                          }
+                          className="h-7 border border-[#262632] bg-[#18181f] px-2 text-[10px] text-[#ecebe4]"
+                        >
+                          Drive
+                        </button>
+                      )}
+                      {cond < 100 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const r = repairVehicle(state, v.id);
+                            onSetState(r.state);
+                            onToast(r.msg);
+                            playSfx(r.ok ? 'coin' : 'click', state.settings.muted);
+                          }}
+                          className="h-7 border border-[#c8963e] bg-[#211a10] px-2 text-[10px] text-[#d6a754]"
+                        >
+                          Fix ${repCost}
+                        </button>
+                      )}
+                      {tune < 2 && (
+                        <button
+                          type="button"
+                          onClick={() => onTuneVehicle(v.id)}
+                          className="h-7 border border-[#4a7ba7] bg-[#141d26] px-2 text-[10px] text-[#6fa2d4]"
+                        >
+                          Tune S{tune + 1} ($220)
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSetState((p) => sellVehicle(p, v.id));
+                          playSfx('coin', state.settings.muted);
+                        }}
+                        className="h-7 border border-[#2e8b57] bg-[#132118] px-2 text-[10px] text-[#4fb477]"
+                      >
+                        Sell ${Math.max(50, Math.round(v.value * clamp(cond / 100, 0.4, 1)))}
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="space-y-1.5 border-t border-[#262632] pt-3">
+        <div className="text-[11px] font-semibold text-[#d8d4c8]">Main St Auto Lot</div>
+        {VEHICLE_CATALOG.map((def) => (
+          <div key={def.id} className="flex items-center justify-between gap-2 border border-[#262632] bg-[#0a0a0c] p-2 text-xs">
+            <div className="min-w-0">
+              <div className="font-semibold text-[#ecebe4]">{def.name}</div>
+              <div className="truncate text-[10px] text-[#9896a3]">{def.blurb}</div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const r = buyVehicle(state, def.id);
+                onSetState(r.state);
+                onToast(r.msg);
+                playSfx(r.ok ? 'coin' : 'click', state.settings.muted);
+              }}
+              className="h-8 shrink-0 border border-[#6fa2d4] bg-[#141d26] px-2.5 text-[11px] text-[#ecebe4] tabular-nums"
+            >
+              ${def.price}
+            </button>
+          </div>
+        ))}
+      </div>
+    </section>
+
+    <div className="flex flex-col gap-4">
+      <section className="space-y-2 border border-[#262632] bg-[#111115] p-4">
+        <div className="flex items-center justify-between">
+          <h3 className="text-xs font-semibold text-[#ecebe4]">Bank &amp; Cash Summary</h3>
+          <span className="text-[10px] text-[#6fa2d4] tabular-nums">
+            APY {state.city.bankApyPct}%/mo
+            {state.properties.some((pr) => pr.isFront) && ' · Clean Fronts Active'}
+          </span>
+        </div>
+        <div className="grid grid-cols-2 gap-2 text-xs tabular-nums">
+          <div className="border border-[#262632] bg-[#0a0a0c] p-2.5">
+            <div className="text-[10px] text-[#9896a3]">Street Cash</div>
+            <div className="font-semibold text-[#4fb477]">${state.player.cash}</div>
+          </div>
+          <div className="border border-[#262632] bg-[#0a0a0c] p-2.5">
+            <div className="text-[10px] text-[#9896a3]">First Civic Bank</div>
+            <div className="font-semibold text-[#6fa2d4]">${state.player.bank}</div>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => onLaunderCash(150)}
+          className="h-8 w-full border border-[#4a7ba7] bg-[#141d26] text-[10px] font-medium text-[#ecebe4]"
+        >
+          Launder $150 Street Cash (Laundromat / Business Front)
+        </button>
+      </section>
+
+      <section className="space-y-2 border border-[#262632] bg-[#111115] p-4">
+        <div className="flex items-center justify-between">
+          <h3 className="text-xs font-semibold text-[#ecebe4]">Properties &amp; Business Fronts</h3>
+          <span className="text-xs text-[#4fb477] tabular-nums">+${totalMonthlyRent}/mo</span>
+        </div>
+        {state.properties.length === 0 ? (
+          <p className="text-xs text-[#9896a3]">Buy affordable blocks on the Map tab to build passive income.</p>
+        ) : (
+          <div className="divide-y divide-[#262632]">
+            {state.properties.map((pr) => {
+              const tile = state.tiles.find((t) => t.id === pr.tileId);
+              return (
+                <div key={pr.tileId} className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs">
+                  <span className="text-[#ecebe4]">
+                    {pr.label} <span className="text-[10px] text-[#c8963e]">L{pr.upgradeLevel}</span>
+                    {pr.isFront && <span className="ml-1.5 text-[10px] text-[#6fa2d4]">[Front]</span>}
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {!pr.isFront && (
+                      <button type="button" onClick={() => onToggleFront(pr.tileId)} className="h-7 border border-[#4a7ba7] bg-[#141d26] px-2 text-[10px] text-[#6fa2d4]">
+                        Front $180
+                      </button>
+                    )}
+                    {tile && !tile.isHome && (
+                      <button type="button" onClick={() => onMoveHome(tile)} className="h-7 border border-[#4fb477] bg-[#132118] px-2 text-[10px] text-[#ecebe4]">
+                        Move Home
+                      </button>
+                    )}
+                    {pr.upgradeLevel < 3 && (
+                      <button type="button" onClick={() => onUpgradeProperty(pr.tileId)} className="h-7 border border-[#c8963e] bg-[#211a10] px-2 text-[10px] text-[#d8d4c8]">
+                        +L{pr.upgradeLevel + 1} (${(pr.upgradeLevel + 1) * 180})
+                      </button>
+                    )}
+                    <button type="button" onClick={() => onSellProperty(pr.tileId)} className="h-7 border border-[#5a2828] bg-[#1a1111] px-2 text-[10px] text-[#e08282]">
+                      Sell
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+    </div>
+  </div>
+);

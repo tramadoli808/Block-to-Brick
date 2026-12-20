@@ -1,0 +1,456 @@
+export type TimeOfDay = 'day' | 'dusk' | 'night';
+
+interface SkyPalette {
+  /** Top-to-bottom stepped pixel sky bands. */
+  bands: string[];
+  horizonGlow: string;
+  cloudTop: string;
+  cloudMid: string;
+  cloudShade: string;
+  skylineFar: string;
+  skylineNear: string;
+  windowWarm: string;
+  windowCool: string;
+  windowChance: number;
+  starAlpha: number;
+  tintColor: string;
+  vignetteColor: string;
+}
+
+const PALETTES: Record<TimeOfDay, SkyPalette> = {
+  day: {
+    bands: ['#1b4d82', '#2663a1', '#387ec0', '#5aa0d6', '#8ec2e6', '#c5e0f0'],
+    horizonGlow: 'rgba(255, 244, 210, 0.24)',
+    cloudTop: '#f7f9fc',
+    cloudMid: '#dce7f2',
+    cloudShade: '#9ab7d4',
+    skylineFar: '#263a52',
+    skylineNear: '#172334',
+    windowWarm: '#dbefff',
+    windowCool: '#8ec4e8',
+    windowChance: 0.16,
+    starAlpha: 0,
+    tintColor: 'rgba(255, 248, 224, 0.03)',
+    vignetteColor: 'rgba(18, 34, 56, 0.18)',
+  },
+  dusk: {
+    bands: ['#1a1030', '#311a47', '#5d2652', '#9c3e4d', '#d46b42', '#f0a657'],
+    horizonGlow: 'rgba(255, 198, 102, 0.30)',
+    cloudTop: '#ffd194',
+    cloudMid: '#d97654',
+    cloudShade: '#54264a',
+    skylineFar: '#26142e',
+    skylineNear: '#140b1a',
+    windowWarm: '#ffd275',
+    windowCool: '#ff9666',
+    windowChance: 0.42,
+    starAlpha: 0.48,
+    tintColor: 'rgba(232, 112, 54, 0.10)',
+    vignetteColor: 'rgba(22, 8, 28, 0.34)',
+  },
+  night: {
+    bands: ['#05060f', '#090b1a', '#0d1229', '#131a38', '#1b2247', '#26294f'],
+    horizonGlow: 'rgba(116, 88, 168, 0.16)',
+    cloudTop: '#262e54',
+    cloudMid: '#181e3b',
+    cloudShade: '#0d1124',
+    skylineFar: '#0b0e1f',
+    skylineNear: '#060710',
+    windowWarm: '#ffd478',
+    windowCool: '#6ed0f6',
+    windowChance: 0.56,
+    starAlpha: 0.95,
+    tintColor: 'rgba(14, 24, 62, 0.22)',
+    vignetteColor: 'rgba(4, 6, 16, 0.46)',
+  },
+};
+
+const PIX = 4; // Logical pixel block size for crisp retro look
+
+interface StarDef {
+  nx: number;
+  ny: number;
+  big: boolean;
+  phase: number;
+  tint: string;
+}
+
+interface CloudDef {
+  nx: number;
+  ny: number;
+  speed: number;
+  pattern: string[];
+}
+
+interface BuildingDef {
+  nx: number;
+  wPx: number;
+  hPx: number;
+  spire: boolean;
+  layer: 0 | 1;
+  seed: number;
+}
+
+function hash01(n: number): number {
+  const x = Math.sin(n * 127.1 + 311.7) * 43758.5453123;
+  return x - Math.floor(x);
+}
+
+const STARS: StarDef[] = Array.from({ length: 68 }, (_, i) => ({
+  nx: hash01(i * 3.1 + 1),
+  ny: hash01(i * 7.3 + 2) * 0.58,
+  big: hash01(i * 11.7 + 3) > 0.84,
+  phase: hash01(i * 5.9 + 4) * Math.PI * 2,
+  tint: i % 9 === 0 ? '#ffdca8' : i % 7 === 0 ? '#b8dcff' : '#ffffff',
+}));
+
+const CLOUDS: CloudDef[] = [
+  {
+    nx: 0.08,
+    ny: 0.14,
+    speed: 0.0000045,
+    pattern: [
+      '....111111......',
+      '..11111111111...',
+      '.11112222111111.',
+      '1122222222222211',
+      '.33333333333333.',
+    ],
+  },
+  {
+    nx: 0.42,
+    ny: 0.22,
+    speed: 0.0000032,
+    pattern: [
+      '......11111.....',
+      '...1111111111...',
+      '.11112222221111.',
+      '1122222222222221',
+      '..333333333333..',
+    ],
+  },
+  {
+    nx: 0.76,
+    ny: 0.11,
+    speed: 0.0000055,
+    pattern: [
+      '...11111....',
+      '.111111111..',
+      '11222222211.',
+      '.333333333..',
+    ],
+  },
+  {
+    nx: 0.25,
+    ny: 0.34,
+    speed: 0.0000024,
+    pattern: [
+      '....11111111....',
+      '.1111222222111..',
+      '112222222222221.',
+      '.3333333333333..',
+    ],
+  },
+  {
+    nx: 0.68,
+    ny: 0.3,
+    speed: 0.0000028,
+    pattern: [
+      '..11111111..',
+      '111222222111',
+      '.3333333333.',
+    ],
+  },
+];
+
+// Deterministic skyline silhouette spanning 0..1.5 so parallax wrapping stays seamless
+const SKYLINE: BuildingDef[] = (() => {
+  const arr: BuildingDef[] = [];
+  for (let layer: 0 | 1 = 0; layer <= 1; layer = (layer + 1) as 0 | 1) {
+    let x = -0.15;
+    let idx = layer * 100;
+    while (x < 1.35) {
+      const wPx = Math.round(5 + hash01(idx * 1.9) * (layer === 0 ? 11 : 8));
+      const hPx = Math.round((layer === 0 ? 12 : 7) + hash01(idx * 4.3) * (layer === 0 ? 22 : 14));
+      arr.push({
+        nx: x,
+        wPx,
+        hPx,
+        spire: hash01(idx * 8.1) > 0.78,
+        layer,
+        seed: idx,
+      });
+      x += (wPx * PIX) / 960 + 0.004 + hash01(idx * 2.7) * 0.012;
+      idx++;
+    }
+  }
+  return arr;
+})();
+
+const SKY_CACHE: {
+  key: string;
+  canvas: HTMLCanvasElement | null;
+} = {
+  key: '',
+  canvas: null,
+};
+
+function getOrBuildSkyBackdrop(w: number, h: number, timeOfDay: TimeOfDay): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  const cw = Math.max(1, Math.ceil(w / PIX));
+  const ch = Math.max(1, Math.ceil(h / PIX));
+  const key = `${timeOfDay}:${cw}:${ch}`;
+  if (SKY_CACHE.key === key && SKY_CACHE.canvas) return SKY_CACHE.canvas;
+
+  const off = document.createElement('canvas');
+  off.width = cw;
+  off.height = ch;
+  const octx = off.getContext('2d');
+  if (!octx) return null;
+
+  const pal = PALETTES[timeOfDay];
+  const bands = pal.bands;
+  const skyHeight = Math.ceil(ch * 0.88);
+  const bandH = skyHeight / bands.length;
+
+  // Draw crisp stepped bands with 2px Bayer checkerboard dither borders
+  for (let y = 0; y < ch; y++) {
+    const f = Math.min(bands.length - 0.001, y / Math.max(1, bandH));
+    const idx = Math.floor(f);
+    const nextIdx = Math.min(bands.length - 1, idx + 1);
+    const frac = f - idx;
+
+    octx.fillStyle = bands[idx];
+    octx.fillRect(0, y, cw, 1);
+
+    if (nextIdx !== idx && frac > 0.72) {
+      octx.fillStyle = bands[nextIdx];
+      const dense = frac > 0.86;
+      for (let x = 0; x < cw; x++) {
+        if (dense ? (x + y) % 2 === 0 : x % 2 === 0 && y % 2 === 0) {
+          octx.fillRect(x, y, 1, 1);
+        }
+      }
+    }
+  }
+
+  // Subtle dark lower ground base under the isometric city diamond
+  octx.fillStyle = timeOfDay === 'day' ? '#172334' : timeOfDay === 'dusk' ? '#140b1a' : '#060710';
+  octx.fillRect(0, skyHeight, cw, ch - skyHeight);
+
+  SKY_CACHE.key = key;
+  SKY_CACHE.canvas = off;
+  return off;
+}
+
+function drawPixelDisc(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  rPx: number,
+  color: string,
+  stripeBottom?: string
+): void {
+  const gx = Math.round(cx / PIX) * PIX;
+  const gy = Math.round(cy / PIX) * PIX;
+  for (let dy = -rPx; dy <= rPx; dy++) {
+    for (let dx = -rPx; dx <= rPx; dx++) {
+      if (dx * dx + dy * dy <= rPx * rPx + rPx * 0.3) {
+        if (stripeBottom && dy >= 1 && dy % 2 === 0) continue; // Classic pixel sunset cutout stripes
+        ctx.fillStyle = stripeBottom && dy >= 0 ? stripeBottom : color;
+        ctx.fillRect(gx + dx * PIX, gy + dy * PIX, PIX, PIX);
+      }
+    }
+  }
+}
+
+export function drawPixelSkybox(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  timeOfDay: TimeOfDay,
+  now: number,
+  camX: number,
+  camY: number
+): void {
+  const pal = PALETTES[timeOfDay];
+
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+
+  // 1. Cached stepped & Bayer-dithered pixel sky bands
+  const backdrop = getOrBuildSkyBackdrop(width, height, timeOfDay);
+  if (backdrop) {
+    ctx.drawImage(backdrop, 0, 0, width, height);
+  } else {
+    ctx.fillStyle = pal.bands[0];
+    ctx.fillRect(0, 0, width, height);
+  }
+
+  // 2. Twinkling pixel stars (night & high dusk sky)
+  if (pal.starAlpha > 0) {
+    for (const s of STARS) {
+      const twinkle = 0.45 + 0.55 * Math.sin(now * 0.0022 + s.phase);
+      const alpha = pal.starAlpha * twinkle;
+      if (alpha < 0.14) continue;
+      const sx = Math.round(((s.nx * width + (camX * 0.015) % width) + width) % width / PIX) * PIX;
+      const sy = Math.round((s.ny * height) / PIX) * PIX;
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = s.tint;
+      ctx.fillRect(sx, sy, PIX, PIX);
+      if (s.big && twinkle > 0.72) {
+        // Cross sparkle pixels
+        ctx.globalAlpha = alpha * 0.5;
+        ctx.fillRect(sx - PIX, sy, PIX, PIX);
+        ctx.fillRect(sx + PIX, sy, PIX, PIX);
+        ctx.fillRect(sx, sy - PIX, PIX, PIX);
+        ctx.fillRect(sx, sy + PIX, PIX, PIX);
+      }
+    }
+    ctx.globalAlpha = 1;
+
+    // Occasional pixel shooting star at night
+    if (timeOfDay === 'night') {
+      const cycle = (now * 0.00018) % 1;
+      if (cycle < 0.12) {
+        const t = cycle / 0.12;
+        const sx = Math.round((width * (0.18 + t * 0.42)) / PIX) * PIX;
+        const sy = Math.round((height * (0.08 + t * 0.2)) / PIX) * PIX;
+        for (let k = 0; k < 5; k++) {
+          ctx.globalAlpha = (1 - k / 5) * (1 - t * 0.85);
+          ctx.fillStyle = k === 0 ? '#ffffff' : '#9ad0ff';
+          ctx.fillRect(sx - k * PIX * 2, sy - k * PIX, PIX, PIX);
+        }
+        ctx.globalAlpha = 1;
+      }
+    }
+  }
+
+  // 3. Celestial body (stepped pixel sun / striped sunset sun / crescent pixel moon)
+  const bodyX = timeOfDay === 'day' ? width * 0.82 : timeOfDay === 'dusk' ? width * 0.52 : width * 0.79;
+  const bodyY = timeOfDay === 'day' ? height * 0.19 : timeOfDay === 'dusk' ? height * 0.62 : height * 0.17;
+
+  // Stepped pixel glow halo around celestial body
+  const haloR = timeOfDay === 'dusk' ? 12 : 9;
+  ctx.fillStyle =
+    timeOfDay === 'day'
+      ? 'rgba(255, 246, 186, 0.16)'
+      : timeOfDay === 'dusk'
+        ? 'rgba(255, 168, 76, 0.18)'
+        : 'rgba(182, 204, 255, 0.10)';
+  drawPixelDisc(ctx, bodyX, bodyY, haloR, ctx.fillStyle as string);
+
+  if (timeOfDay === 'day') {
+    drawPixelDisc(ctx, bodyX, bodyY, 6, '#fff3b0');
+    drawPixelDisc(ctx, bodyX, bodyY, 4, '#fffce0');
+    // Subtle twinkling pixel sun rays
+    const rayOffset = Math.sin(now * 0.002) > 0 ? 8 : 9;
+    const gx = Math.round(bodyX / PIX) * PIX;
+    const gy = Math.round(bodyY / PIX) * PIX;
+    ctx.fillStyle = '#fff3b0';
+    ctx.fillRect(gx - rayOffset * PIX, gy, PIX, PIX);
+    ctx.fillRect(gx + rayOffset * PIX, gy, PIX, PIX);
+    ctx.fillRect(gx, gy - rayOffset * PIX, PIX, PIX);
+    ctx.fillRect(gx, gy + rayOffset * PIX, PIX, PIX);
+  } else if (timeOfDay === 'dusk') {
+    drawPixelDisc(ctx, bodyX, bodyY, 8, '#ffe082', '#ff8547');
+  } else {
+    // Pixel crescent moon with soft crater speckles
+    drawPixelDisc(ctx, bodyX, bodyY, 6, '#e8eefc');
+    drawPixelDisc(ctx, bodyX + 3 * PIX, bodyY - 2 * PIX, 5, '#090b1a');
+    ctx.fillStyle = '#b4c2e0';
+    const mx = Math.round(bodyX / PIX) * PIX;
+    const my = Math.round(bodyY / PIX) * PIX;
+    ctx.fillRect(mx - 3 * PIX, my + 2 * PIX, PIX, PIX);
+    ctx.fillRect(mx - 2 * PIX, my - 2 * PIX, PIX, PIX);
+  }
+
+  // 4. Slow-drifting pixel clouds
+  for (const c of CLOUDS) {
+    const rawX = ((c.nx + now * c.speed) % 1.28) - 0.14;
+    const baseX = Math.round((rawX * width + camX * 0.03) / PIX) * PIX;
+    const baseY = Math.round((c.ny * height) / PIX) * PIX;
+    const rows = c.pattern;
+    for (let ry = 0; ry < rows.length; ry++) {
+      const line = rows[ry];
+      for (let rx = 0; rx < line.length; rx++) {
+        const ch = line[rx];
+        if (ch === '.') continue;
+        ctx.fillStyle = ch === '1' ? pal.cloudTop : ch === '2' ? pal.cloudMid : pal.cloudShade;
+        ctx.fillRect(baseX + rx * PIX, baseY + ry * PIX, PIX, PIX);
+      }
+    }
+  }
+
+  // 5. Stepped horizon light haze (city glow at night, sunset band at dusk)
+  const horizonY = Math.round((height * 0.84) / PIX) * PIX;
+  ctx.fillStyle = pal.horizonGlow;
+  ctx.fillRect(0, horizonY - 12 * PIX, width, 14 * PIX);
+  ctx.fillRect(0, horizonY - 5 * PIX, width, 8 * PIX);
+
+  // 6. Subtle parallax pixel skyline silhouette along the bottom edge
+  const parallaxBase = Math.round((camY * 0.015) / PIX) * PIX;
+  const baseBottom = Math.round(height / PIX) * PIX;
+  for (const b of SKYLINE) {
+    const parallaxX = b.layer === 0 ? camX * 0.035 : camX * 0.065;
+    const bx = Math.round((b.nx * Math.max(width, 960) + parallaxX) / PIX) * PIX;
+    const bw = b.wPx * PIX;
+    const bh = b.hPx * PIX + (b.layer === 0 ? Math.round(height * 0.06) : Math.round(height * 0.02));
+    if (bx + bw < -16 || bx > width + 16) continue;
+    const by = baseBottom - bh + Math.max(-16, Math.min(16, parallaxBase));
+
+    ctx.fillStyle = b.layer === 0 ? pal.skylineFar : pal.skylineNear;
+    ctx.fillRect(bx, by, bw, baseBottom - by + 24);
+    if (b.spire) {
+      ctx.fillRect(bx + Math.floor(b.wPx / 2) * PIX, by - 4 * PIX, PIX, 4 * PIX);
+      if (timeOfDay !== 'day' && Math.sin(now * 0.004 + b.seed) > 0.25) {
+        ctx.fillStyle = '#ff5757';
+        ctx.fillRect(bx + Math.floor(b.wPx / 2) * PIX, by - 5 * PIX, PIX, PIX);
+      }
+    }
+
+    // Lit pixel windows in silhouette
+    const cols = Math.floor((b.wPx - 2) / 2);
+    const rows = Math.floor((bh / PIX - 2) / 2);
+    for (let r = 0; r < rows; r++) {
+      for (let col = 0; col < cols; col++) {
+        const roll = hash01(b.seed * 13.7 + r * 31.1 + col * 7.9);
+        if (roll > pal.windowChance) continue;
+        ctx.fillStyle = roll < pal.windowChance * 0.65 ? pal.windowWarm : pal.windowCool;
+        ctx.fillRect(bx + (1 + col * 2) * PIX, by + (2 + r * 2) * PIX, PIX, PIX);
+      }
+    }
+  }
+
+  ctx.restore();
+}
+
+export function drawTimeOfDayTint(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  timeOfDay: TimeOfDay
+): void {
+  const pal = PALETTES[timeOfDay];
+  ctx.save();
+
+  // Gentle ambient atmospheric wash over the isometric city
+  ctx.fillStyle = pal.tintColor;
+  ctx.fillRect(0, 0, width, height);
+
+  // Subtle corner vignette for depth so lights and YOU pin pop sharply
+  const rad = ctx.createRadialGradient(
+    width * 0.5,
+    height * 0.5,
+    Math.min(width, height) * 0.28,
+    width * 0.5,
+    height * 0.5,
+    Math.max(width, height) * 0.72
+  );
+  rad.addColorStop(0, 'rgba(0,0,0,0)');
+  rad.addColorStop(1, pal.vignetteColor);
+  ctx.fillStyle = rad;
+  ctx.fillRect(0, 0, width, height);
+
+  ctx.restore();
+}

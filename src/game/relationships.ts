@@ -1,0 +1,954 @@
+import {
+  JOBS,
+  NATURAL_HAIR_COLORS,
+  RUMOR_POOL,
+  STREET_RANKS,
+  hairPoolForGender,
+} from './data';
+import { createInjury, getPerceptionBonus, introduceThroughNpc } from './bodyAndEncounters';
+import {
+  assignStreetNickname,
+  formatPersonName,
+  generateHeritage,
+  nameFromHeritage,
+  randomQuote,
+  upgradeGrudge,
+} from './heritage';
+import { recordDeath } from './legacy';
+import { addHealthCondition, getPrimaryCommittedPartner } from './lifeSim';
+import { damageActiveVehicle, damageCarryWeapon, getCarryWeapon } from './economy';
+import { createPrisonState } from './prisonAndCourt';
+import { clamp, cloneGameState, createRng, formatDate, pick, pronouns, uid } from './utils';
+import type { CreateNpcFn } from './gangOps';
+import type {
+  FeedCategory,
+  GameState,
+  Npc,
+  RelationshipActionId,
+  StatDelta,
+} from './types';
+
+export interface NpcActionMeta {
+  id: RelationshipActionId;
+  label: string;
+  group: 'social' | 'support' | 'romance' | 'conflict' | 'crew';
+  dangerous?: boolean;
+}
+
+export const RELATIONSHIP_ACTIONS: NpcActionMeta[] = [
+  { id: 'talk', label: 'Talk', group: 'social' },
+  { id: 'hang_out', label: 'Hang Out', group: 'social' },
+  { id: 'compliment', label: 'Compliment', group: 'social' },
+  { id: 'intro', label: 'Ask Intro', group: 'social' },
+  { id: 'gift', label: 'Gift ($35)', group: 'support' },
+  { id: 'ask_cash', label: 'Ask Cash', group: 'support' },
+  { id: 'crash_couch', label: 'Crash Couch', group: 'support' },
+  { id: 'job_plug', label: 'Job Plug', group: 'support' },
+  { id: 'borrow_car', label: 'Borrow Car', group: 'support' },
+  { id: 'lay_low', label: 'Lay Low', group: 'support' },
+  { id: 'post_bail', label: 'Post Bail', group: 'support' },
+  { id: 'breakout_npc', label: 'Break Out', group: 'crew', dangerous: true },
+  { id: 'flirt', label: 'Flirt', group: 'romance' },
+  { id: 'date', label: 'Date ($45)', group: 'romance' },
+  { id: 'make_love', label: 'Intimate', group: 'romance' },
+  { id: 'propose', label: 'Propose', group: 'romance' },
+  { id: 'marry', label: 'Marry', group: 'romance' },
+  { id: 'break_up', label: 'Break Up', group: 'romance' },
+  { id: 'divorce', label: 'Divorce', group: 'romance', dangerous: true },
+  { id: 'argue', label: 'Argue', group: 'conflict' },
+  { id: 'intimidate', label: 'Intimidate', group: 'conflict' },
+  { id: 'beat_up', label: 'Beat Up', group: 'conflict' },
+  { id: 'rob', label: 'Rob', group: 'conflict' },
+  { id: 'set_up', label: 'Set Up', group: 'conflict', dangerous: true },
+  { id: 'kill', label: 'Kill', group: 'conflict', dangerous: true },
+  { id: 'recruit', label: 'Recruit', group: 'crew' },
+  { id: 'promote', label: 'Promote', group: 'crew' },
+  { id: 'demote', label: 'Demote', group: 'crew' },
+  { id: 'call_backup', label: 'Call Backup', group: 'crew' },
+  { id: 'snitch', label: 'Snitch', group: 'crew', dangerous: true },
+  { id: 'cut_off', label: 'Cut Off', group: 'crew' },
+];
+
+export function getRelationshipActionRule(
+  state: GameState,
+  npc: Npc,
+  action: RelationshipActionId
+): { visible: boolean; enabled: boolean; label?: string; reason?: string } {
+  const meta = RELATIONSHIP_ACTIONS.find((a) => a.id === action);
+  const baseLabel = meta?.label ?? action;
+  if (!npc.alive) return { visible: false, enabled: false, reason: 'Deceased' };
+
+  const p = state.player;
+  const isJailed = Boolean(state.prison);
+  const inSolitary = Boolean(state.prison && state.prison.solitaryMonths > 0);
+  const npcJailed = Boolean(npc.inPrison);
+  const isBaby = npc.age < 6;
+  const isMinor = npc.age < 18;
+  const isPartner = npc.group === 'partner';
+  const isFamily = npc.group === 'family';
+
+  // Player locked in County Pod: phone / letters / commissary / status only
+  if (isJailed) {
+    if (inSolitary && action !== 'cut_off') {
+      const solAllowed: RelationshipActionId[] = ['compliment', 'break_up', 'divorce'];
+      if (!solAllowed.includes(action)) {
+        return { visible: false, enabled: false, reason: 'No phone in solitary' };
+      }
+    }
+    if (action === 'talk') return { visible: true, enabled: true, label: npcJailed ? 'Pod Letter' : 'Phone Call' };
+    if (action === 'compliment') return { visible: true, enabled: true, label: 'Write Letter' };
+    if (action === 'ask_cash') {
+      if (isMinor || npcJailed) return { visible: false, enabled: false, reason: isMinor ? 'Too young' : 'Also locked up' };
+      return { visible: true, enabled: npc.bond >= 20, label: 'Ask Commissary', reason: npc.bond < 20 ? 'Need +20 bond' : undefined };
+    }
+    if (action === 'argue') {
+      if (isBaby) return { visible: false, enabled: false, reason: 'Too young' };
+      return { visible: true, enabled: true, label: npcJailed ? 'Angry Letter' : 'Argue (Phone)' };
+    }
+    if (action === 'break_up') {
+      return isPartner && !npc.married && !isMinor
+        ? { visible: true, enabled: true, label: 'Break Up (Phone)' }
+        : { visible: false, enabled: false };
+    }
+    if (action === 'divorce') {
+      return npc.married ? { visible: true, enabled: true, label: 'File Divorce' } : { visible: false, enabled: false };
+    }
+    if (action === 'cut_off') {
+      if (isMinor && isFamily) return { visible: false, enabled: false };
+      return { visible: true, enabled: true, label: 'Cut Off' };
+    }
+    return { visible: false, enabled: false, reason: 'Locked in county' };
+  }
+
+  // NPC locked in County (player is free)
+  if (npcJailed) {
+    if (action === 'talk') return { visible: true, enabled: true, label: 'Jail Visit' };
+    if (action === 'compliment') return { visible: true, enabled: true, label: 'Send Letter' };
+    if (action === 'gift') return { visible: true, enabled: p.cash >= 35, label: 'Put $35 on Books', reason: p.cash < 35 ? 'Need $35 cash' : undefined };
+    if (action === 'post_bail' && !isMinor) {
+      const bailCost = Math.max(200, (npc.prisonMonths || 3) * 90);
+      return {
+        visible: true,
+        enabled: p.cash + p.bank >= bailCost,
+        label: `Bail ($${bailCost})`,
+        reason: p.cash + p.bank < bailCost ? `Need $${bailCost} funds` : undefined,
+      };
+    }
+    if (action === 'breakout_npc' && !isMinor) {
+      const canBreak = (p.skills?.street ?? 0) >= 25 || Boolean(p.gangId) || Boolean(getCarryWeapon(state));
+      return {
+        visible: true,
+        enabled: canBreak,
+        label: 'Break Out',
+        reason: !canBreak ? 'Need Street 25+, crew, or carry' : undefined,
+      };
+    }
+    if (action === 'argue') return !isBaby ? { visible: true, enabled: true, label: 'Argue (Visit)' } : { visible: false, enabled: false };
+    if (action === 'break_up') return isPartner && !npc.married && !isMinor ? { visible: true, enabled: true } : { visible: false, enabled: false };
+    if (action === 'divorce') return npc.married ? { visible: true, enabled: true } : { visible: false, enabled: false };
+    if (action === 'cut_off') return !(isMinor && isFamily) ? { visible: true, enabled: true } : { visible: false, enabled: false };
+    return { visible: false, enabled: false, reason: 'They are in county' };
+  }
+
+  // Age gates for babies, toddlers & minors
+  if (isBaby) {
+    if (action === 'talk') return { visible: true, enabled: true, label: 'Play / Check In' };
+    if (action === 'hang_out') return { visible: true, enabled: true, label: 'Spend Time' };
+    if (action === 'compliment') return { visible: true, enabled: true, label: 'Encourage' };
+    if (action === 'gift') return { visible: true, enabled: p.cash >= 35, label: 'Buy Toys ($35)', reason: p.cash < 35 ? 'Need $35 cash' : undefined };
+    return { visible: false, enabled: false, reason: 'Too young' };
+  }
+
+  if (isMinor) {
+    if (action === 'talk') return { visible: true, enabled: true, label: 'Check In' };
+    if (action === 'hang_out') return { visible: true, enabled: true, label: 'Take Out' };
+    if (action === 'compliment') return { visible: true, enabled: true, label: 'Encourage' };
+    if (action === 'gift') return { visible: true, enabled: p.cash >= 35, label: 'Gift ($35)', reason: p.cash < 35 ? 'Need $35 cash' : undefined };
+    if (action === 'argue' && npc.age >= 13) return { visible: true, enabled: true, label: 'Lecture / Argue' };
+    return { visible: false, enabled: false, reason: 'Minor' };
+  }
+
+  if (action === 'post_bail' || action === 'breakout_npc') {
+    return { visible: false, enabled: false };
+  }
+
+  // Romance state gates
+  if (action === 'flirt' || action === 'date') {
+    if (isFamily) return { visible: false, enabled: false };
+    return { visible: true, enabled: action !== 'date' || p.cash >= 0, label: baseLabel };
+  }
+  if (action === 'make_love') {
+    if (isFamily) return { visible: false, enabled: false };
+    return { visible: true, enabled: npc.romance >= 35, label: baseLabel, reason: npc.romance < 35 ? 'Need 35 romance' : undefined };
+  }
+  if (action === 'propose') {
+    if (isFamily || npc.engaged || npc.married) return { visible: false, enabled: false };
+    return { visible: true, enabled: npc.romance >= 70, label: baseLabel, reason: npc.romance < 70 ? 'Need 70 romance' : undefined };
+  }
+  if (action === 'marry') {
+    if (!npc.engaged || npc.married) return { visible: false, enabled: false };
+    const alreadyMarried = state.npcs.some((x) => x.alive && x.married && x.id !== npc.id);
+    if (alreadyMarried) return { visible: true, enabled: false, label: 'Marry', reason: 'Divorce current spouse first' };
+    return { visible: true, enabled: true, label: 'Marry' };
+  }
+  if (action === 'break_up') {
+    if (!isPartner || npc.married) return { visible: false, enabled: false };
+    return { visible: true, enabled: true, label: 'Break Up' };
+  }
+  if (action === 'divorce') {
+    if (!npc.married) return { visible: false, enabled: false };
+    return { visible: true, enabled: true, label: 'Divorce' };
+  }
+
+  // Adult support & trust gates (locked under Blood grudge)
+  const isBloodGrudge = npc.grudge === 'blood';
+  if (action === 'gift') return { visible: true, enabled: p.cash >= 35, label: baseLabel, reason: p.cash < 35 ? 'Need $35 cash' : undefined };
+  if (action === 'crash_couch') return { visible: true, enabled: !isBloodGrudge && npc.bond >= 15, label: baseLabel, reason: isBloodGrudge ? 'Blood grudge' : npc.bond < 15 ? 'Need +15 bond' : undefined };
+  if (action === 'job_plug') return { visible: true, enabled: !isBloodGrudge && npc.bond >= 20, label: baseLabel, reason: isBloodGrudge ? 'Blood grudge' : npc.bond < 20 ? 'Need +20 bond' : undefined };
+  if (action === 'borrow_car') return { visible: true, enabled: !isBloodGrudge && npc.bond >= 25, label: baseLabel, reason: isBloodGrudge ? 'Blood grudge' : npc.bond < 25 ? 'Need +25 bond' : undefined };
+  if (action === 'intro') return { visible: true, enabled: !isBloodGrudge && npc.bond >= 20, label: baseLabel, reason: isBloodGrudge ? 'Blood grudge' : npc.bond < 20 ? 'Need +20 bond' : undefined };
+
+  // Crew gates
+  if (action === 'recruit') {
+    if (!p.gangId || isFamily || npc.gangId === p.gangId) return { visible: false, enabled: false };
+    return { visible: true, enabled: !isBloodGrudge && npc.bond >= 20, label: baseLabel, reason: isBloodGrudge ? 'Blood grudge' : npc.bond < 20 ? 'Need +20 bond' : undefined };
+  }
+  if (action === 'promote') {
+    if (!p.gangId || npc.gangId !== p.gangId || npc.crewRank >= 4) return { visible: false, enabled: false };
+    return { visible: true, enabled: true, label: baseLabel };
+  }
+  if (action === 'demote') {
+    if (!p.gangId || npc.gangId !== p.gangId || npc.crewRank <= 1) return { visible: false, enabled: false };
+    return { visible: true, enabled: true, label: baseLabel };
+  }
+  if (action === 'call_backup') {
+    return { visible: true, enabled: !isBloodGrudge && npc.bond >= 18, label: baseLabel, reason: isBloodGrudge ? 'Blood grudge' : npc.bond < 18 ? 'Need +18 bond' : undefined };
+  }
+
+  return { visible: true, enabled: true, label: baseLabel };
+}
+
+export function executeRelationshipActionWithFactory(prev: GameState, npcId: string, action: RelationshipActionId, createNpcFn: CreateNpcFn): GameState {
+  const next: GameState = cloneGameState(prev);
+  const p = next.player;
+  const npc = next.npcs.find((n) => n.id === npcId);
+  if (!npc || !npc.alive) return prev;
+
+  const rule = getRelationshipActionRule(prev, npc, action);
+  if (!rule.visible || !rule.enabled) return prev;
+
+  const isJailed = Boolean(next.prison);
+  const npcJailed = Boolean(npc.inPrison);
+  const rng = createRng(next.city.seed + next.turn * 71 + npc.bond + npc.name.length * 13);
+  const spot = isJailed
+    ? 'County Pod Phone'
+    : npcJailed
+      ? 'County Visiting Glass'
+      : next.tiles.find((t) => t.id === npc.tileId)?.label ?? '4th St Diner';
+  const gang = npc.gangId ? next.gangs.find((g) => g.id === npc.gangId) : null;
+  const dStr = formatDate(next.month, next.timeline_year);
+  const carry = getCarryWeapon(next);
+  const pr = pronouns(npc.gender);
+
+  const deltas: StatDelta[] = [];
+  let title = '';
+  let body = '';
+  let quote = npc.age < 6 ? '...' : randomQuote(npc, rng);
+  let category: FeedCategory = 'social';
+  let handledByGrudge = false;
+
+  const grudgeFriendlyActions: RelationshipActionId[] = [
+    'talk',
+    'hang_out',
+    'compliment',
+    'gift',
+    'ask_cash',
+    'lay_low',
+    'flirt',
+    'date',
+    'intro',
+    'recruit',
+  ];
+
+  // Prison pod confrontation if both locked up with beef/blood
+  if (isJailed && npcJailed && grudgeFriendlyActions.includes(action) && (npc.grudge === 'beef' || npc.grudge === 'blood')) {
+    const blowChance = npc.grudge === 'blood' ? 0.65 : 0.45;
+    if (rng() < blowChance) {
+      handledByGrudge = true;
+      category = 'conflict';
+      const dmg = (npc.grudge === 'blood' ? 18 : 12) + Math.floor(rng() * 10);
+      p.hp = clamp(p.hp - dmg, 0, p.maxHp);
+      p.bruises = Math.min(3, p.bruises + 2);
+      if (next.prison && rng() < 0.35) {
+        next.prison.solitaryMonths = Math.max(next.prison.solitaryMonths, 1);
+        deltas.push({ label: '1m solitary', tone: 'heat' });
+      }
+      title = `Pod Scrap With ${npc.name}`;
+      body = `Tried talking to ${npc.name} by the tier phone—${pr.subj} swung straight off the wall instead.`;
+      quote = npc.grudge === 'blood' ? 'Even behind bars it’s on sight.' : 'Keep my name out your mouth on this tier.';
+      deltas.push({ label: `-${dmg} hp`, tone: 'neg' }, { label: npc.grudge, tone: 'heat' });
+    }
+  }
+
+  // Free-world grudge cointoss: beef / blood / tension makes walking up genuinely risky
+  if (!handledByGrudge && !isJailed && !npcJailed && npc.age >= 15 && grudgeFriendlyActions.includes(action)) {
+    const perc = getPerceptionBonus(p);
+    if (npc.grudge === 'blood') {
+      handledByGrudge = true;
+      let giftCost = 0;
+      if (action === 'gift') {
+        if (p.cash < 35) return prev;
+        p.cash -= 35;
+        giftCost = 35;
+      }
+      const fadeChance = clamp(
+        (action === 'gift' ? 0.48 : 0.64) - Math.min(0.14, p.clout * 0.0012) + (perc.limp ? 0.08 : 0),
+        0.32,
+        0.78
+      );
+      if (rng() < fadeChance) {
+        category = 'conflict';
+        const playerOffense = clamp(0.32 + perc.fightBonus + (carry ? Math.min(0.24, carry.damage * 0.004) : 0), 0.15, 0.8);
+        if (carry && carry.maxAmmo > 0 && carry.ammo > 0) carry.ammo -= 1;
+        if (carry) damageCarryWeapon(next, 6, rng);
+        if (rng() < playerOffense) {
+          const dmg = 10 + Math.floor(rng() * 10);
+          p.hp = clamp(p.hp - dmg, 0, p.maxHp);
+          p.clout += 10;
+          p.heat = clamp(p.heat + 14, 0, 100);
+          npc.bruises = Math.min(3, npc.bruises + 2);
+          npc.bond = clamp(npc.bond - 6, -100, 100);
+          title = `${npc.name} Swung — Scrap Outside ${spot}`;
+          body = `You walked up to ${npc.name} despite blood beef. Hands flew immediately—you held your ground and clipped ${pr.obj} hard.`;
+          quote = 'Don’t ever step within arms reach again!';
+          deltas.push({ label: `-${dmg} hp`, tone: 'neg' }, { label: '+10 clout', tone: 'gold' }, { label: '+14 heat', tone: 'heat' });
+        } else {
+          const dmg = 20 + Math.floor(rng() * 16);
+          const stolen = Math.min(p.cash, 25 + Math.floor(rng() * 55));
+          p.cash -= stolen;
+          p.hp = clamp(p.hp - dmg, 0, p.maxHp);
+          p.bruises = Math.min(3, p.bruises + 2);
+          if (p.hp < 65 && p.scars < 3) p.scars += 1;
+          p.heat = clamp(p.heat + 10, 0, 100);
+          npc.bond = clamp(npc.bond - 10, -100, 100);
+          if (!p.injuries) p.injuries = [];
+          if (rng() < 0.5) {
+            const inj = createInjury('fight', rng);
+            p.injuries.push(inj);
+            deltas.push({ label: inj.label, tone: 'neg' });
+          }
+          title = `${npc.name} Ran the Fade on Sight`;
+          body = `${npc.name} didn’t let you finish a syllable outside ${spot}—caught you slipping and stomped you out.`;
+          quote = 'You knew what time it was walking over here!';
+          deltas.push(
+            { label: `-${dmg} hp`, tone: 'neg' },
+            ...(stolen > 0 ? [{ label: `-$${stolen}`, tone: 'neg' as const }] : []),
+            ...(giftCost > 0 ? [{ label: '-$35 gift lost', tone: 'neg' as const }] : [])
+          );
+        }
+      } else {
+        upgradeGrudge(npc, action === 'gift' ? -10 : -4);
+        npc.bond = clamp(npc.bond + (action === 'gift' ? 4 : 1), -100, 100);
+        p.stress = clamp(p.stress + 8, 0, 100);
+        title = `Ice-Cold Standoff With ${npc.name}`;
+        body = `${npc.name} kept one hand inside ${pr.poss} jacket the whole thirty seconds outside ${spot}. Nobody swung, barely.`;
+        quote = action === 'gift' ? 'Keep your peace offering cheap—I still ain’t forgot.' : 'Say what you gotta say from across the hood.';
+        deltas.push(
+          ...(giftCost > 0 ? [{ label: `-$${giftCost}`, tone: 'neg' as const }] : []),
+          { label: '+8 stress', tone: 'neutral' },
+          { label: 'barely held peace', tone: 'bone' }
+        );
+      }
+    } else if (npc.grudge === 'beef') {
+      handledByGrudge = true;
+      let giftCost = 0;
+      if (action === 'gift') {
+        if (p.cash < 35) return prev;
+        p.cash -= 35;
+        giftCost = 35;
+      }
+      const roll = rng() + (action === 'gift' ? 0.14 : 0) + (p.clout >= 50 ? 0.06 : 0);
+      if (roll < 0.38) {
+        category = 'conflict';
+        const dmg = 12 + Math.floor(rng() * 14);
+        p.hp = clamp(p.hp - dmg, 0, p.maxHp);
+        p.bruises = Math.min(3, p.bruises + 1);
+        p.heat = clamp(p.heat + 10, 0, 100);
+        npc.bond = clamp(npc.bond - 6, -100, 100);
+        if (!p.injuries) p.injuries = [];
+        if (rng() < 0.32) {
+          const inj = createInjury('fight', rng);
+          p.injuries.push(inj);
+          deltas.push({ label: inj.label, tone: 'neg' });
+        }
+        title = `Beef Erupted With ${npc.name}`;
+        body = `Tried squashing words outside ${spot}, but ${npc.name} snapped and ran the fade right by the curb.`;
+        quote = 'Wrong day to step up like everything sweet.';
+        deltas.push(
+          { label: `-${dmg} hp`, tone: 'neg' },
+          { label: '-6 bond', tone: 'neg' },
+          { label: '+10 heat', tone: 'heat' },
+          ...(giftCost > 0 ? [{ label: '-$35', tone: 'neg' as const }] : [])
+        );
+      } else if (roll < 0.64) {
+        npc.bond = clamp(npc.bond - 3, -100, 100);
+        p.stress = clamp(p.stress + 6, 0, 100);
+        title = `${npc.name} Shut You Down`;
+        body = `${npc.name} mugged you off hard outside ${spot} and turned ${pr.poss} back.`;
+        quote = 'Save the fake love—we got real static.';
+        deltas.push(
+          { label: '-3 bond', tone: 'neg' },
+          { label: '+6 stress', tone: 'neutral' },
+          ...(giftCost > 0 ? [{ label: '-$35', tone: 'neg' as const }] : [])
+        );
+      } else {
+        const gain = action === 'gift' ? 10 : 4;
+        npc.bond = clamp(npc.bond + gain, -100, 100);
+        upgradeGrudge(npc, action === 'gift' ? -14 : -7);
+        title = `Tense Talk With ${npc.name}`;
+        body = `Kept your tone steady outside ${spot}. ${npc.name} cooled down a notch, though the beef isn’t gone.`;
+        quote = 'Alright. Keep moving smart and maybe we squash this later.';
+        deltas.push(
+          ...(giftCost > 0 ? [{ label: `-$${giftCost}`, tone: 'neg' as const }] : []),
+          { label: `+${gain} bond`, tone: 'pos' },
+          { label: 'beef cooled', tone: 'blue' }
+        );
+      }
+    } else if ((npc.grudge === 'tension' || npc.bond <= -20) && action !== 'gift' && rng() < 0.34) {
+      handledByGrudge = true;
+      npc.bond = clamp(npc.bond - 2, -100, 100);
+      p.stress = clamp(p.stress + 4, 0, 100);
+      title = `${npc.name} Brushed You Off`;
+      body = `Stepped up outside ${spot}, but ${npc.name} kept responses one-word cold.`;
+      quote = 'Not really in the mood right now.';
+      deltas.push({ label: '-2 bond', tone: 'neg' }, { label: '+4 stress', tone: 'neutral' });
+    }
+  }
+
+  if (!handledByGrudge) switch (action) {
+    case 'talk': {
+      const rum = pick(RUMOR_POOL, rng);
+      npc.rumor = rum;
+      npc.bond = clamp(npc.bond + 8, -100, 100);
+      p.clout += isJailed || npc.age < 18 ? 0 : 1;
+      if (isJailed) {
+        title = npcJailed ? `Wrote ${npc.name}` : `Phone Call With ${npc.name}`;
+        body = npc.age < 6
+          ? `${npc.name} babbled happily through the handset while family held it up.`
+          : `Checked in on the pod line while ${pr.subj} passed word: "${rum}"`;
+        p.stress = clamp(p.stress - 6, 0, 100);
+        deltas.push({ label: '+8 bond', tone: 'pos' }, { label: '-6 stress', tone: 'pos' });
+      } else if (npcJailed) {
+        title = `Visited ${npc.name} at County`;
+        body = `Sat across scratched plexiglass trading updates on the outside block.`;
+        deltas.push({ label: '+8 bond', tone: 'pos' });
+      } else if (npc.age < 6) {
+        title = `Played With ${npc.name}`;
+        body = `Spent quiet time at home making ${npc.name} laugh.`;
+        p.stress = clamp(p.stress - 8, 0, 100);
+        deltas.push({ label: '+8 bond', tone: 'pos' }, { label: '-8 stress', tone: 'pos' });
+      } else {
+        title = `Checked In With ${npc.name}`;
+        body = `Leaned against the rail outside ${spot} while ${pr.subj} passed word: "${rum}"`;
+        deltas.push({ label: '+8 bond', tone: 'pos' }, { label: 'rumor learned', tone: 'blue' });
+      }
+      break;
+    }
+    case 'hang_out': {
+      const cost = Math.min(p.cash, npc.age < 18 ? 12 : 18);
+      p.cash -= cost;
+      p.stress = clamp(p.stress - 14, 0, 100);
+      p.food = clamp(p.food + (npc.age < 6 ? 6 : 16), 0, 100);
+      npc.bond = clamp(npc.bond + 12, -100, 100);
+      title = npc.age < 6 ? `Quality Time With ${npc.name}` : `Hung Out at ${spot}`;
+      body =
+        npc.age < 6
+          ? `Read stories, fed snacks, and watched ${npc.name} crash out early.`
+          : npc.group === 'family'
+            ? `Brought groceries up to the apartment and sat across the kitchen table while the game played muted.`
+            : `Met ${npc.name} behind ${spot} and split a warm box of wings watching taillights pass.`;
+      deltas.push({ label: '+12 bond', tone: 'pos' }, { label: '-14 stress', tone: 'pos' });
+      if (cost > 0) deltas.push({ label: `-$${cost}`, tone: 'neg' });
+      break;
+    }
+    case 'compliment':
+      npc.bond = clamp(npc.bond + 9, -100, 100);
+      if (isJailed) {
+        title = `Wrote a Letter to ${npc.name}`;
+        body = `Folded lined notebook paper cleanly and dropped it into Pod B mail.`;
+      } else if (npcJailed) {
+        title = `Sent Mail to ${npc.name}`;
+        body = `Told ${pr.obj} to keep ${pr.poss} head up inside County.`;
+      } else if (npc.age < 18) {
+        title = `Encouraged ${npc.name}`;
+        body = `Hype talk and proud parent energy made ${npc.name} smile big.`;
+      } else {
+        title = `Gave ${npc.name} Props`;
+        body = `Backed ${npc.name}'s name openly near ${spot}.`;
+      }
+      deltas.push({ label: '+9 bond', tone: 'pos' });
+      break;
+    case 'gift': {
+      if (p.cash < 35) return prev;
+      p.cash -= 35;
+      npc.bond = clamp(npc.bond + 22, -100, 100);
+      if (npc.grudge !== 'blood') upgradeGrudge(npc, -18);
+      if (npcJailed) {
+        title = `Put $35 on ${npc.name}'s Books`;
+        body = `Dropped commissary credit through the county kiosk.`;
+      } else if (npc.age < 6) {
+        title = `Bought Toys & Supplies for ${npc.name}`;
+        body = `Picked up fresh clothes, snacks, and a new toy from the strip.`;
+      } else {
+        title = `Gifted ${npc.name}`;
+        body = `Dropped off a clean gift bag outside ${spot}.`;
+      }
+      deltas.push({ label: '-$35', tone: 'neg' }, { label: '+22 bond', tone: 'pos' });
+      break;
+    }
+    case 'ask_cash':
+      if (isJailed && next.prison) {
+        if (npc.bond >= 20 && !npcJailed && npc.age >= 18) {
+          const give = 25 + Math.floor(rng() * 35);
+          next.prison.commissaryBalance += give;
+          npc.bond = clamp(npc.bond - 6, -100, 100);
+          title = `${npc.name} Loaded $${give} Commissary`;
+          body = `Dropped money onto your County books for ramen, soap, and sick call.`;
+          deltas.push({ label: `+$${give} comm`, tone: 'pos' }, { label: '-6 bond', tone: 'neutral' });
+        } else {
+          title = `${npc.name} Passed`;
+          body = `Said ${pr.subj} is tight on cash right now.`;
+        }
+      } else if (npc.bond >= 28 && !npcJailed && npc.age >= 18) {
+        const give = 40 + Math.floor(rng() * 55);
+        p.cash += give;
+        npc.bond = clamp(npc.bond - 8, -100, 100);
+        title = `${npc.name} Fronted $${give}`;
+        body = `Slid folded bills cleanly into your hand outside ${spot}.`;
+        deltas.push({ label: `+$${give}`, tone: 'pos' }, { label: '-8 bond', tone: 'neutral' });
+      } else {
+        title = `${npc.name} Passed`;
+        body = `Said ${pr.subj} is tight on bills too.`;
+      }
+      break;
+    case 'crash_couch':
+      if (npc.bond < 15 || npc.age < 18 || isJailed || npcJailed) return prev;
+      p.hp = clamp(p.hp + 14, 0, p.maxHp);
+      p.heat = clamp(p.heat - 10, 0, 100);
+      p.stress = clamp(p.stress - 12, 0, 100);
+      title = `Crashed at ${npc.name}'s`;
+      body = `Slept off the grid near ${spot}.`;
+      deltas.push({ label: '+14 hp', tone: 'pos' }, { label: '-10 heat', tone: 'pos' });
+      break;
+    case 'job_plug':
+      if (npc.bond < 20) return prev;
+      const offer = JOBS.filter((j) => j.cloutReq <= p.clout + 18 && p.heat <= j.maxHeat + 10).pop() ?? JOBS[0];
+      p.jobId = offer.id;
+      title = `Vouched Into ${offer.title}`;
+      body = `${npc.name} called their lead outside ${spot}.`;
+      deltas.push({ label: offer.title, tone: 'blue' });
+      break;
+    case 'borrow_car':
+      if (npc.bond < 25) return prev;
+      p.hasCar = true;
+      p.carLoanNpcId = npc.id;
+      title = `Borrowed ${npc.name}'s Whip`;
+      body = `Keys tossed across the table at ${spot}.`;
+      deltas.push({ label: '+car (1 mo)', tone: 'blue' });
+      break;
+    case 'lay_low':
+      p.heat = clamp(p.heat - 18, 0, 100);
+      p.stress = clamp(p.stress - 14, 0, 100);
+      title = `Laid Low With ${npc.name}`;
+      body = `Phones off behind the blinds at ${spot}.`;
+      deltas.push({ label: '-18 heat', tone: 'pos' });
+      break;
+    case 'post_bail': {
+      const bailCost = Math.max(200, (npc.prisonMonths || 3) * 90);
+      if (p.cash + p.bank < bailCost) return prev;
+      const fromBank = Math.min(p.bank, bailCost);
+      p.bank -= fromBank;
+      p.cash -= bailCost - fromBank;
+      npc.inPrison = false;
+      npc.prisonMonths = 0;
+      npc.bond = clamp(npc.bond + 28, -100, 100);
+      upgradeGrudge(npc, -20);
+      p.clout += 10;
+      title = `Bailed Out ${npc.name} ($${bailCost})`;
+      body = `Signed the bond desk slip at County Courthouse and picked up ${npc.name} outside Gate B.`;
+      quote = 'You came through when nobody else answered the phone.';
+      deltas.push({ label: `-$${bailCost}`, tone: 'neg' }, { label: '+28 bond', tone: 'pos' }, { label: 'released', tone: 'blue' });
+      break;
+    }
+    case 'breakout_npc': {
+      category = 'conflict';
+      const odds = clamp(0.38 + (p.skills?.street ?? 0) * 0.004 + (p.gangId ? 0.14 : 0) + (carry ? 0.12 : 0), 0.25, 0.85);
+      if (rng() < odds) {
+        npc.inPrison = false;
+        npc.prisonMonths = 0;
+        npc.bond = clamp(npc.bond + 40, -100, 100);
+        p.heat = clamp(p.heat + 34, 0, 100);
+        p.clout += 26;
+        p.wantedFugitive = true;
+        title = `Broke ${npc.name} Out of Transfer Van!`;
+        body = `Boxed the county transport van on Oak & 5th and pulled ${npc.name} into the back seat.`;
+        quote = 'Drive! Don’t slow down till the highway!';
+        deltas.push({ label: 'jailbreak!', tone: 'gold' }, { label: '+34 heat', tone: 'heat' }, { label: '+40 bond', tone: 'pos' });
+      } else {
+        const dmg = 20;
+        p.hp = clamp(p.hp - dmg, 0, p.maxHp);
+        p.heat = clamp(p.heat + 36, 0, 100);
+        p.bruises = Math.min(3, p.bruises + 2);
+        title = `Jailbreak Attempt Blown (${npc.name})`;
+        body = 'Escort deputies fired warning shots over the bumper; peeled out under sirens.';
+        deltas.push({ label: `-${dmg} hp`, tone: 'neg' }, { label: '+36 heat', tone: 'heat' });
+      }
+      break;
+    }
+    case 'flirt': {
+      if (npc.group === 'family') return prev;
+      const committed = getPrimaryCommittedPartner(next);
+      npc.romance = clamp(npc.romance + 16, 0, 100);
+      if (committed && committed.id !== npc.id) {
+        npc.affairWithPlayer = true;
+        committed.suspicion = clamp((committed.suspicion ?? 0) + 12, 0, 100);
+        p.cheatingCount = (p.cheatingCount ?? 0) + 1;
+        deltas.push({ label: 'side flirt', tone: 'heat' });
+      }
+      title = `Flirted With ${npc.name}`;
+      body = `Shared quiet laughs under the warm awning outside ${spot}.`;
+      deltas.push({ label: '+16 romance', tone: 'purple' });
+      break;
+    }
+    case 'date': {
+      if (npc.group === 'family') return prev;
+      const committed = getPrimaryCommittedPartner(next);
+      const pay = Math.min(p.cash, 45);
+      p.cash -= pay;
+      npc.romance = clamp(npc.romance + 22, 0, 100);
+      npc.bond = clamp(npc.bond + 14, -100, 100);
+      if (committed && committed.id !== npc.id) {
+        npc.affairWithPlayer = true;
+        committed.suspicion = clamp((committed.suspicion ?? 0) + 20, 0, 100);
+        p.cheatingCount = (p.cheatingCount ?? 0) + 1;
+        if (npc.romance >= 40) npc.group = 'partner';
+        deltas.push({ label: 'affair secret', tone: 'heat' });
+      } else if (npc.romance >= 40) {
+        npc.group = 'partner';
+        p.partnerNpcId = npc.id;
+      }
+      title = `Date Night With ${npc.name}`;
+      body = `Corner booth by rain-slick glass at ${spot}.`;
+      deltas.push({ label: `-$${pay}`, tone: 'neg' }, { label: '+22 romance', tone: 'purple' });
+      break;
+    }
+    case 'make_love': {
+      if (npc.group === 'family' || npc.romance < 35) return prev;
+      const committed = getPrimaryCommittedPartner(next);
+      npc.romance = clamp(npc.romance + 15, 0, 100);
+      p.stress = clamp(p.stress - 24, 0, 100);
+      if (committed && committed.id !== npc.id) {
+        npc.affairWithPlayer = true;
+        committed.suspicion = clamp((committed.suspicion ?? 0) + 28, 0, 100);
+        p.cheatingCount = (p.cheatingCount ?? 0) + 1;
+        deltas.push({ label: 'cheated', tone: 'heat' });
+      }
+      title = `Night With ${npc.name}`;
+      body = `Locked the door early while city hummed below.`;
+      deltas.push({ label: '-24 stress', tone: 'pos' });
+      const kidCount = next.npcs.filter((x) => x.isChild).length;
+      if (kidCount < 4 && rng() < (kidCount === 0 ? 0.34 : 0.22)) {
+        const pLast = p.name.trim().split(/\s+/).slice(-1)[0];
+        const child = createNpcFn(
+          uid('child'),
+          committed && committed.id !== npc.id ? 'Outside Child' : 'Your Kid',
+          'family',
+          null,
+          p.homeTileId,
+          1,
+          90,
+          rng,
+          {
+            heritage: p.heritage,
+            isChild: true,
+            skinTone: p.skinTone,
+          },
+          pLast
+        );
+        next.npcs.unshift(child);
+        if (committed && committed.id !== npc.id) {
+          committed.suspicion = 95;
+          deltas.push({ label: 'affair child!', tone: 'heat' });
+        } else {
+          deltas.push({ label: '+child', tone: 'gold' });
+        }
+        next.banners.unshift({ id: uid('bn'), title: 'New Child', detail: `${child.name} joined the family.`, tone: 'emerald' });
+      }
+      break;
+    }
+    case 'propose': {
+      if (npc.group === 'family' || npc.romance < 70) return prev;
+      const committed = getPrimaryCommittedPartner(next);
+      if (committed && committed.id !== npc.id) {
+        committed.suspicion = clamp((committed.suspicion ?? 0) + 35, 0, 100);
+      }
+      npc.engaged = true;
+      npc.affairWithPlayer = false;
+      npc.group = 'partner';
+      p.partnerNpcId = npc.id;
+      title = `Engaged to ${npc.name}`;
+      body = `${npc.name} said yes under the streetlights outside ${spot}.`;
+      deltas.push({ label: 'engaged', tone: 'gold' });
+      break;
+    }
+    case 'marry': {
+      if (!npc.engaged || npc.married) return prev;
+      const cost = Math.min(p.cash, 180);
+      p.cash -= cost;
+      npc.married = true;
+      npc.engaged = false;
+      npc.affairWithPlayer = false;
+      npc.group = 'partner';
+      npc.bond = clamp(npc.bond + 24, -100, 100);
+      npc.romance = 100;
+      p.partnerNpcId = npc.id;
+      p.clout += 12;
+      p.stress = clamp(p.stress - 20, 0, 100);
+      title = `Married ${npc.name}!`;
+      body = `Family pulled up, music played late, and you locked it in officially. Shared household income starts next month.`;
+      next.banners.unshift({ id: uid('bn'), title: 'Married!', detail: `${p.name} & ${npc.name}`, tone: 'gold' });
+      deltas.push({ label: 'married', tone: 'gold' }, { label: '+$110+/mo', tone: 'blue' });
+      break;
+    }
+    case 'break_up':
+      if (npc.group !== 'partner' || npc.married) return prev;
+      npc.romance = 0;
+      npc.engaged = false;
+      npc.affairWithPlayer = false;
+      npc.suspicion = 0;
+      npc.group = 'homie';
+      npc.bond = clamp(npc.bond - 32, -100, 100);
+      if (p.partnerNpcId === npc.id) {
+        const nextMain = next.npcs.find((x) => x.alive && x.id !== npc.id && x.group === 'partner');
+        p.partnerNpcId = nextMain?.id ?? null;
+      }
+      p.stress = clamp(p.stress + 12, 0, 100);
+      title = `Broke Up With ${npc.name}`;
+      body = `Packed the extra hoodie by the door and called it quits.`;
+      deltas.push({ label: 'single', tone: 'neutral' }, { label: '-32 bond', tone: 'neg' });
+      break;
+    case 'divorce': {
+      if (!npc.married) return prev;
+      const splitCash = Math.floor(p.cash * 0.35);
+      const splitBank = Math.floor(p.bank * 0.35);
+      p.cash -= splitCash;
+      p.bank -= splitBank;
+      npc.married = false;
+      npc.engaged = false;
+      npc.affairWithPlayer = false;
+      npc.suspicion = 0;
+      npc.romance = 0;
+      npc.group = 'homie';
+      npc.bond = clamp(npc.bond - 55, -100, 100);
+      upgradeGrudge(npc, 30);
+      if (p.partnerNpcId === npc.id) p.partnerNpcId = null;
+      p.stress = clamp(p.stress + 26, 0, 100);
+      title = `Divorced ${npc.name}`;
+      body = `Signed papers downtown. Split -$${splitCash + splitBank} across cash and checking.`;
+      deltas.push({ label: `-$${splitCash + splitBank}`, tone: 'neg' }, { label: 'divorced', tone: 'heat' });
+      break;
+    }
+    case 'argue':
+      category = 'conflict';
+      npc.bond = clamp(npc.bond - 22, -100, 100);
+      upgradeGrudge(npc, 18);
+      title = `Heated Words With ${npc.name}`;
+      body = `Voices echoed hard across ${spot}.`;
+      deltas.push({ label: '-22 bond', tone: 'neg' }, { label: `grudge: ${npc.grudge}`, tone: 'heat' });
+      break;
+    case 'intimidate': {
+      category = 'conflict';
+      const perc = getPerceptionBonus(p);
+      if (p.clout + perc.intimidateBonus + (carry ? 22 : 0) >= 24 + rng() * 35) {
+        p.clout += 10;
+        p.heat = clamp(p.heat + 7, 0, 100);
+        upgradeGrudge(npc, 20);
+        title = `Backed ${npc.name} Down`;
+        body = `${carry ? `Flashed your ${carry.name} under your coat at ${spot}.` : perc.frame === 'hulking' || perc.frame === 'unit' ? `Towered over ${pr.obj} at ${spot}.` : `Stepped into ${pr.poss} space at ${spot}.`} ${pr.subj} blinked first.`;
+        deltas.push({ label: '+10 clout', tone: 'gold' });
+      } else {
+        p.clout = Math.max(0, p.clout - 4);
+        title = `${npc.name} Held Ground`;
+        body = perc.limp
+          ? `${npc.name} clocked your limp and laughed you off.`
+          : 'Stood square on concrete and laughed you off.';
+        deltas.push({ label: '-4 clout', tone: 'neg' });
+      }
+      break;
+    }
+    case 'beat_up': {
+      category = 'conflict';
+      const perc = getPerceptionBonus(p);
+      const wepBoost = carry ? Math.round(carry.damage * 0.45) : 0;
+      const dmg = Math.max(2, (npc.group === 'rival' ? 14 : 6) - Math.round(wepBoost * 0.25) - Math.round(perc.intimidateBonus * 0.12));
+      p.hp = clamp(p.hp - dmg, 0, p.maxHp);
+      p.bruises = Math.min(3, p.bruises + 1);
+      if (p.hp < 55 && p.scars < 3) p.scars += 1;
+      p.clout += 14;
+      p.heat = clamp(p.heat + 16, 0, 100);
+      p.karma = clamp((p.karma ?? 0) - 8, -100, 100);
+      npc.hp = clamp(npc.hp - (36 + wepBoost + Math.max(0, Math.round(perc.intimidateBonus * 0.8))), 10, 100);
+      npc.bruises = Math.min(3, npc.bruises + 2);
+      upgradeGrudge(npc, 36);
+      if (carry && carry.maxAmmo > 0 && carry.ammo > 0) carry.ammo -= 1;
+      const wear = damageCarryWeapon(next, 6, rng);
+      if (wear.broke && wear.name) deltas.push({ label: `${wear.name} broke`, tone: 'neg' });
+      if (dmg >= 10 && rng() < 0.35) {
+        if (!p.injuries) p.injuries = [];
+        const inj = createInjury('fight', rng);
+        p.injuries.push(inj);
+        deltas.push({ label: `injured: ${inj.label}`, tone: 'neg' });
+      }
+      title = carry ? `Attacked ${npc.name} (${carry.name})` : `Beat Down ${npc.name}`;
+      body = `Caught ${npc.name} outside ${spot}.`;
+      deltas.push({ label: '+14 clout', tone: 'gold' }, { label: `-${dmg} hp`, tone: 'neg' }, { label: `grudge: ${npc.grudge}`, tone: 'neg' });
+      break;
+    }
+    case 'rob': {
+      category = 'conflict';
+      const haul = 55 + Math.floor(rng() * 115) + (carry ? 40 : 0);
+      p.cash += haul;
+      p.peakCash = Math.max(p.peakCash, p.cash + p.bank);
+      p.heat = clamp(p.heat + 20, 0, 100);
+      upgradeGrudge(npc, 44);
+      title = `Ran ${npc.name}'s Pockets`;
+      body = `Stripped $${haul} behind ${spot}.`;
+      deltas.push({ label: `+$${haul}`, tone: 'pos' }, { label: '+20 heat', tone: 'heat' });
+      break;
+    }
+    case 'set_up':
+      category = 'law';
+      npc.inPrison = true;
+      npc.prisonMonths = 4 + Math.floor(rng() * 6);
+      upgradeGrudge(npc, 65);
+      title = `Set Up ${npc.name}`;
+      body = `Tipped off the right plates outside ${spot}.`;
+      quote = 'When I walk out of county, remember this.';
+      deltas.push({ label: `${npc.prisonMonths}m county`, tone: 'blue' }, { label: 'blood grudge', tone: 'neg' });
+      break;
+    case 'kill': {
+      category = 'conflict';
+      if (carry && carry.maxAmmo > 0 && carry.ammo > 0) carry.ammo -= 1;
+      damageCarryWeapon(next, 9, rng);
+      npc.alive = false;
+      npc.hp = 0;
+      npc.married = false;
+      npc.engaged = false;
+      if (p.partnerNpcId === npc.id) p.partnerNpcId = null;
+      npc.grudge = 'blood';
+      npc.grudgeScore = 100;
+      p.kills += 1;
+      p.clout += 28;
+      p.heat = clamp(p.heat + 38, 0, 100);
+      if (gang) {
+        gang.grudge = 'blood';
+        gang.relation = clamp(gang.relation - 50, -100, 100);
+        for (const o of next.npcs) {
+          if (o.alive && o.gangId === gang.id) {
+            o.grudge = 'blood';
+            o.grudgeScore = 95;
+          }
+        }
+      }
+      if (rng() < 0.25) {
+        addHealthCondition(next, 'ptsd');
+      }
+      title = `${npc.name} Dead`;
+      body = `Cold silence swept ${spot} after taillights vanished.`;
+      quote = '…';
+      deltas.push({ label: '+1 kill', tone: 'neg' }, { label: '+38 heat', tone: 'heat' }, { label: 'crew: blood', tone: 'neg' });
+      break;
+    }
+    case 'recruit':
+      if (!p.gangId || npc.bond < 20 || npc.group === 'family') return prev;
+      npc.group = 'crew';
+      npc.gangId = p.gangId;
+      p.clout += 12;
+      title = `Recruited ${npc.name}`;
+      body = `Tied the bandana around ${pr.poss} collar behind ${spot}.`;
+      deltas.push({ label: '+1 crew', tone: 'purple' });
+      break;
+    case 'promote':
+      if (npc.gangId !== p.gangId || !p.gangId || npc.crewRank >= 4) return prev;
+      npc.crewRank += 1;
+      npc.bond = clamp(npc.bond + 18, -100, 100);
+      title = `Promoted ${npc.name}`;
+      body = `Bumped ${pr.obj} up a stripe.`;
+      deltas.push({ label: `rank ${npc.crewRank}`, tone: 'gold' });
+      break;
+    case 'demote':
+      if (npc.gangId !== p.gangId || !p.gangId || npc.crewRank <= 1) return prev;
+      npc.crewRank -= 1;
+      npc.bond = clamp(npc.bond - 24, -100, 100);
+      upgradeGrudge(npc, 26);
+      title = `Demoted ${npc.name}`;
+      body = `Pulled ${pr.poss} corner keys.`;
+      deltas.push({ label: `rank ${npc.crewRank}`, tone: 'neg' });
+      break;
+    case 'call_backup':
+      if (npc.bond < 18) return prev;
+      p.clout += 8;
+      p.stress = clamp(p.stress - 10, 0, 100);
+      title = `${npc.name} Rolled Through`;
+      body = `Stepped out beside you outside ${spot}.`;
+      deltas.push({ label: '+8 clout', tone: 'gold' });
+      break;
+    case 'snitch':
+      category = 'law';
+      npc.inPrison = true;
+      npc.prisonMonths = 6 + Math.floor(rng() * 6);
+      upgradeGrudge(npc, 80);
+      p.heat = clamp(p.heat - 30, 0, 100);
+      p.clout = Math.max(0, p.clout - 18);
+      title = `Snitched on ${npc.name}`;
+      body = `Dropped names at Central Precinct to shave heat.`;
+      deltas.push({ label: '-30 heat', tone: 'pos' }, { label: '-18 clout', tone: 'neg' });
+      break;
+    case 'intro': {
+      const res = introduceThroughNpc(prev, npcId, createNpcFn);
+      return res.state;
+    }
+    case 'cut_off':
+      npc.cutOff = true;
+      title = `Cut Off ${npc.name}`;
+      body = `Blocked ${pr.poss} number.`;
+      deltas.push({ label: 'cut off', tone: 'neutral' });
+      break;
+  }
+
+  npc.lastSeenTurn = next.turn;
+  npc.history.unshift({ turn: next.turn, date: dStr, note: title });
+  npc.history = npc.history.slice(0, 10);
+  if (p.hp <= 0) {
+    p.dead = true;
+    p.causeOfDeath = `Fatally injured in conflict with ${npc.name}`;
+    recordDeath(next);
+  }
+  next.feed.unshift({
+    id: uid('f'),
+    turn: next.turn,
+    month: next.month,
+    year: next.timeline_year,
+    category,
+    title,
+    location: spot,
+    body,
+    quote,
+    speakerName: npc.name,
+    speakerId: npc.id,
+    deltas,
+  });
+  next.feed = next.feed.slice(0, 120);
+  return next;
+}
+

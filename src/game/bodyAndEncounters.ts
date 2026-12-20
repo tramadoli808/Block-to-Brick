@@ -16,17 +16,7 @@ import type {
   Tile,
 } from './types';
 
-function clamp(v: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, v));
-}
-
-function pick<T>(arr: T[], rng: () => number): T {
-  return arr[Math.floor(rng() * arr.length)];
-}
-
-function uid(prefix: string): string {
-  return `${prefix}_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
-}
+import { clamp, cloneGameState, pick, uid } from './utils';
 
 export function defaultBodyState(): BodyState {
   return {
@@ -197,7 +187,7 @@ export function trainMuscleState(
   muscle: MuscleGroup,
   intensity: 'form' | 'heavy' | 'ego'
 ): { state: GameState; msg: string } {
-  const next = structuredClone(prev);
+  const next = cloneGameState(prev);
   const p = next.player;
   if (!p.body) p.body = defaultBodyState();
   if (!p.injuries) p.injuries = [];
@@ -309,7 +299,7 @@ export function bodyActionState(
   if (prev.prison && action !== 'rest') {
     return { state: prev, ok: false, msg: 'Use County Infirmary / Commissary while locked up.' };
   }
-  const next = structuredClone(prev);
+  const next = cloneGameState(prev);
   const p = next.player;
   if (!p.body) p.body = defaultBodyState();
   if (!p.injuries) p.injuries = [];
@@ -690,7 +680,7 @@ export function resolveStreetEncounterState(
 ): GameState {
   const enc = prev.pendingEncounter;
   if (!enc) return prev;
-  const next = structuredClone(prev);
+  const next = cloneGameState(prev);
   const p = next.player;
   if (!p.injuries) p.injuries = [];
   const rng = () => Math.random();
@@ -911,7 +901,7 @@ export function meetPersonAtVenue(
   createNpcFn: CreateNpcFn
 ): { state: GameState; npc: Npc | null } {
   if (prev.prison) return { state: prev, npc: null };
-  const next = structuredClone(prev);
+  const next = cloneGameState(prev);
   const rng = () => Math.random();
   const spot = tile?.label ?? 'East Elm Avenue';
   const tileId = tile?.id ?? `${next.player.tileCol},${next.player.tileRow}`;
@@ -987,7 +977,7 @@ export function introduceThroughNpc(
   if (!sponsor || !sponsor.alive || sponsor.inPrison || sponsor.age < 18 || sponsor.bond < 20) {
     return { state: prev, ok: false, msg: 'Need +20 bond with an active adult contact for an intro.' };
   }
-  const next = structuredClone(prev);
+  const next = cloneGameState(prev);
   const rng = () => Math.random();
   const role =
     sponsor.group === 'crew'

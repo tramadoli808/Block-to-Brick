@@ -3,6 +3,8 @@ import { LocateFixed, Minus, Plus } from 'lucide-react';
 import { getAsset, getGangTurfVisualTokens, getLoadedAssetImage } from '../game/assetRegistry';
 import { getTile } from '../game/cityGenerator';
 import { GRID_SIZE } from '../game/data';
+import { drawPixelSkybox, drawTimeOfDayTint } from '../game/pixelSkybox';
+import { clamp } from '../game/utils';
 import type {
   District,
   GameSettings,
@@ -14,10 +16,6 @@ import type {
   RoadRecord,
   Tile,
 } from '../game/types';
-
-function clamp(v: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, v));
-}
 
 interface RoadRun {
   axis: 'col' | 'row';
@@ -324,8 +322,7 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
       if (!ctx) return;
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.fillStyle = timeOfDay === 'day' ? '#0e1014' : timeOfDay === 'dusk' ? '#0c0b10' : '#09090b';
-      ctx.fillRect(0, 0, rect.width, rect.height);
+      drawPixelSkybox(ctx, rect.width, rect.height, timeOfDay, now, camRef.current.x, camRef.current.y);
 
       const { tileW, tileH } = getTileGeom();
       const halfW = tileW / 2;
@@ -1004,6 +1001,9 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
         ctx.textBaseline = 'alphabetic';
       }
 
+      // Subtle pixel-friendly atmospheric tint & vignette before the unoccluded player beacon
+      drawTimeOfDayTint(ctx, rect.width, rect.height, timeOfDay);
+
       // PASS C: Unoccluded Player Beacon & Off-Screen Edge Pointer
       const pTile = getTile(tiles, player.tileCol, player.tileRow, gridSize);
       const px = (player.tileCol - player.tileRow) * halfW + camX;
@@ -1380,7 +1380,16 @@ export const IsoCityCanvas: React.FC<IsoCityCanvasProps> = ({
           Owned
         </span>
         <span className="text-[#6fa2d4] tabular-nums">{gridSize}×{gridSize}</span>
-        <span className="capitalize text-[#c8963e]">{timeOfDay}</span>
+        <span className="inline-flex items-center gap-1 capitalize text-[#ecebe4]">
+          <span
+            className="inline-block h-2 w-2 border border-[#09090b]"
+            style={{
+              backgroundColor:
+                timeOfDay === 'day' ? '#ffe082' : timeOfDay === 'dusk' ? '#ff8547' : '#9ab6f5',
+            }}
+          />
+          {timeOfDay}
+        </span>
       </div>
 
       {/* Ambush perimeter warning */}
