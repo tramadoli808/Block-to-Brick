@@ -6,6 +6,7 @@ import {
   Building2,
   Car,
   Crosshair,
+  Dices,
   Dna,
   Dumbbell,
   Flame,
@@ -215,6 +216,7 @@ import type {
   Gender,
   HairStyle,
   HealthConditionId,
+  HeritageMixEntry,
   MuscleGroup,
   Npc,
   NpcGroup,
@@ -469,62 +471,62 @@ export default function App() {
 
   /* ---------------- SETUP START ---------------- */
 
-  const handleStartNewLife = () => {
-    const cityPresets = getEffectiveCityNamePresets();
-    const cleanCity = setupCityName.trim() || cityPresets[0] || CITY_NAME_PRESETS[0];
-    const cleanName = setupName.trim() || 'Devon Brooks';
-    const parsedYear = parseInt(setupYear.trim(), 10);
-    const cleanYear = Number.isFinite(parsedYear) ? clamp(parsedYear, 1920, 2100) : state.timeline_year;
-    const originDef = ORIGINS.find((o) => o.id === setupOrigin) ?? ORIGINS[0];
-    const rng = createRng(state.city.seed + 313);
-    const heritage = generateHeritage(rng);
-    const gangs: Gang[] = setupGangs.map((g) => ({
-      ...g,
-      palette:
-        g.palette?.primary === g.color
-          ? g.palette
-          : buildPaletteFromColors(g.color, g.palette?.tagStyle ?? 'solid', g.palette?.accent),
-    }));
-    const currentIds = state.gangs.map((g) => g.id).join('|');
-    const nextIds = gangs.map((g) => g.id).join('|');
-    const baseState =
-      currentIds !== nextIds ? createNewGameState(state.city.seed, cleanCity, gangs, cleanYear) : state;
-
-    const nameParts = cleanName.split(/\s+/);
+  const spawnNewLife = (cfg: {
+    baseState: GameState;
+    cleanCity: string;
+    cleanYear: number;
+    cleanName: string;
+    gender: Gender;
+    origin: OriginType;
+    heritage: HeritageMixEntry[];
+    skinTone: string;
+    hairStyle: HairStyle;
+    hairColor: string;
+    hairDyed: boolean;
+    facialHair: FacialHair;
+    earrings: boolean;
+    goldChain: boolean;
+    tattoo: boolean;
+    startGang: GangId | null;
+    gangs: Gang[];
+    rng: () => number;
+  }) => {
+    const originDef = ORIGINS.find((o) => o.id === cfg.origin) ?? ORIGINS[0];
+    const nameParts = cfg.cleanName.split(/\s+/);
     const playerSurname = nameParts.length >= 2 ? nameParts[nameParts.length - 1] : undefined;
-    const homeId = baseState.player.homeTileId || getFallbackHomeTileId(baseState);
-    const homeTile = baseState.tiles.find((t) => t.id === homeId) ?? baseState.tiles[0];
-    const npcs = generateInitialNpcs(setupOrigin, gangs, rng, playerSurname, baseState.tiles, homeId);
-    const startGang = originDef.allowsStartCrew && gangs.some((g) => g.id === setupStartGang) ? setupStartGang : null;
-    const startGangDef = startGang ? gangs.find((g) => g.id === startGang) : null;
-    const validHairs = hairPoolForGender(setupGender);
-    const safeHair: HairStyle = validHairs.includes(setupHair) ? setupHair : validHairs[0];
-    const safeFacial: FacialHair = setupGender === 'man' ? setupFacial : 'none';
+    const homeId = cfg.baseState.player.homeTileId || getFallbackHomeTileId(cfg.baseState);
+    const homeTile = cfg.baseState.tiles.find((t) => t.id === homeId) ?? cfg.baseState.tiles[0];
+    const npcs = generateInitialNpcs(cfg.origin, cfg.gangs, cfg.rng, playerSurname, cfg.baseState.tiles, homeId);
+    const startGang = originDef.allowsStartCrew && cfg.gangs.some((g) => g.id === cfg.startGang) ? cfg.startGang : null;
+    const startGangDef = startGang ? cfg.gangs.find((g) => g.id === startGang) : null;
+    const validHairs = hairPoolForGender(cfg.gender);
+    const safeHair: HairStyle = validHairs.includes(cfg.hairStyle) ? cfg.hairStyle : validHairs[0];
+    const safeFacial: FacialHair = cfg.gender === 'man' ? cfg.facialHair : 'none';
 
     playSfx('milestone', state.settings.muted);
     setState(() => ({
-      ...baseState,
-      timeline_year: cleanYear,
-      city: { ...baseState.city, name: cleanCity },
-      gangs,
+      ...cfg.baseState,
+      timeline_year: cfg.cleanYear,
+      city: { ...cfg.baseState.city, name: cfg.cleanCity },
+      gangs: cfg.gangs,
       npcs,
-      newsWire: baseState.newsWire.map((n) => ({ ...n, year: cleanYear })),
+      newsWire: cfg.baseState.newsWire.map((n) => ({ ...n, year: cfg.cleanYear })),
       player: {
-        ...baseState.player,
-        name: cleanName,
+        ...cfg.baseState.player,
+        name: cfg.cleanName,
         nickname: undefined,
-        gender: setupGender,
-        earrings: setupEarrings,
-        goldChain: setupGoldChain,
-        origin: setupOrigin,
-        heritage,
-        heritageRevealed: setupOrigin !== 'adopted/foster',
+        gender: cfg.gender,
+        earrings: cfg.earrings,
+        goldChain: cfg.goldChain,
+        origin: cfg.origin,
+        heritage: cfg.heritage,
+        heritageRevealed: cfg.origin !== 'adopted/foster',
         dnaTestDone: false,
-        skinTone: setupSkin,
+        skinTone: cfg.skinTone,
         hairStyle: safeHair,
-        hairColor: setupHairColor,
-        hairDyed: setupHairDyed,
-        tattoo: setupTattoo,
+        hairColor: cfg.hairColor,
+        hairDyed: cfg.hairDyed,
+        tattoo: cfg.tattoo,
         facialHair: safeFacial,
         karma: 0,
         body: defaultBodyState(),
@@ -551,14 +553,14 @@ export default function App() {
         {
           id: uid('f'),
           turn: 1,
-          month: baseState.month,
-          year: cleanYear,
+          month: cfg.baseState.month,
+          year: cfg.cleanYear,
           category: 'milestone',
-          title: `Day One in ${cleanCity} (${cleanYear})`,
+          title: `Day One in ${cfg.cleanCity} (${cfg.cleanYear})`,
           location: homeTile?.label ?? 'Home Block',
-          body: `${cleanName} (${setupGender}) stepped out the front door at ${homeTile?.label ?? 'home'} (${originDef.label}).${startGangDef ? ` Already tied in with ${startGangDef.name} as a Runner.` : ' Unaffiliated and charting a path block by block.'}`,
+          body: `${cfg.cleanName} (${cfg.gender}) stepped out the front door at ${homeTile?.label ?? 'home'} (${originDef.label}).${startGangDef ? ` Already tied in with ${startGangDef.name} as a Runner.` : ' Unaffiliated and charting a path block by block.'}`,
           quote:
-            setupOrigin === 'adopted/foster'
+            cfg.origin === 'adopted/foster'
               ? 'Never really knew where my roots came from—clinic does ancestry tests.'
               : 'Keep your bread clean or keep your head down.',
           deltas: [
@@ -568,13 +570,133 @@ export default function App() {
           ],
         },
       ],
-      banners: [{ id: uid('bn'), title: cleanCity, detail: `${cleanName} · ${originDef.label}`, tone: 'bone' }],
+      banners: [{ id: uid('bn'), title: cfg.cleanCity, detail: `${cfg.cleanName} · ${originDef.label}`, tone: 'bone' }],
       lastSavedAt: new Date().toISOString(),
     }));
     setActiveTab('map');
     setShowTerritories(false);
     setSelectedTileId(homeId);
     setFocusRequest({ col: homeTile?.col ?? 1, row: homeTile?.row ?? 1, nonce: Date.now() });
+  };
+
+  const handleStartNewLife = () => {
+    const cityPresets = getEffectiveCityNamePresets();
+    const cleanCity = setupCityName.trim() || cityPresets[0] || CITY_NAME_PRESETS[0];
+    const cleanName = setupName.trim() || 'Devon Brooks';
+    const parsedYear = parseInt(setupYear.trim(), 10);
+    const cleanYear = Number.isFinite(parsedYear) ? clamp(parsedYear, 1920, 2100) : state.timeline_year;
+    const rng = createRng(state.city.seed + 313);
+    const heritage = generateHeritage(rng);
+    const gangs: Gang[] = setupGangs.map((g) => ({
+      ...g,
+      palette:
+        g.palette?.primary === g.color
+          ? g.palette
+          : buildPaletteFromColors(g.color, g.palette?.tagStyle ?? 'solid', g.palette?.accent),
+    }));
+    const currentIds = state.gangs.map((g) => g.id).join('|');
+    const nextIds = gangs.map((g) => g.id).join('|');
+    const baseState =
+      currentIds !== nextIds ? createNewGameState(state.city.seed, cleanCity, gangs, cleanYear) : state;
+
+    spawnNewLife({
+      baseState,
+      cleanCity,
+      cleanYear,
+      cleanName,
+      gender: setupGender,
+      origin: setupOrigin,
+      heritage,
+      skinTone: setupSkin,
+      hairStyle: setupHair,
+      hairColor: setupHairColor,
+      hairDyed: setupHairDyed,
+      facialHair: setupFacial,
+      earrings: setupEarrings,
+      goldChain: setupGoldChain,
+      tattoo: setupTattoo,
+      startGang: setupStartGang,
+      gangs,
+      rng,
+    });
+  };
+
+  const handleSurpriseMe = () => {
+    const freshSeed = Math.floor(100000 + Math.random() * 899999);
+    const rng = createRng(freshSeed + Date.now() % 9973);
+    const freshWorld = createNewGameState(freshSeed);
+
+    const gRoll = rng();
+    const gender: Gender = gRoll < 0.46 ? 'man' : gRoll < 0.92 ? 'woman' : 'non-binary';
+    const heritage = generateHeritage(rng);
+    const look = nameFromHeritage(heritage, rng, gender);
+
+    const validHairs = hairPoolForGender(gender);
+    const hairStyle = validHairs[Math.floor(rng() * validHairs.length)] ?? validHairs[0];
+
+    const naturalColors = HAIR_COLORS.filter((c) => !c.dyed);
+    const dyedColors = HAIR_COLORS.filter((c) => c.dyed);
+    const isDyed = rng() < 0.16 && dyedColors.length > 0;
+    const leadCode = heritage[0]?.code ?? 'blk_us';
+    const darkNaturals = naturalColors.filter((c) => c.id === 'jet' || c.id === 'espresso');
+    const hairChoice = isDyed
+      ? dyedColors[Math.floor(rng() * dyedColors.length)]
+      : leadCode !== 'wht_us' && darkNaturals.length > 0 && rng() < 0.78
+        ? darkNaturals[Math.floor(rng() * darkNaturals.length)]
+        : naturalColors[Math.floor(rng() * naturalColors.length)] ?? HAIR_COLORS[0];
+
+    const nonNoneFacials = FACIAL_HAIRS.filter((f) => f !== 'none');
+    const facialHair: FacialHair =
+      gender === 'man' && nonNoneFacials.length > 0 && rng() < 0.52
+        ? nonNoneFacials[Math.floor(rng() * nonNoneFacials.length)]
+        : 'none';
+
+    const earrings = rng() < (gender === 'woman' ? 0.5 : 0.24);
+    const goldChain = rng() < 0.28;
+    const tattoo = rng() < 0.25;
+
+    const originDef = ORIGINS[Math.floor(rng() * ORIGINS.length)] ?? ORIGINS[0];
+    const startGang =
+      originDef.allowsStartCrew && freshWorld.gangs.length > 0 && rng() < 0.45
+        ? freshWorld.gangs[Math.floor(rng() * freshWorld.gangs.length)].id
+        : null;
+
+    setSetupCityName(freshWorld.city.name);
+    setSetupYear(String(freshWorld.timeline_year));
+    setSetupName(look.name);
+    setSetupGender(gender);
+    setSetupSkin(look.skinTone);
+    setSetupHair(hairStyle);
+    setSetupHairColor(hairChoice.hex);
+    setSetupHairDyed(hairChoice.dyed);
+    setSetupFacial(facialHair);
+    setSetupEarrings(earrings);
+    setSetupGoldChain(goldChain);
+    setSetupTattoo(tattoo);
+    setSetupOrigin(originDef.id);
+    setSetupStartGang(startGang);
+    setSetupGangs(freshWorld.gangs.map((g) => ({ ...g })));
+
+    spawnNewLife({
+      baseState: freshWorld,
+      cleanCity: freshWorld.city.name,
+      cleanYear: freshWorld.timeline_year,
+      cleanName: look.name,
+      gender,
+      origin: originDef.id,
+      heritage,
+      skinTone: look.skinTone,
+      hairStyle,
+      hairColor: hairChoice.hex,
+      hairDyed: hairChoice.dyed,
+      facialHair,
+      earrings,
+      goldChain,
+      tattoo,
+      startGang,
+      gangs: freshWorld.gangs,
+      rng,
+    });
   };
 
   const handleWipeNewCity = () => {
@@ -1675,14 +1797,24 @@ export default function App() {
             </div>
           </div>
 
-          <div className="mt-6 flex items-center justify-between gap-3 border-t border-[#262632] pt-4">
-            <button
-              type="button"
-              onClick={handleWipeNewCity}
-              className="h-11 border border-[#262632] bg-[#0a0a0c] px-4 text-xs text-[#9896a3] hover:text-[#ecebe4]"
-            >
-              Fresh Seed
-            </button>
+          <div className="mt-6 flex flex-wrap items-center justify-between gap-2.5 border-t border-[#262632] pt-4">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleWipeNewCity}
+                className="h-11 border border-[#262632] bg-[#0a0a0c] px-4 text-xs text-[#9896a3] hover:text-[#ecebe4]"
+              >
+                Fresh Seed
+              </button>
+              <button
+                type="button"
+                onClick={handleSurpriseMe}
+                className="flex h-11 items-center gap-1.5 border border-[#d6a754] bg-[#211a10] px-4 text-xs font-semibold text-[#ecebe4] hover:border-[#ecebe4]"
+              >
+                <Dices className="h-3.5 w-3.5 text-[#d6a754]" />
+                Surprise Me
+              </button>
+            </div>
             <button
               type="button"
               onClick={handleStartNewLife}
