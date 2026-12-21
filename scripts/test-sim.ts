@@ -63,6 +63,7 @@ import { seedAllGangNpcs } from '../src/game/worldDrama';
 import {
   bankTransferAction,
   barPourAction,
+  buyPropertyAction,
   gasStationAction,
   laborShiftAction,
   liquorScratchAction,
@@ -72,6 +73,13 @@ import {
   stripMallAction,
   taxCornerAction,
 } from '../src/game/uiActions';
+import {
+  clearCityCrisis,
+  fortifyAllPropertiesState,
+  fortifySinglePropertyState,
+  tickCityCrisis,
+  triggerManualCrisis,
+} from '../src/game/cityCrises';
 import { VEHICLE_CATALOG } from '../src/game/data';
 import { cloneGameState, getTurnActionCount } from '../src/game/utils';
 import { killNpc, tickNpcMortality, tickPlayerLethalRisks } from '../src/game/mortality';
@@ -1507,6 +1515,206 @@ test('radio metadata filename parsing & Rap/Soul playlist auto-sorting', () => {
   assert.equal(isSupportedAudioFile({ name: 'track.weba', type: '' }), true);
   assert.equal(hasAudioMagicBytes(oggBuf.buffer), true);
   assert.equal(hasAudioMagicBytes(new TextEncoder().encode('just plain text file').buffer), false);
+});
+
+// 16. Expanded Self > Actions, Property Discount, Grid Sabotage & High-Roller Gambling
+test('expanded self actions, finder deed discount, grid sabotage, and ceelo/prop gambling work cleanly', () => {
+  let s = createNewGameState(7719);
+  s.player.cash = 3500;
+  s.player.bank = 2000;
+  s.player.heat = 55;
+  s.player.clout = 60;
+  s.player.karma = 25;
+  if (s.player.skills) {
+    s.player.skills.tech = 25;
+    s.player.skills.street = 25;
+    s.player.skills.business = 25;
+  }
+
+  const vBuy = buyVehicle(s, VEHICLE_CATALOG[0].id);
+  assert.equal(vBuy.ok, true);
+  s = vBuy.state;
+
+  // Pulse & Self-care actions
+  const cookout = executeLifeActivity(s, 'block_cookout');
+  assert.notEqual(cookout, s);
+  assert.equal(cookout.player.clout, s.player.clout + 10);
+
+  const burner = executeLifeActivity(cookout, 'burner_swap');
+  assert.notEqual(burner, cookout);
+  assert.ok(burner.player.heat < cookout.player.heat);
+
+  const soup = executeLifeActivity(burner, 'soup_kitchen');
+  assert.notEqual(soup, burner);
+  assert.ok((soup.player.karma ?? 0) > (burner.player.karma ?? 0));
+
+  const spar = executeLifeActivity(soup, 'spar_pit');
+  assert.notEqual(spar, soup);
+  assert.ok(spar.player.maxHp > soup.player.maxHp);
+
+  // Street Hustles + 15% finder property discount
+  const sneak = executeLifeActivity(spar, 'sneaker_resell');
+  assert.notEqual(sneak, spar);
+  const cuts = executeLifeActivity(sneak, 'backyard_cuts');
+  assert.notEqual(cuts, sneak);
+  const scrap = executeLifeActivity(cuts, 'scrap_salvage');
+  assert.notEqual(scrap, cuts);
+
+  const tip = executeLifeActivity(scrap, 'finder_tip');
+  assert.equal(tip.player.nextPropDiscountPct, 15, 'Finder tip must arm 15% property discount');
+  const buyableTile = tip.tiles.find((t) => !t.isWater && !t.isRoad && t.price > 80 && t.owner !== 'player')!;
+  assert.ok(buyableTile, 'Expected buyable tile');
+  const expectedDiscountPrice = Math.max(40, Math.round(buyableTile.price * 0.85));
+  const bought = buyPropertyAction(tip, buyableTile);
+  assert.equal(bought.player.nextPropDiscountPct, 0, 'Buying a property must consume and reset nextPropDiscountPct');
+  assert.equal(bought.properties[bought.properties.length - 1].purchasePrice, expectedDiscountPrice);
+
+  // Underworld ops
+  const fenced = executeLifeActivity(bought, 'fence_goods');
+  assert.notEqual(fenced, bought);
+
+  const scanned = executeLifeActivity(fenced, 'scanner_sweep');
+  assert.equal(scanned.player.scannerActiveTurn, scanned.turn);
+
+  const framed = executeLifeActivity(scanned, 'frame_rival');
+  assert.notEqual(framed, scanned);
+  assert.ok((framed.city.chaosScore ?? 0) > (scanned.city.chaosScore ?? 0));
+
+  // Cut substation power triggers or escalates blackout when tech >= 15
+  let gridBase = cloneGameState(framed);
+  gridBase.city.chaosScore = 40;
+  gridBase.city.activeCrisis = null;
+  const gridCut = executeLifeActivity(gridBase, 'cut_power');
+  assert.notEqual(gridCut, gridBase);
+  assert.equal(gridCut.city.activeCrisis?.kind, 'blackout', 'Substation sabotage with high chaos must trigger blackout');
+
+  // Crisis actions during blackout & crackdown/armageddon
+  const genFlip = executeLifeActivity(gridCut, 'sell_generators');
+  assert.notEqual(genFlip, gridCut);
+  const lootRes = executeLifeActivity(genFlip, 'loot_store');
+  assert.notEqual(lootRes, genFlip);
+
+  const armaState = triggerManualCrisis(lootRes, 'armageddon');
+  const ckRun = executeLifeActivity(armaState, 'run_checkpoint');
+  assert.notEqual(ckRun, armaState);
+
+  const calm = executeLifeActivity(ckRun, 'broker_calm');
+  assert.notEqual(calm, ckRun);
+  assert.ok((calm.city.chaosScore ?? 100) < (ckRun.city.chaosScore ?? 0));
+
+  // Chop shop removes active vehicle
+  const chopVehCount = calm.player.vehicles.length;
+  const chopped = executeLifeActivity(calm, 'chop_shop');
+  assert.equal(chopped.player.vehicles.length, chopVehCount - 1);
+
+  // High-roller Cee-Lo & Turf Prop Bet gambling ($250 / $500)
+  const g1 = playGambling(chopped, 'ceelo', 250);
+  assert.notEqual(g1, chopped);
+  assert.ok(Number.isFinite(g1.player.cash));
+  const g2 = playGambling(g1, 'prop_bet', 500);
+  assert.notEqual(g2, g1);
+  assert.ok(Number.isFinite(g2.player.cash));
+});
+
+// 17. City Crises Engine, Fortification Immunity & All 19 Crisis/Parody Events
+test('city crises engine, fortification immunity, and all 19 crisis/parody events resolve cleanly', () => {
+  let s = createNewGameState(9182);
+  s.player.cash = 4000;
+  s.player.bank = 2000;
+  s.player.clout = 70;
+  s.player.karma = 25;
+  if (s.player.skills) {
+    s.player.skills.business = 25;
+    s.player.skills.street = 25;
+    s.player.skills.tech = 25;
+  }
+
+  // Own two properties so we can test fortified vs unfortified looting protection
+  const tiles = s.tiles.filter((t) => !t.isWater && !t.isRoad && t.price > 80 && t.owner !== 'player').slice(0, 2);
+  assert.equal(tiles.length, 2);
+  s = buyPropertyAction(s, tiles[0]);
+  s = buyPropertyAction(s, tiles[1]);
+  assert.equal(s.properties.length, 2);
+
+  // Single property fortify + clear + all-blocks fortify
+  const fOne = fortifySinglePropertyState(s, s.properties[0].tileId);
+  assert.equal(fOne.ok, true);
+  assert.equal(fOne.state.properties[0].fortifiedTurns, 3);
+  assert.equal(fOne.state.properties[1].fortifiedTurns ?? 0, 0);
+
+  // During armageddon tick with rng always 0 (< 0.45 loot chance), fortified prop #0 stays undamaged while unfortified prop #1 can get looted
+  let riotTest = triggerManualCrisis(fOne.state, 'armageddon');
+  tickCityCrisis(riotTest, () => 0.05, () => {}, () => {});
+  assert.equal(riotTest.properties[0].damagedMonths ?? 0, 0, 'Fortified property must be immune to crisis looting');
+  assert.equal(riotTest.properties[1].damagedMonths, 1, 'Unfortified property should be vulnerable to Armageddon looting');
+
+  // Fortifying all blocks clears damagedMonths & protects both
+  const fAll = fortifyAllPropertiesState(riotTest);
+  assert.equal(fAll.ok, true);
+  assert.equal(fAll.state.properties[0].damagedMonths, 0);
+  assert.equal(fAll.state.properties[1].damagedMonths, 0);
+  assert.equal(fAll.state.properties[1].fortifiedTurns, 3);
+
+  // Manual trigger & clear for each crisis kind
+  for (const kind of ['blackout', 'crackdown', 'riot', 'armageddon'] as const) {
+    const trig = triggerManualCrisis(fAll.state, kind);
+    assert.equal(trig.city.activeCrisis?.kind, kind);
+    const cleared = clearCityCrisis(trig);
+    assert.equal(cleared.city.activeCrisis, null);
+  }
+
+  // crisisFrequency === 'off' suppresses active crises
+  const offState = triggerManualCrisis(fAll.state, 'riot');
+  offState.settings.crisisFrequency = 'off';
+  tickCityCrisis(offState, createRng(11), () => {}, () => {});
+  assert.equal(offState.city.activeCrisis, null, 'Off crisis frequency must clear active crises');
+
+  // Resolve all 19 new Crisis & Parody event templates
+  const templateChoices: Array<{ templateId: string; choiceId: string }> = [
+    { templateId: 'crisis_blackout_elevator', choiceId: 'pry' },
+    { templateId: 'crisis_blackout_standoff', choiceId: 'share_candles' },
+    { templateId: 'crisis_blackout_generators', choiceId: 'sell_cut' },
+    { templateId: 'crisis_crackdown_checkpoint', choiceId: 'bluff_badge' },
+    { templateId: 'crisis_crackdown_warrant', choiceId: 'lawyer_up' },
+    { templateId: 'crisis_riot_march', choiceId: 'guard_block' },
+    { templateId: 'crisis_riot_molotov', choiceId: 'douse' },
+    { templateId: 'crisis_arma_convoy', choiceId: 'broker_cease' },
+    { templateId: 'njc_brickhouse', choiceId: 'tax_lobby' },
+    { templateId: 'njc_keepers', choiceId: 'talk_down' },
+    { templateId: 'bnth_lecture', choiceId: 'listen_up' },
+    { templateId: 'bnth_burger', choiceId: 'pull_homie' },
+    { templateId: 'bnth_scout', choiceId: 'night_prep' },
+    { templateId: 'tct_elevator', choiceId: 'copy_ledger' },
+    { templateId: 'tct_broadcast', choiceId: 'trace_signal' },
+    { templateId: 'gtasa_train', choiceId: 'take_tunnel' },
+    { templateId: 'gtasa_drivethru', choiceId: 'duck_dash' },
+    { templateId: 'gtasa_green_coupe', choiceId: 'leak_tape' },
+    { templateId: 'gtasa_culdesac', choiceId: 'evac_elders' },
+  ];
+
+  for (const tc of templateChoices) {
+    const evState = cloneGameState(fAll.state);
+    evState.city.activeCrisis = tc.templateId === 'gtasa_green_coupe' ? null : triggerManualCrisis(evState, 'armageddon').city.activeCrisis;
+    const evt: PendingEvent = {
+      id: `test_${tc.templateId}`,
+      templateId: tc.templateId,
+      title: tc.templateId,
+      location: 'Test Block',
+      category: 'life',
+      body: 'Test body',
+      choices: [{ id: tc.choiceId, label: 'Test', preview: '', risk: 'low' }],
+    };
+    const deltas: Array<{ label: string; tone: 'pos' | 'neg' | 'gold' | 'blue' | 'heat' | 'neutral' }> = [];
+    const out = resolveWorldDramaChoice(evState, evt, tc.choiceId, createRng(42), deltas);
+    assert.ok(out && out.length > 0, `Expected resolution text for ${tc.templateId}:${tc.choiceId}`);
+    assert.ok(Number.isFinite(evState.player.cash), `Cash must remain finite after ${tc.templateId}`);
+    if (tc.templateId === 'gtasa_green_coupe') {
+      assert.equal(evState.city.activeCrisis?.kind, 'riot', 'Leaking Pendelton tape must spark citywide riots');
+    }
+    if (tc.templateId === 'bnth_lecture') {
+      assert.equal(evState.player.nextPropDiscountPct, 15, 'Lecture listen_up should grant 15% deed discount');
+    }
+  }
 });
 
 console.log('\nAll simulation tests passed!');

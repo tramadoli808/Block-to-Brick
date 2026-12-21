@@ -1,4 +1,5 @@
 import { createInjury } from './bodyAndEncounters';
+import { adjustCityChaos, tickCityCrisis } from './cityCrises';
 import { getPoiTile } from './cityGenerator';
 import { JOBS, PRISON_JOBS, STREET_RANKS, WORLD_NEWS_POOL } from './data';
 import { getGangTreatyStatus, rollAutoProgressionEvent } from './worldDrama';
@@ -127,12 +128,15 @@ export const economyPlugin: GamePlugin = {
     const p = state.player;
     const jailed = Boolean(state.prison && state.prison.monthsLeft > 0);
     const recMod = state.city.activeModifier === 'recession' ? 0.88 : 1;
+    const crisis = state.city.activeCrisis ?? null;
+    const blackoutRentMod = crisis?.kind === 'blackout' ? 0.65 : 1;
     const bizRentMod = 1 + Math.min(0.45, (p.skills?.business ?? 0) * 0.0045);
 
     let totalRent = 0;
     for (const prop of state.properties) {
+      if ((prop.damagedMonths ?? 0) > 0 && (prop.fortifiedTurns ?? 0) <= 0) continue;
       const mult = prop.upgradeLevel === 0 ? 1 : prop.upgradeLevel === 1 ? 1.3 : prop.upgradeLevel === 2 ? 1.65 : 2.1;
-      totalRent += Math.round(prop.rent * mult * recMod * bizRentMod);
+      totalRent += Math.round(prop.rent * mult * recMod * blackoutRentMod * bizRentMod);
     }
 
     let jobPay = 0;
@@ -151,7 +155,10 @@ export const economyPlugin: GamePlugin = {
           });
           addBanner({ title: 'Job Lost', detail: `${job.title} dropped you over heat.`, tone: 'brick' });
         } else {
-          jobPay = Math.round(job.pay * (state.city.activeModifier === 'studio_boom' && job.id === 'producer' ? 1.25 : 1));
+          const crisisJobMod = crisis?.kind === 'blackout' ? 0.65 : crisis?.kind === 'armageddon' ? 0.72 : 1;
+          jobPay = Math.round(
+            job.pay * (state.city.activeModifier === 'studio_boom' && job.id === 'producer' ? 1.25 : 1) * crisisJobMod
+          );
           jobName = job.title;
           p.bank += jobPay;
           p.stress = clamp(p.stress + 4, 0, 100);
@@ -370,16 +377,23 @@ export const policeAndPrisonPlugin: GamePlugin = {
     // Do not stack another arrest while trial is already pending
     if (state.pendingTrial) return;
 
-    const sweepBonus = state.city.activeModifier === 'taskforce' ? 0.14 : 0;
+    const activeCrisisKind = state.city.activeCrisis?.kind ?? null;
+    const sweepBonus =
+      (state.city.activeModifier === 'taskforce' ? 0.14 : 0) +
+      (activeCrisisKind === 'crackdown' ? 0.22 : activeCrisisKind === 'armageddon' ? 0.1 : 0);
     const carryWep = p.carryWeaponId ? p.weapons.find((w) => w.id === p.carryWeaponId) : undefined;
     const activeVehPre = p.activeVehicleId ? p.vehicles.find((v) => v.id === p.activeVehicleId && !v.impounded) : undefined;
-    const wepHeat = carryWep && carryWep.illegal ? 0.12 : 0;
+    const wepHeat = carryWep && carryWep.illegal ? (activeCrisisKind === 'crackdown' ? 0.22 : 0.12) : 0;
     const hotWepRisk = carryWep?.hot ? 0.1 : 0;
     const hotVehRisk = activeVehPre?.hot ? 0.08 : 0;
     const karmaMod = (p.karma ?? 0) >= 30 ? -0.08 : (p.karma ?? 0) <= -30 ? 0.06 : 0;
-    const arrestThreshold = p.wantedFugitive ? 30 : 72;
+    const arrestThreshold = p.wantedFugitive ? 30 : activeCrisisKind === 'crackdown' ? 56 : 72;
 
-    state.city.policeSweepActive = state.city.heatLevel > 48 || state.city.activeModifier === 'taskforce';
+    state.city.policeSweepActive =
+      state.city.heatLevel > 48 ||
+      state.city.activeModifier === 'taskforce' ||
+      activeCrisisKind === 'crackdown' ||
+      activeCrisisKind === 'armageddon';
     state.city.heatLevel = clamp(Math.round(p.heat * 0.65 + (state.city.policeSweepActive ? 14 : 6)), 10, 95);
 
     if (p.heat >= arrestThreshold && rng() < clamp((p.heat - arrestThreshold + 18) / 100 + sweepBonus + wepHeat + hotWepRisk + hotVehRisk + karmaMod, 0.05, 0.92)) {
@@ -389,6 +403,7 @@ export const policeAndPrisonPlugin: GamePlugin = {
         const dmg = fatal ? p.hp : 34 + Math.floor(rng() * 14);
         p.hp = clamp(p.hp - dmg, 0, p.maxHp);
         p.heat = clamp(p.heat + 15, 0, 100);
+        adjustCityChaos(state, 10);
         if (!fatal && !p.injuries) p.injuries = [];
         if (!fatal) p.injuries!.push(createInjury('ambush', rng));
         addFeed({
@@ -1032,14 +1047,26 @@ export const transitAmbushPlugin: GamePlugin = {
       .filter((n) => n.alive && !n.inPrison && n.gangId === gang.id)
       .reduce((m, n) => Math.max(m, n.grudgeScore), gang.grudge === 'blood' ? 85 : gang.grudge === 'beef' ? 50 : 15);
 
+    const scannerBonus = state.player.scannerActiveTurn === state.turn ? -0.14 : 0;
+    const crisisMod =
+      state.city.activeCrisis?.kind === 'armageddon'
+        ? 0.14
+        : state.city.activeCrisis?.kind === 'riot'
+          ? 0.07
+          : state.city.activeCrisis?.kind === 'crackdown'
+            ? -0.09
+            : 0;
+
     const chance = clamp(
       (gang.aggression ?? 0.55) * 0.18 +
         maxRivalGrudge / 250 +
-        state.player.heat * 0.002 -
+        state.player.heat * 0.002 +
+        scannerBonus +
+        crisisMod -
         (homeTile?.zone === 'suburbs' ? 0.08 : 0) -
         (state.player.hasCar ? 0.06 : 0),
-      0.04,
-      0.65
+      0.03,
+      0.72
     );
     if (rng() >= chance) return null;
 
@@ -1094,6 +1121,7 @@ export function runTurnPlugins(ctx: PluginContext): void {
     if (!isPluginActive(ctx.state, plugin.id)) continue;
     plugin.onGangTick?.(ctx);
   }
+  tickCityCrisis(ctx.state, ctx.rng, ctx.addFeed, ctx.addBanner);
   if (!ctx.state.pendingEvent && !ctx.state.pendingTrial && !ctx.state.player.dead) {
     for (const plugin of ALL_PLUGINS) {
       if (!isPluginActive(ctx.state, plugin.id)) continue;

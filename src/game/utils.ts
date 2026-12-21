@@ -50,7 +50,10 @@ export function cloneGameState(prev: GameState, opts: CloneGameStateOptions = {}
   const p = prev.player;
   return {
     ...prev,
-    city: opts.city ? { ...prev.city } : prev.city,
+    city: {
+      ...prev.city,
+      activeCrisis: prev.city.activeCrisis ? { ...prev.city.activeCrisis } : prev.city.activeCrisis,
+    },
     tiles: opts.tiles ? prev.tiles.map((t) => ({ ...t })) : prev.tiles,
     districts: opts.city ? prev.districts.map((d) => ({ ...d })) : prev.districts,
     pois: opts.city ? prev.pois.map((x) => ({ ...x })) : prev.pois,

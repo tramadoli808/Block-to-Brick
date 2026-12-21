@@ -32,7 +32,16 @@ export function ensureLifeFields(state: GameState): void {
   if (p.rentedTileId === undefined) p.rentedTileId = null;
   if (p.cheatingCount === undefined) p.cheatingCount = 0;
   if (p.activeMission === undefined) p.activeMission = null;
+  if (p.scannerActiveTurn === undefined) p.scannerActiveTurn = 0;
+  if (p.nextPropDiscountPct === undefined) p.nextPropDiscountPct = 0;
   if (!Array.isArray(state.rackets)) state.rackets = [];
+  if (state.city.chaosScore === undefined) state.city.chaosScore = 14;
+  if (state.city.activeCrisis === undefined) state.city.activeCrisis = null;
+  if (!state.settings.crisisFrequency) state.settings.crisisFrequency = 'standard';
+  for (const pr of state.properties) {
+    if (pr.fortifiedTurns === undefined) pr.fortifiedTurns = 0;
+    if (pr.damagedMonths === undefined) pr.damagedMonths = 0;
+  }
 }
 
 export function meetsEducation(current: EducationLevel, req?: EducationLevel): boolean {

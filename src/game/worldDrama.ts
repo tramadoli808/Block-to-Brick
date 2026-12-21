@@ -17,6 +17,11 @@ import {
 } from './gangPolitics';
 import { killNpc } from './mortality';
 import {
+  CRISIS_META,
+  adjustCityChaos,
+  makeCrisisState,
+} from './cityCrises';
+import {
   buildTrialFromCrimes,
   getCellmateNpc,
   hasPrisonShank,
@@ -1378,6 +1383,315 @@ export function rollAutoProgressionEvent(state: GameState, rng: () => number): P
         ],
       }, 9);
     }
+
+    /* ---------------- CITY CRISIS SURVIVAL EVENTS ---------------- */
+    const activeCk = state.city.activeCrisis?.kind ?? null;
+    if (activeCk === 'blackout') {
+      push(4.4, {
+        id: `crisis_blk_elev_${state.turn}`,
+        templateId: 'crisis_blackout_elevator',
+        title: 'Pitch-Black Elevator Trap',
+        location: tileLabel,
+        category: 'life',
+        body: 'The entire grid died between the third and fourth floor of the housing stack. Only red battery exit bulbs glow through the dust.',
+        quote: 'Emergency bell just clicks—nobody on dispatch tonight.',
+        speakerName: 'Stuck Commuter',
+        choices: [
+          { id: 'pry', label: 'Pry Doors & Climb Out', preview: 'Street check · +12 clout · scrape risk', risk: 'med' },
+          { id: 'wait', label: 'Wait for Backup Generator', preview: '+6 stress · safe', risk: 'low' },
+          { id: 'boost_cash', label: 'Crack Lobby Vending Box', preview: '+$95 · +8 heat · -6 karma', risk: 'med' },
+        ],
+      }, 4);
+      push(4.2, {
+        id: `crisis_blk_stand_${state.turn}`,
+        templateId: 'crisis_blackout_standoff',
+        title: 'Candlelight Stoop Standoff',
+        location: tileLabel,
+        category: 'conflict',
+        body: 'Zero streetlights down the corridor—shadows gather along parked cars while silhouettes test apartment doors two buildings over.',
+        quote: 'Who down there by the staircase?',
+        speakerName: 'Block Watch',
+        choices: [
+          { id: 'flash_piece', label: 'Rack Iron & Claim the Porch', preview: '+14 clout · +12 heat · brawl risk', risk: 'high' },
+          { id: 'share_candles', label: 'Share Flashlights & Water', preview: '+14 karma · -8 stress · -6 chaos', risk: 'low' },
+          { id: 'slip_back', label: 'Bolt Deadbolts Inside', preview: 'Safe · zero loss', risk: 'low' },
+        ],
+      }, 4);
+      push(4.0, {
+        id: `crisis_blk_gen_${state.turn}`,
+        templateId: 'crisis_blackout_generators',
+        title: 'Generator Cord Hustle on 6th',
+        location: tileLabel,
+        category: 'money',
+        body: 'Half the fridges on the block are thawing fast while someone drags a loud portable Honda generator down the driveway.',
+        quote: 'Twenty bucks an hour for deep-freezer juice.',
+        speakerName: 'Porch Mechanic',
+        choices: [
+          { id: 'sell_cut', label: 'Run Cords & Split Earnings ($40)', preview: '-$40 -> +$155 · +4 business', risk: 'low' },
+          { id: 'wire_block', label: 'Splice Streetlight Feeder Free', preview: '+18 clout · +3 tech · +10 chaos', risk: 'high' },
+          { id: 'pass', label: 'Keep Fuel Sealed at Home', preview: '-6 stress · calm', risk: 'low' },
+        ],
+      }, 4);
+    } else if (activeCk === 'crackdown') {
+      push(4.6, {
+        id: `crisis_ck_check_${state.turn}`,
+        templateId: 'crisis_crackdown_checkpoint',
+        title: 'Martial Taskforce Barricade',
+        location: 'Main Arterial',
+        category: 'law',
+        body: 'Concrete jersey barriers and four cruiser lightbars choke the whole avenue. Troopers are waving sedans into secondary search lanes.',
+        quote: 'Hands on the dash. Pop the trunk now.',
+        speakerName: 'Taskforce Sergeant',
+        choices: [
+          { id: 'comply', label: 'Step Out Slow & Show ID', preview: '-6 clout · dangerous if carrying iron', risk: 'med' },
+          { id: 'bluff_badge', label: 'Talk Smooth & Flash Clean Paper', preview: 'Street/Biz check · +8 clout · -8 heat', risk: 'med' },
+          { id: 'alley_reverse', label: 'Drop Reverse Through Alley', preview: '+10 clout · +18 heat · wreck risk', risk: 'high' },
+        ],
+      }, 4);
+      push(4.0, {
+        id: `crisis_ck_war_${state.turn}`,
+        templateId: 'crisis_crackdown_warrant',
+        title: 'Sweeper Boots in the Hallway',
+        location: tileLabel,
+        category: 'law',
+        body: 'Heavy radio chatter crackles right outside apartment 2B during the midnight sweep—knocking doors without slowing down.',
+        quote: 'Taskforce sweep! Step into the corridor!',
+        speakerName: 'Hallway Raid',
+        choices: [
+          { id: 'stash_vent', label: 'Ditch Stash in Laundry Duct', preview: '-14 heat · +6 stress', risk: 'low' },
+          { id: 'lawyer_up', label: 'Keep Chain On & Demand Warrant', preview: '+8 clout · -12 heat if Biz >= 15', risk: 'med' },
+          { id: 'bolt_roof', label: 'Scale Fire Escape Across Roofs', preview: '+14 clout · +22 heat · fall risk', risk: 'high' },
+        ],
+      }, 4);
+    } else if (activeCk === 'riot') {
+      push(4.5, {
+        id: `crisis_riot_march_${state.turn}`,
+        templateId: 'crisis_riot_march',
+        title: 'Overflow March Hits Commercial Strip',
+        location: 'Commercial Strip',
+        category: 'conflict',
+        body: 'Hundreds flood past shuttered pawn shops waving signs and dragging trash bins into barricades as sirens wail three blocks east.',
+        quote: 'Ain’t nobody going home tonight!',
+        speakerName: 'Street Crowd',
+        choices: [
+          { id: 'guard_block', label: 'Stand Watch Outside Corner Shops', preview: '+14 clout · +10 karma · -8 chaos', risk: 'med' },
+          { id: 'join_surge', label: 'Run With the Storefront Surge', preview: '+$135 · +14 heat · +12 chaos', risk: 'high' },
+          { id: 'film_news', label: 'Document & Cut Side Street', preview: '+6 clout · +4 tech · safe', risk: 'low' },
+        ],
+      }, 4);
+      push(4.2, {
+        id: `crisis_riot_mol_${state.turn}`,
+        templateId: 'crisis_riot_molotov',
+        title: 'Bottle Flicker Outside Corner Market',
+        location: tileLabel,
+        category: 'conflict',
+        body: 'A lit rag bottle slams against the rolled steel awning next door, throwing orange sparks across spilled crates.',
+        quote: 'Grab a bucket before the whole roof goes!',
+        speakerName: 'Shopkeeper',
+        choices: [
+          { id: 'douse', label: 'Grab Hose & Stamp Flames Out', preview: '+14 karma · +12 clout · -8 chaos', risk: 'med' },
+          { id: 'loot_spill', label: 'Swipe Till While Clerk Runs', preview: '+$165 · +18 heat · -12 karma', risk: 'high' },
+          { id: 'pull_away', label: 'Pull Elders Clear of Smoke', preview: '+8 karma · safe', risk: 'low' },
+        ],
+      }, 4);
+    } else if (activeCk === 'armageddon') {
+      push(5.5, {
+        id: `crisis_arma_conv_${state.turn}`,
+        templateId: 'crisis_arma_convoy',
+        title: 'Three-Way Crossfire at the Overpass',
+        location: tileLabel,
+        category: 'conflict',
+        body: 'Burning barrels light up the whole overpass. Rival pickups block one ramp while national guard trucks sit stalled behind flipped dumpsters.',
+        quote: 'Everything on the avenue is wide open—move or get pinned!',
+        speakerName: 'Armageddon Dispatch',
+        choices: [
+          { id: 'broker_cease', label: 'Call Parley Corridor (Clout>=25)', preview: '-20 chaos · -1m Armageddon · +18 clout', risk: 'med' },
+          { id: 'ambush_convoy', label: 'Raid Stalled Supply Van', preview: '+$260 · +24 clout · heavy fire risk', risk: 'high' },
+          { id: 'hunker_bunker', label: 'Drop Flat Behind Concrete Pier', preview: '-6 stress · survive safely', risk: 'low' },
+        ],
+      }, 4);
+    }
+
+    /* ---------------- PARODY / HOMAGE EVENTS ---------------- */
+    // 1. New Jack City
+    push(1.35, {
+      id: `njc_brickhouse_${state.turn}`,
+      templateId: 'njc_brickhouse',
+      title: 'The Brickhouse Tenement Fortification',
+      location: 'Brickhouse Court',
+      category: 'gang',
+      body: 'Steel hall doors and lookouts with walkie-talkies turned an entire four-story housing stack into a fortified cash machine.',
+      quote: 'Rock-solid cash flow—and the Feds still don’t know which mailbox holds the books.',
+      speakerName: 'Hallway Runner',
+      choices: [
+        { id: 'tax_lobby', label: 'Muscle Lobby Tribute Cut', preview: '+$160 · +16 clout · +18 heat', risk: 'high' },
+        { id: 'tip_taskforce', label: 'Slide Blueprints to Taskforce', preview: '+$90 · -14 heat · rival gang slips', risk: 'med' },
+        { id: 'walk_past', label: 'Keep Boots Off That Stairwell', preview: '+4 karma · clean hands', risk: 'low' },
+      ],
+    }, 9);
+
+    push(1.2, {
+      id: `njc_keepers_${state.turn}`,
+      templateId: 'njc_keepers',
+      title: 'Am I My Brother’s Keeper?',
+      location: 'Penthouse Balcony',
+      category: 'social',
+      body: 'Counted bills cover a glass coffee table while your paranoid lieutenant keeps one hand buried inside his shearling pocket.',
+      quote: 'Funny how numbers come up short every time sirens pass downstairs.',
+      speakerName: 'Tight Lieutenant',
+      choices: [
+        { id: 'talk_down', label: 'Lay Piece on Table & Split Fair', preview: '+$140 · +14 clout · -8 stress', risk: 'low' },
+        { id: 'draw_first', label: 'Draw Before He Finishes Speaking', preview: '+22 clout · +24 heat · shootout risk', risk: 'high' },
+        { id: 'back_out', label: 'Back Through Glass Doors Quiet', preview: '-6 clout · walk out alive', risk: 'low' },
+      ],
+    }, 10);
+
+    // 2. Boyz n the Hood
+    push(1.4, {
+      id: `bnth_lecture_${state.turn}`,
+      templateId: 'bnth_lecture',
+      title: 'Corner Lecture Under the Billboard',
+      location: tileLabel,
+      category: 'life',
+      body: 'A razor-sharp old head leaning on an El Camino points past the liquor store sign—explaining redlining, deed sharks, and why buying your own block changes the whole equation.',
+      quote: 'They want you burning each other out so the bank buys four lots for the price of one.',
+      speakerName: 'Old Head Pops',
+      choices: [
+        { id: 'listen_up', label: 'Hear Him Out & Take Notes', preview: '+6 biz · +10 karma · 15% off next property', risk: 'low' },
+        { id: 'buy_lunch', label: 'Buy Him a Hot Plate ($20)', preview: '-$20 · +14 karma · +8 street · 15% deed off', risk: 'low' },
+        { id: 'brush_off', label: 'Nod Quick & Keep Moving', preview: '+8 clout · -4 karma', risk: 'low' },
+      ],
+    }, 8);
+
+    push(1.3, {
+      id: `bnth_burger_${state.turn}`,
+      templateId: 'bnth_burger',
+      title: 'Midnight Burger-Stand Shoulder Bump',
+      location: 'Crenshaw Burger Stand',
+      category: 'conflict',
+      body: 'Under sodium parking-lot lights, your hot-headed homie locks eyes with three guys stepping toward a trunk full of chrome after a tray bump.',
+      quote: 'Stop the car—let me out right here!',
+      speakerName: 'Heated Homie',
+      choices: [
+        { id: 'pull_homie', label: 'Grab Collar & Pull Him Back Inside', preview: '-4 clout · +14 karma · saves lives', risk: 'low' },
+        { id: 'step_out', label: 'Step to the Trunk Yourself', preview: '+18 clout · +18 heat · ambush risk', risk: 'high' },
+        { id: 'peel_fast', label: 'Slam Drive & Spin Tires Out', preview: '-8 stress · +6 heat', risk: 'med' },
+      ],
+    }, 8);
+
+    push(1.15, {
+      id: `bnth_scout_${state.turn}`,
+      templateId: 'bnth_scout',
+      title: 'Clean Ticket Out the Neighborhood',
+      location: 'Community Desk',
+      category: 'life',
+      body: 'A faded acceptance flyer and clean community fellowship packet sit beside your apartment keys—demanding real hours and ditching late corners.',
+      quote: 'Everybody talks about leaving. Hard part is walking past the porch.',
+      speakerName: 'Program Advisor',
+      choices: [
+        { id: 'night_prep', label: 'Lock In Study & Paperwork ($35)', preview: '-$35 · +8 biz · +6 tech · +10 karma', risk: 'low' },
+        { id: 'burn_flyer', label: 'Stay True to Your Own Block', preview: '+14 clout · +4 street', risk: 'low' },
+        { id: 'stash_card', label: 'Tuck Contact Card in Wallet', preview: '+4 karma · -4 stress', risk: 'low' },
+      ],
+    }, 10);
+
+    // 3. They Cloned Tyrone
+    push(state.city.timeOfDay === 'night' || activeCk === 'blackout' ? 2.1 : 1.1, {
+      id: `tct_elevator_${state.turn}`,
+      templateId: 'tct_elevator',
+      title: 'Freight Hatch Under the Chicken Spot',
+      location: '24h Fried Chicken',
+      category: 'money',
+      body: 'Behind the walk-in fryer sits an unlabelled freight elevator humming three stories down into fluorescent labs, grape-flavored drums, and stacks of neighborhood folders.',
+      quote: 'Why they got everybody on this block indexed by haircut and corner?',
+      speakerName: 'Sharp Accomplice',
+      choices: [
+        { id: 'copy_ledger', label: 'Snap Cloning Ledgers for Hush $$', preview: '+$210 · +6 tech · +14 heat', risk: 'med' },
+        { id: 'grab_vault', label: 'Raid "Extra-Crispy" Cash Drawer', preview: '+$150 · +12 stress · +10 chaos', risk: 'med' },
+        { id: 'slam_hatch', label: 'Drop Freight Door & Dip Upstairs', preview: '+6 karma · -4 stress', risk: 'low' },
+      ],
+    }, 9);
+
+    push(state.city.timeOfDay === 'night' || activeCk === 'blackout' ? 1.85 : 1.0, {
+      id: `tct_broadcast_${state.turn}`,
+      templateId: 'tct_broadcast',
+      title: 'Eerie Synchronized Block Jingle',
+      location: tileLabel,
+      category: 'life',
+      body: 'Even though half the streetlights are flickering, six neighbors across the crosswalk stop mid-sentence humming the exact same eerie soda commercial jingle.',
+      quote: 'Tell me you hear that frequency buzzing off the transformer pole.',
+      speakerName: 'Corner Regular',
+      choices: [
+        { id: 'trace_signal', label: 'Trace Rooftop Repeater Box', preview: '+8 tech · +$110 · +8 chaos', risk: 'med' },
+        { id: 'smash_speaker', label: 'Crowbar Utility Pole Speaker', preview: '+12 clout · +12 heat · -8 chaos', risk: 'med' },
+        { id: 'headphones_in', label: 'Blast Own Headphones & Walk', preview: '-8 stress · safe', risk: 'low' },
+      ],
+    }, 10);
+
+    // 4. GTA: San Andreas
+    push(1.35, {
+      id: `gtasa_train_${state.turn}`,
+      templateId: 'gtasa_train',
+      title: 'Catch the Damn Freight Train',
+      location: 'Freight Ditch Tracks',
+      category: 'conflict',
+      body: 'Four rival shooters crouch atop a rolling boxcar clicking off gravel sparks as your loudmouth partner screams from the back seat to stay tight along the ridge.',
+      quote: 'All you had to do was follow the damn train down the embankment!',
+      speakerName: 'Impatient Rider',
+      choices: [
+        { id: 'gun_bike', label: 'Pin Throttle Along Upper Ridge', preview: '+$220 · +20 clout · +16 heat · crash risk', risk: 'high' },
+        { id: 'take_tunnel', label: 'Cut Underpass to Switchyard', preview: '+$135 · +10 clout · +8 heat', risk: 'med' },
+        { id: 'abandon_chase', label: 'Brake Clear Before Signal Gate', preview: '-6 clout · keep bike clean', risk: 'low' },
+      ],
+    }, 9);
+
+    push(1.3, {
+      id: `gtasa_drivethru_${state.turn}`,
+      templateId: 'gtasa_drivethru',
+      title: 'Ten-Item Drive-Thru Ambush',
+      location: 'Cluckin Drive-Thru',
+      category: 'conflict',
+      body: 'Right as your passenger rattles off two Number 9s, a Number 9 large, and extra dip, a rival four-door screeches sideways across the drive-thru exit.',
+      quote: 'Finish reading my order—they blocking the speaker box!',
+      speakerName: 'Hungry Partner',
+      choices: [
+        { id: 'return_fire', label: 'Lean Out Window Covering the Tray', preview: '+$95 · +18 clout · +20 heat · shootout risk', risk: 'high' },
+        { id: 'floor_coupe', label: 'Hop Curb Over Shrubs Mid-Order', preview: '+8 clout · +8 heat · scrape risk', risk: 'med' },
+        { id: 'duck_dash', label: 'Snatch the Bag & Bolt Alley', preview: '+22 food · +6 stress', risk: 'low' },
+      ],
+    }, 9);
+
+    push(1.25, {
+      id: `gtasa_green_coupe_${state.turn}`,
+      templateId: 'gtasa_green_coupe',
+      title: 'Dusty Green Coupe & Officer Pendelton',
+      location: 'Underpass Alley',
+      category: 'law',
+      body: 'A dirty precinct squad leader drops a black cassette on your hood linking half the taskforce to a dusty green coupe spotted on an old block hit.',
+      quote: 'Walk smart, keep quiet, or the whole district lights up by Friday.',
+      speakerName: 'Officer Pendelton',
+      choices: [
+        { id: 'leak_tape', label: 'Leak Tape Straight to City Radio', preview: '+25 clout · +34 chaos · sparks RIOTS!', risk: 'high' },
+        { id: 'take_hush', label: 'Pocket $240 Hush & Burn Reel', preview: '+$240 · -14 karma · -12 heat', risk: 'med' },
+        { id: 'stomp_tape', label: 'Crush Tape Under Heel & Leave', preview: '+6 karma · zero heat', risk: 'low' },
+      ],
+    }, 10);
+
+    push(activeCk === 'armageddon' || activeCk === 'riot' ? 2.4 : 1.15, {
+      id: `gtasa_culdesac_${state.turn}`,
+      templateId: 'gtasa_culdesac',
+      title: 'Hold the Cul-de-Sac Circle',
+      location: 'Home Circle',
+      category: 'gang',
+      body: 'Headlights flood the dead-end circle from two sides while neighbors lock porch gates and rival colors creep past the palm trees.',
+      quote: 'Circle stays ours—nobody stepping past the hydrant tonight.',
+      speakerName: 'Circle Captain',
+      choices: [
+        { id: 'hold_circle', label: 'Hold Front Porch Line Together', preview: '+26 clout · +$180 · +18 heat · combat risk', risk: 'high' },
+        { id: 'flank_alley', label: 'Cut Side Fences to Break Flank', preview: '+16 clout · +12 heat · med risk', risk: 'med' },
+        { id: 'evac_elders', label: 'Get Elders Inside First', preview: '+16 karma · +10 clout · -6 chaos', risk: 'low' },
+      ],
+    }, 8);
   }
 
   if (candidates.length === 0) return null;
@@ -2482,7 +2796,489 @@ export function resolveWorldDramaChoice(
       return 'Collapsed silent on the booth floor—the pills were laced way past what anyone could survive.';
     }
 
+    /* ---------------- CRISIS SURVIVAL CHOICES ---------------- */
+    case 'crisis_blackout_elevator': {
+      if (choiceId === 'pry') {
+        if (rng() < 0.72 + (p.skills?.street ?? 0) * 0.004) {
+          p.clout += 12;
+          p.stress = clamp(p.stress - 6, 0, 100);
+          deltas.push({ label: '+12 clout', tone: 'gold' }, { label: '-6 stress', tone: 'pos' });
+          return 'Forced the inner clutch latch open, hoisted two riders onto the fourth landing, and walked out steady.';
+        }
+        p.hp = clamp(p.hp - 14, 1, p.maxHp);
+        p.bruises = Math.min(3, p.bruises + 1);
+        p.clout += 6;
+        deltas.push({ label: '-14 hp', tone: 'neg' }, { label: '+6 clout', tone: 'gold' });
+        return 'Ripped your palm climbing out above the steel trim, but made the landing intact.';
+      }
+      if (choiceId === 'boost_cash') {
+        p.cash += 95;
+        p.heat = clamp(p.heat + 8, 0, 100);
+        p.karma = clamp((p.karma ?? 0) - 6, -100, 100);
+        deltas.push({ label: '+$95', tone: 'pos' }, { label: '+8 heat', tone: 'heat' });
+        return 'Once back down in the dark lobby, cracked the jammed coin dispenser clean before anyone spotted you.';
+      }
+      p.stress = clamp(p.stress + 6, 0, 100);
+      deltas.push({ label: '+6 stress', tone: 'neutral' });
+      return 'Sat calm on the floor for forty minutes till the building backup diesel coughed alive.';
+    }
+    case 'crisis_blackout_standoff': {
+      if (choiceId === 'flash_piece') {
+        if (carry || rng() < 0.65) {
+          p.clout += 14;
+          p.heat = clamp(p.heat + 12, 0, 100);
+          deltas.push({ label: '+14 clout', tone: 'gold' }, { label: '+12 heat', tone: 'heat' });
+          return 'Racked steel once into the dark courtyard. Every shadow stepped right back behind the fence.';
+        }
+        p.hp = clamp(p.hp - 16, 1, p.maxHp);
+        p.heat = clamp(p.heat + 10, 0, 100);
+        deltas.push({ label: '-16 hp', tone: 'neg' });
+        return 'Thrown bottles cracked the brick trim when two figures rushed your bluff in the dark.';
+      }
+      if (choiceId === 'share_candles') {
+        p.karma = clamp((p.karma ?? 0) + 14, -100, 100);
+        p.stress = clamp(p.stress - 8, 0, 100);
+        adjustCityChaos(next, -6);
+        deltas.push({ label: '+14 karma', tone: 'pos' }, { label: '-6 chaos', tone: 'pos' });
+        return 'Handed batteries and cold bottled water across the stoop, turning tense shadows into a block watch.';
+      }
+      return 'Dropped the chain bolt silently and let the dark block quiet down around sunrise.';
+    }
+    case 'crisis_blackout_generators': {
+      if (choiceId === 'sell_cut') {
+        if (p.cash >= 40) {
+          p.cash = p.cash - 40 + 155;
+          if (p.skills) p.skills.business = clamp((p.skills.business ?? 8) + 4, 0, 100);
+          deltas.push({ label: '+$115 net', tone: 'pos' }, { label: '+4 business', tone: 'blue' });
+          return 'Co-funded two heavy extension reels and rented backup juice up the whole apartment row.';
+        }
+        p.cash += 45;
+        deltas.push({ label: '+$45', tone: 'pos' });
+        return 'Flagged customers to the porch generator for a tidy finder cut.';
+      }
+      if (choiceId === 'wire_block') {
+        p.clout += 18;
+        p.heat = clamp(p.heat + 14, 0, 100);
+        if (p.skills) p.skills.tech = clamp((p.skills.tech ?? 8) + 3, 0, 100);
+        adjustCityChaos(next, 10);
+        deltas.push({ label: '+18 clout', tone: 'gold' }, { label: '+3 tech', tone: 'blue' }, { label: '+10 chaos', tone: 'heat' });
+        return 'Jumped copper busbars straight off a municipal box—lit half the block till transformers tripped.';
+      }
+      p.stress = clamp(p.stress - 6, 0, 100);
+      deltas.push({ label: '-6 stress', tone: 'pos' });
+      return 'Kept your spare gas cans quiet inside the hall closet and slept through.';
+    }
+    case 'crisis_crackdown_checkpoint': {
+      if (choiceId === 'comply') {
+        p.clout = Math.max(0, p.clout - 6);
+        if (carry?.illegal && rng() < 0.45) {
+          p.heat = clamp(p.heat + 20, 0, 100);
+          const built = buildTrialFromCrimes(next, rng, { idPrefix: 'tr_chk', sting: true, carryWep: carry });
+          next.pendingTrial = {
+            id: built.id,
+            charge: built.charge,
+            severity: built.severity,
+            evidence: built.evidence,
+            bailAmount: built.bailAmount,
+            baseMonths: built.baseMonths,
+            weaponFoundName: built.weaponFoundName,
+          };
+          deltas.push({ label: 'arrested at stop', tone: 'neg' });
+          return `Patrol flashlight caught ${carry.name} under the mat during the crackdown sweep!`;
+        }
+        deltas.push({ label: '-6 clout', tone: 'neutral' });
+        return 'Kept both hands visible on the wheel while troopers swept a mirror underneath the frame.';
+      }
+      if (choiceId === 'bluff_badge') {
+        const pass = rng() < clamp(0.55 + ((p.skills?.street ?? 0) + (p.skills?.business ?? 0)) * 0.004, 0.4, 0.9);
+        if (pass) {
+          p.clout += 8;
+          p.heat = clamp(p.heat - 8, 0, 100);
+          deltas.push({ label: '+8 clout', tone: 'gold' }, { label: '-8 heat', tone: 'pos' });
+          return 'Talked smooth past the clipboard sergeant and waved clean through the flares.';
+        }
+        p.heat = clamp(p.heat + 16, 0, 100);
+        deltas.push({ label: '+16 heat', tone: 'heat' });
+        return 'Sergeant didn’t buy the delivery slip and copied your plates onto the morning sheet.';
+      }
+      p.heat = clamp(p.heat + 18, 0, 100);
+      p.clout += 10;
+      if (rng() < 0.28) {
+        p.hp = clamp(p.hp - 14, 1, p.maxHp);
+        deltas.push({ label: '-14 hp', tone: 'neg' });
+      }
+      deltas.push({ label: '+10 clout', tone: 'gold' }, { label: '+18 heat', tone: 'heat' });
+      return 'Whipped backward through a cinderblock alley dragging sparks off the bumper out of sight.';
+    }
+    case 'crisis_crackdown_warrant': {
+      if (choiceId === 'stash_vent') {
+        p.heat = clamp(p.heat - 14, 0, 100);
+        p.stress = clamp(p.stress + 6, 0, 100);
+        deltas.push({ label: '-14 heat', tone: 'pos' });
+        return 'Dropped phones and loose packs behind the hallway dryer duct two seconds before heavy knocks landed.';
+      }
+      if (choiceId === 'lawyer_up') {
+        p.clout += 8;
+        if ((p.skills?.business ?? 0) >= 15) {
+          p.heat = clamp(p.heat - 12, 0, 100);
+          deltas.push({ label: '+8 clout', tone: 'gold' }, { label: '-12 heat', tone: 'pos' });
+          return 'Quoted fourth-amendment number clean through the door chain until patrol backed off down the stairs.';
+        }
+        p.stress = clamp(p.stress + 8, 0, 100);
+        deltas.push({ label: '+8 clout', tone: 'gold' });
+        return 'Held the brass chain tight till hallway steps finally moved onto the third floor.';
+      }
+      p.clout += 14;
+      p.heat = clamp(p.heat + 22, 0, 100);
+      if (rng() < 0.3) {
+        p.hp = clamp(p.hp - 12, 1, p.maxHp);
+        deltas.push({ label: '-12 hp', tone: 'neg' });
+      }
+      deltas.push({ label: '+14 clout', tone: 'gold' }, { label: '+22 heat', tone: 'heat' });
+      return 'Dropped silently onto the gravel roof two buildings over while searchlights swept the fire escape.';
+    }
+    case 'crisis_riot_march': {
+      if (choiceId === 'guard_block') {
+        p.clout += 14;
+        p.karma = clamp((p.karma ?? 0) + 10, -100, 100);
+        adjustCityChaos(next, -8);
+        if (rng() < 0.25) {
+          p.hp = clamp(p.hp - 10, 1, p.maxHp);
+          deltas.push({ label: '-10 hp', tone: 'neg' });
+        }
+        deltas.push({ label: '+14 clout', tone: 'gold' }, { label: '+10 karma', tone: 'pos' }, { label: '-8 chaos', tone: 'pos' });
+        return 'Stood shoulder-to-shoulder beneath your block awnings steering angry crowds past neighborhood-owned doors.';
+      }
+      if (choiceId === 'join_surge') {
+        p.cash += 135;
+        p.heat = clamp(p.heat + 14, 0, 100);
+        p.karma = clamp((p.karma ?? 0) - 8, -100, 100);
+        adjustCityChaos(next, 12);
+        deltas.push({ label: '+$135', tone: 'pos' }, { label: '+14 heat', tone: 'heat' }, { label: '+12 chaos', tone: 'heat' });
+        return 'Rushed past shattered glass along Commercial and hauled boxed gear into a side alley.';
+      }
+      p.clout += 6;
+      if (p.skills) p.skills.tech = clamp((p.skills.tech ?? 8) + 4, 0, 100);
+      deltas.push({ label: '+6 clout', tone: 'gold' }, { label: '+4 tech', tone: 'blue' });
+      return 'Captured clean footage from a brick stoop before dipping clear ahead of teargas canisters.';
+    }
+    case 'crisis_riot_molotov': {
+      if (choiceId === 'douse') {
+        p.karma = clamp((p.karma ?? 0) + 14, -100, 100);
+        p.clout += 12;
+        adjustCityChaos(next, -8);
+        if (rng() < 0.22) {
+          p.hp = clamp(p.hp - 10, 1, p.maxHp);
+          deltas.push({ label: '-10 hp', tone: 'neg' });
+        }
+        deltas.push({ label: '+14 karma', tone: 'pos' }, { label: '+12 clout', tone: 'gold' }, { label: '-8 chaos', tone: 'pos' });
+        return 'Yanked the alley wash hose around the corner and drowned burning crates before fire caught the sign.';
+      }
+      if (choiceId === 'loot_spill') {
+        p.cash += 165;
+        p.heat = clamp(p.heat + 18, 0, 100);
+        p.karma = clamp((p.karma ?? 0) - 12, -100, 100);
+        adjustCityChaos(next, 8);
+        deltas.push({ label: '+$165', tone: 'pos' }, { label: '+18 heat', tone: 'heat' }, { label: '+8 chaos', tone: 'heat' });
+        return 'Reached straight across the counter through black smoke and cleaned out the open register drawer.';
+      }
+      p.karma = clamp((p.karma ?? 0) + 8, -100, 100);
+      deltas.push({ label: '+8 karma', tone: 'pos' });
+      return 'Escorted two older residents upwind down the side block away from thick plastic smoke.';
+    }
+    case 'crisis_arma_convoy': {
+      if (choiceId === 'broker_cease') {
+        if (p.clout >= 25 || (p.karma ?? 0) >= 20) {
+          adjustCityChaos(next, -20);
+          p.clout += 18;
+          p.karma = clamp((p.karma ?? 0) + 14, -100, 100);
+          if (next.city.activeCrisis && next.city.activeCrisis.monthsLeft > 1) {
+            next.city.activeCrisis.monthsLeft -= 1;
+          }
+          deltas.push({ label: '-20 chaos', tone: 'pos' }, { label: '-1m crisis', tone: 'gold' }, { label: '+18 clout', tone: 'gold' });
+          return 'Waved shooters back from the ramp rail long enough to carve an ambulance lane through Armageddon.';
+        }
+        p.hp = clamp(p.hp - 12, 1, p.maxHp);
+        deltas.push({ label: '-12 hp', tone: 'neg' });
+        return 'Nobody respected the call yet—caught ricochet sparks diving back behind the concrete barrier.';
+      }
+      if (choiceId === 'ambush_convoy') {
+        if (rng() < 0.62 + (carry ? 0.14 : 0)) {
+          p.cash += 260;
+          p.clout += 24;
+          p.heat = clamp(p.heat + 28, 0, 100);
+          deltas.push({ label: '+$260', tone: 'pos' }, { label: '+24 clout', tone: 'gold' }, { label: '+28 heat', tone: 'heat' });
+          return 'Cracked open two stranded commercial crates beneath overpass smoke and vanished heavy.';
+        }
+        p.hp = clamp(p.hp - 26, 0, p.maxHp);
+        p.heat = clamp(p.heat + 30, 0, 100);
+        deltas.push({ label: '-26 hp', tone: 'neg' }, { label: '+30 heat', tone: 'heat' });
+        return 'Heavy tracer fire tore across the guardrail the moment boots hit the ramp!';
+      }
+      p.stress = clamp(p.stress - 6, 0, 100);
+      deltas.push({ label: '-6 stress', tone: 'pos' });
+      return 'Kept low behind two-foot concrete piers until tires screeched back off the overpass.';
+    }
+
+    /* ---------------- PARODY / HOMAGE EVENTS ---------------- */
+    case 'njc_brickhouse': {
+      if (choiceId === 'tax_lobby') {
+        p.cash += 160;
+        p.clout += 16;
+        p.heat = clamp(p.heat + 18, 0, 100);
+        adjustCityChaos(next, 8);
+        deltas.push({ label: '+$160', tone: 'pos' }, { label: '+16 clout', tone: 'gold' }, { label: '+18 heat', tone: 'heat' });
+        return 'Collected folded envelopes right behind the steel hall door before the shift captain could protest.';
+      }
+      if (choiceId === 'tip_taskforce') {
+        p.cash += 90;
+        p.heat = clamp(p.heat - 14, 0, 100);
+        p.karma = clamp((p.karma ?? 0) + 6, -100, 100);
+        const targetG = next.gangs.find((g) => g.isActive && g.id !== p.gangId);
+        if (targetG) targetG.strength = Math.max(15, targetG.strength - 10);
+        deltas.push({ label: '+$90', tone: 'pos' }, { label: '-14 heat', tone: 'pos' });
+        return 'Slipped hand-drawn stairwell locks into a taskforce envelope—next morning battering rams shook the Brickhouse.';
+      }
+      p.karma = clamp((p.karma ?? 0) + 4, -100, 100);
+      deltas.push({ label: '+4 karma', tone: 'pos' });
+      return 'Stepped around those steel vestibule doors and left that tower money untouched.';
+    }
+    case 'njc_keepers': {
+      if (choiceId === 'talk_down') {
+        p.cash += 140;
+        p.clout += 14;
+        p.stress = clamp(p.stress - 8, 0, 100);
+        deltas.push({ label: '+$140', tone: 'pos' }, { label: '+14 clout', tone: 'gold' }, { label: '-8 stress', tone: 'pos' });
+        return 'Set your piece calmly on the glass coffee table, squared the tally fair, and killed the tension in the penthouse.';
+      }
+      if (choiceId === 'draw_first') {
+        p.clout += 22;
+        p.heat = clamp(p.heat + 24, 0, 100);
+        if (rng() < 0.35) {
+          p.hp = clamp(p.hp - 20, 1, p.maxHp);
+          deltas.push({ label: '-20 hp', tone: 'neg' });
+        }
+        deltas.push({ label: '+22 clout', tone: 'gold' }, { label: '+24 heat', tone: 'heat' });
+        return 'Snapped first across shattered champagne crystal—word across town is nobody bluffs you twice.';
+      }
+      p.clout = Math.max(0, p.clout - 6);
+      deltas.push({ label: '-6 clout', tone: 'neutral' });
+      return 'Walked slowly out into the elevator corridor before fingers tightened inside pockets.';
+    }
+    case 'bnth_lecture': {
+      if (choiceId === 'listen_up') {
+        if (!p.skills) p.skills = defaultSkillsCompat(p);
+        p.skills.business = clamp((p.skills.business ?? 8) + 6, 0, 100);
+        p.karma = clamp((p.karma ?? 0) + 10, -100, 100);
+        p.nextPropDiscountPct = Math.max(p.nextPropDiscountPct ?? 0, 15);
+        deltas.push({ label: '+6 biz', tone: 'blue' }, { label: '+10 karma', tone: 'pos' }, { label: '15% deed off', tone: 'gold' });
+        return 'Stood under the billboard listening to every word about property deeds. He slid a broker contact number into your palm.';
+      }
+      if (choiceId === 'buy_lunch') {
+        const pay = Math.min(p.cash, 20);
+        p.cash -= pay;
+        if (!p.skills) p.skills = defaultSkillsCompat(p);
+        p.skills.street = clamp((p.skills.street ?? 8) + 8, 0, 100);
+        p.karma = clamp((p.karma ?? 0) + 14, -100, 100);
+        p.nextPropDiscountPct = Math.max(p.nextPropDiscountPct ?? 0, 15);
+        deltas.push({ label: `-$${pay}`, tone: 'neg' }, { label: '+14 karma', tone: 'pos' }, { label: '+8 street', tone: 'gold' }, { label: '15% deed off', tone: 'gold' });
+        return 'Ate hot plates off the El Camino hood while learning which landlords are desperate to sell clean.';
+      }
+      p.clout += 8;
+      p.karma = clamp((p.karma ?? 0) - 4, -100, 100);
+      deltas.push({ label: '+8 clout', tone: 'gold' });
+      return 'Gave a tight nod past the liquor sign and kept pushing down the strip.';
+    }
+    case 'bnth_burger': {
+      if (choiceId === 'pull_homie') {
+        p.clout = Math.max(0, p.clout - 4);
+        p.karma = clamp((p.karma ?? 0) + 14, -100, 100);
+        p.stress = clamp(p.stress - 10, 0, 100);
+        deltas.push({ label: '+14 karma', tone: 'pos' }, { label: '-10 stress', tone: 'pos' });
+        return 'Dragged your hothead homie back into the passenger seat and pulled out clean. Probably saved both lives tonight.';
+      }
+      if (choiceId === 'step_out') {
+        p.clout += 18;
+        p.heat = clamp(p.heat + 18, 0, 100);
+        if (rng() < 0.42) {
+          p.hp = clamp(p.hp - 18, 1, p.maxHp);
+          deltas.push({ label: '-18 hp', tone: 'neg' });
+        }
+        deltas.push({ label: '+18 clout', tone: 'gold' }, { label: '+18 heat', tone: 'heat' });
+        return 'Squared off under neon burger lamps before chrome clicked shut and patrol sirens broke the lot apart.';
+      }
+      p.stress = clamp(p.stress - 8, 0, 100);
+      p.heat = clamp(p.heat + 6, 0, 100);
+      deltas.push({ label: '-8 stress', tone: 'pos' }, { label: '+6 heat', tone: 'heat' });
+      return 'Spun rubber past the menu board before anyone even popped a latch.';
+    }
+    case 'bnth_scout': {
+      if (choiceId === 'night_prep') {
+        const pay = Math.min(p.cash, 35);
+        p.cash -= pay;
+        if (!p.skills) p.skills = defaultSkillsCompat(p);
+        p.skills.business = clamp((p.skills.business ?? 8) + 8, 0, 100);
+        p.skills.tech = clamp((p.skills.tech ?? 8) + 6, 0, 100);
+        p.karma = clamp((p.karma ?? 0) + 10, -100, 100);
+        deltas.push({ label: `-$${pay}`, tone: 'neg' }, { label: '+8 biz', tone: 'blue' }, { label: '+6 tech', tone: 'blue' }, { label: '+10 karma', tone: 'pos' });
+        return 'Spent quiet weeks stacking night-school files and clean essays while peers argued outside.';
+      }
+      if (choiceId === 'burn_flyer') {
+        p.clout += 14;
+        if (!p.skills) p.skills = defaultSkillsCompat(p);
+        p.skills.street = clamp((p.skills.street ?? 8) + 4, 0, 100);
+        deltas.push({ label: '+14 clout', tone: 'gold' }, { label: '+4 street', tone: 'gold' });
+        return 'Left the packet by the curb—your roots and people right here come first.';
+      }
+      p.karma = clamp((p.karma ?? 0) + 4, -100, 100);
+      p.stress = clamp(p.stress - 4, 0, 100);
+      deltas.push({ label: '+4 karma', tone: 'pos' });
+      return 'Folded the advisor’s card cleanly behind your ID for whenever the moment clicks.';
+    }
+    case 'tct_elevator': {
+      if (choiceId === 'copy_ledger') {
+        p.cash += 210;
+        if (!p.skills) p.skills = defaultSkillsCompat(p);
+        p.skills.tech = clamp((p.skills.tech ?? 8) + 6, 0, 100);
+        p.heat = clamp(p.heat + 14, 0, 100);
+        deltas.push({ label: '+$210', tone: 'pos' }, { label: '+6 tech', tone: 'blue' }, { label: '+14 heat', tone: 'heat' });
+        return 'Snapped crisp phone shots of unmarked lab binders—an anonymous briefcase dropped $210 by dusk to keep quiet.';
+      }
+      if (choiceId === 'grab_vault') {
+        p.cash += 150;
+        p.stress = clamp(p.stress + 12, 0, 100);
+        adjustCityChaos(next, 10);
+        deltas.push({ label: '+$150', tone: 'pos' }, { label: '+10 chaos', tone: 'heat' });
+        return 'Cleared suspiciously crisp sequential bills beside frosted grease vats before riding back upstairs.';
+      }
+      p.karma = clamp((p.karma ?? 0) + 6, -100, 100);
+      p.stress = clamp(p.stress - 4, 0, 100);
+      deltas.push({ label: '+6 karma', tone: 'pos' });
+      return 'Slammed the stainless hatch shut over the stairs and grabbed two biscuits on the way out.';
+    }
+    case 'tct_broadcast': {
+      if (choiceId === 'trace_signal') {
+        p.cash += 110;
+        if (!p.skills) p.skills = defaultSkillsCompat(p);
+        p.skills.tech = clamp((p.skills.tech ?? 8) + 8, 0, 100);
+        adjustCityChaos(next, 8);
+        deltas.push({ label: '+$110', tone: 'pos' }, { label: '+8 tech', tone: 'blue' }, { label: '+8 chaos', tone: 'heat' });
+        return 'Climbed to an unpermitted rooftop transceiver and pulled valuable copper RF boards before sunrise.';
+      }
+      if (choiceId === 'smash_speaker') {
+        p.clout += 12;
+        p.heat = clamp(p.heat + 12, 0, 100);
+        adjustCityChaos(next, -8);
+        deltas.push({ label: '+12 clout', tone: 'gold' }, { label: '-8 chaos', tone: 'pos' });
+        return 'Dropped a crowbar cleanly through the pole horn—everyone blinked awake simultaneously like snapping out of static.';
+      }
+      p.stress = clamp(p.stress - 8, 0, 100);
+      deltas.push({ label: '-8 stress', tone: 'pos' });
+      return 'Put your own bassline up to 10 and walked briskly past the humming streetlamps.';
+    }
+    case 'gtasa_train': {
+      if (choiceId === 'gun_bike') {
+        if (rng() < 0.68 + (p.hasCar ? 0.1 : 0)) {
+          p.cash += 220;
+          p.clout += 20;
+          p.heat = clamp(p.heat + 16, 0, 100);
+          deltas.push({ label: '+$220', tone: 'pos' }, { label: '+20 clout', tone: 'gold' }, { label: '+16 heat', tone: 'heat' });
+          return 'Held line along the steep dirt ridge till your partner cleared the roof shooters clean before the tunnel!';
+        }
+        p.hp = clamp(p.hp - 16, 1, p.maxHp);
+        p.stress = clamp(p.stress + 8, 0, 100);
+        deltas.push({ label: '-16 hp', tone: 'neg' });
+        return 'Clipped loose ballast rock beside the signal gate while your rider yelled from the back!';
+      }
+      if (choiceId === 'take_tunnel') {
+        p.cash += 135;
+        p.clout += 10;
+        p.heat = clamp(p.heat + 8, 0, 100);
+        deltas.push({ label: '+$135', tone: 'pos' }, { label: '+10 clout', tone: 'gold' });
+        return 'Skipped the bumpy ditch completely, beat the freight to the switchyard overpass, and swept two dropped duffels.';
+      }
+      p.clout = Math.max(0, p.clout - 6);
+      deltas.push({ label: '-6 clout', tone: 'neutral' });
+      return 'Let the freight thunder past the crossing lights and saved your axles.';
+    }
+    case 'gtasa_drivethru': {
+      if (choiceId === 'return_fire') {
+        if (rng() < 0.66 + (carry ? 0.14 : 0)) {
+          p.cash += 95;
+          p.clout += 18;
+          p.heat = clamp(p.heat + 20, 0, 100);
+          deltas.push({ label: '+$95', tone: 'pos' }, { label: '+18 clout', tone: 'gold' }, { label: '+20 heat', tone: 'heat' });
+          return 'Ran them clear off the menu board without spilling a single soda—partner didn’t stop chewing either.';
+        }
+        p.hp = clamp(p.hp - 18, 1, p.maxHp);
+        p.heat = clamp(p.heat + 20, 0, 100);
+        deltas.push({ label: '-18 hp', tone: 'neg' });
+        return 'Glass rained across two combo trays before tires finally grabbed concrete out the lot.';
+      }
+      if (choiceId === 'floor_coupe') {
+        p.clout += 8;
+        p.heat = clamp(p.heat + 8, 0, 100);
+        deltas.push({ label: '+8 clout', tone: 'gold' }, { label: '+8 heat', tone: 'heat' });
+        return 'Climbed right over the brick planter knocking trash cans airborne straight back toward your cul-de-sac.';
+      }
+      p.food = clamp(p.food + 22, 0, 100);
+      p.stress = clamp(p.stress + 6, 0, 100);
+      deltas.push({ label: '+22 food', tone: 'pos' });
+      return 'Snatched the grease-stained paper sack off the counter and sprinted cleanly down the side alley.';
+    }
+    case 'gtasa_green_coupe': {
+      if (choiceId === 'leak_tape') {
+        p.clout += 25;
+        p.heat = clamp(p.heat + 20, 0, 100);
+        adjustCityChaos(next, 34);
+        if (!next.city.activeCrisis && next.settings.crisisFrequency !== 'off') {
+          next.city.activeCrisis = makeCrisisState('riot', next, rng, 2);
+          next.banners.unshift({ id: uid('bn'), title: CRISIS_META.riot.title, detail: 'Leaked Pendelton tape set off citywide riots!', tone: 'brick' });
+        }
+        deltas.push({ label: '+25 clout', tone: 'gold' }, { label: '+34 chaos', tone: 'heat' }, { label: 'RIOTS SPARKED', tone: 'heat' });
+        return 'Dropped that Pendelton audio tape onto midnight talk radio. Within an hour the whole boulevard boiled over!';
+      }
+      if (choiceId === 'take_hush') {
+        p.cash += 240;
+        p.karma = clamp((p.karma ?? 0) - 14, -100, 100);
+        p.heat = clamp(p.heat - 12, 0, 100);
+        deltas.push({ label: '+$240', tone: 'pos' }, { label: '-14 karma', tone: 'neg' }, { label: '-12 heat', tone: 'pos' });
+        return 'Traded the cracked cassette for a thick manila envelope under the overpass sodium light.';
+      }
+      p.karma = clamp((p.karma ?? 0) + 6, -100, 100);
+      deltas.push({ label: '+6 karma', tone: 'pos' });
+      return 'Ground the cassette tape under your heel into the storm drain and walked away clean.';
+    }
+    case 'gtasa_culdesac': {
+      if (choiceId === 'hold_circle') {
+        p.clout += 26;
+        p.cash += 180;
+        p.heat = clamp(p.heat + 18, 0, 100);
+        if (rng() < 0.35) {
+          p.hp = clamp(p.hp - 16, 1, p.maxHp);
+          deltas.push({ label: '-16 hp', tone: 'neg' });
+        }
+        deltas.push({ label: '+26 clout', tone: 'gold' }, { label: '+$180', tone: 'pos' }, { label: '+18 heat', tone: 'heat' });
+        return 'Fought wave after wave around the hydrant circle until tailgates peeled clear out the neighborhood.';
+      }
+      if (choiceId === 'flank_alley') {
+        p.clout += 16;
+        p.heat = clamp(p.heat + 12, 0, 100);
+        deltas.push({ label: '+16 clout', tone: 'gold' }, { label: '+12 heat', tone: 'heat' });
+        return 'Hopped three backyard chain-links and broke the perimeter from behind with zero elders hurt.';
+      }
+      p.karma = clamp((p.karma ?? 0) + 16, -100, 100);
+      p.clout += 10;
+      adjustCityChaos(next, -6);
+      deltas.push({ label: '+16 karma', tone: 'pos' }, { label: '+10 clout', tone: 'gold' }, { label: '-6 chaos', tone: 'pos' });
+      return 'Swept mothers and porch elders inside behind brick walls before a single window cracked.';
+    }
+
     default:
       return null;
   }
+}
+
+function defaultSkillsCompat(p: GameState['player']): NonNullable<GameState['player']['skills']> {
+  return p.skills ?? { tech: 8, business: 8, music: 8, law: 5, street: 12 };
 }

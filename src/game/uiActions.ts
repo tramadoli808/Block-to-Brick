@@ -164,12 +164,15 @@ export function resolveAmbushAction(
 }
 
 export function buyPropertyAction(prev: GameState, tile: Tile): GameState {
-  if (prev.prison || tile.owner === 'player' || prev.player.cash + prev.player.bank < tile.price) return prev;
+  const pct = prev.player.nextPropDiscountPct ?? 0;
+  const finalPrice = pct > 0 ? Math.max(40, Math.round(tile.price * (1 - pct / 100))) : tile.price;
+  if (prev.prison || tile.owner === 'player' || prev.player.cash + prev.player.bank < finalPrice) return prev;
   const next = cloneGameState(prev, { tiles: true });
-  const fromBank = Math.min(next.player.bank, tile.price);
+  const fromBank = Math.min(next.player.bank, finalPrice);
   next.player.bank -= fromBank;
-  next.player.cash -= tile.price - fromBank;
+  next.player.cash -= finalPrice - fromBank;
   next.player.clout += 10;
+  next.player.nextPropDiscountPct = 0;
 
   const t = next.tiles.find((x) => x.id === tile.id);
   if (t) t.owner = 'player';
@@ -177,7 +180,7 @@ export function buyPropertyAction(prev: GameState, tile: Tile): GameState {
     tileId: tile.id,
     label: tile.label,
     zone: tile.zone,
-    purchasePrice: tile.price,
+    purchasePrice: finalPrice,
     rent: tile.rent,
     upgradeLevel: 0,
     isFront: false,
@@ -192,9 +195,12 @@ export function buyPropertyAction(prev: GameState, tile: Tile): GameState {
     category: 'money',
     title: `Closed Deed: ${tile.label}`,
     location: tile.label,
-    body: `You signed keys to ${tile.label} in ${ZONE_META[tile.zone].label}. Passive rent lands every month.`,
+    body:
+      pct > 0
+        ? `Used your street finder's tip (${pct}% off) to sign keys to ${tile.label} in ${ZONE_META[tile.zone].label}. Passive rent lands every month.`
+        : `You signed keys to ${tile.label} in ${ZONE_META[tile.zone].label}. Passive rent lands every month.`,
     deltas: [
-      { label: `-$${tile.price}`, tone: 'neg' },
+      { label: `-$${finalPrice}`, tone: 'neg' },
       { label: `+$${tile.rent}/mo`, tone: 'pos' },
       { label: '+10 clout', tone: 'gold' },
     ],

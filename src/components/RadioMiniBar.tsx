@@ -1,6 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
+  ChevronUp,
+  GripVertical,
   Pause,
   Play,
   Radio,
@@ -33,12 +35,17 @@ interface RadioMiniBarProps {
 const DUCK_LABELS: Record<RadioSnapshot['duckReason'], string> = {
   none: '',
   blood_war: 'WAR TENSION',
+  blackout: 'GRID STATIC',
+  crackdown: 'PATROL LOWPASS',
+  armageddon: 'ARMAGEDDON',
   prison: 'COUNTY MUFFLED',
   combat: 'DUCKED · ACTION',
   trial: 'DUCKED · COURT',
   modal: 'DUCKED · EVENT',
   gameover: 'FADING OUT',
 };
+
+const POS_STORAGE_KEY = 'b2b_radio_float_pos_v1';
 
 export const RadioMiniBar: React.FC<RadioMiniBarProps> = ({
   radioSettings,
@@ -49,11 +56,56 @@ export const RadioMiniBar: React.FC<RadioMiniBarProps> = ({
 }) => {
   const [snap, setSnap] = useState<RadioSnapshot>(() => radioEngine.getSnapshot());
   const [open, setOpen] = useState(false);
+  const [isMobile, setIsMobile] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 640 : false
+  );
+  const [floatPos, setFloatPos] = useState<{ x: number; y: number } | null>(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const raw = window.localStorage.getItem(POS_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as { x?: number; y?: number };
+      if (typeof parsed.x === 'number' && typeof parsed.y === 'number') {
+        return { x: parsed.x, y: parsed.y };
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return null;
+  });
+
+  const barRef = useRef<HTMLDivElement | null>(null);
+  const dragRef = useRef<{
+    active: boolean;
+    moved: boolean;
+    startClientX: number;
+    startClientY: number;
+    origX: number;
+    origY: number;
+  }>({ active: false, moved: false, startClientX: 0, startClientY: 0, origX: 0, origY: 0 });
 
   useEffect(() => {
     void radioEngine.ensureLibraryLoaded();
     return radioEngine.subscribe(setSnap);
   }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onResize = () => {
+      const mobile = window.innerWidth < 640;
+      setIsMobile(mobile);
+      if (mobile && floatPos) {
+        const w = barRef.current?.offsetWidth ?? 116;
+        const h = barRef.current?.offsetHeight ?? 34;
+        setFloatPos({
+          x: Math.max(8, Math.min(window.innerWidth - w - 8, floatPos.x)),
+          y: Math.max(8, Math.min(window.innerHeight - h - 8, floatPos.y)),
+        });
+      }
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [floatPos]);
 
   const stationMeta =
     RADIO_STATIONS.find((s) => s.id === snap.activeStation) ?? RADIO_STATIONS[0];
@@ -68,9 +120,101 @@ export const RadioMiniBar: React.FC<RadioMiniBarProps> = ({
       ? Math.min(100, Math.max(0, (snap.currentTime / snap.duration) * 100))
       : 0;
 
+  const handleDragStart = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isMobile || typeof window === 'undefined') return;
+    const rect = barRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    dragRef.current = {
+      active: true,
+      moved: false,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      origX: rect.left,
+      origY: rect.top,
+    };
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleDragMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragRef.current.active || !isMobile || typeof window === 'undefined') return;
+    const dx = e.clientX - dragRef.current.startClientX;
+    const dy = e.clientY - dragRef.current.startClientY;
+    if (!dragRef.current.moved && Math.hypot(dx, dy) > 6) {
+      dragRef.current.moved = true;
+    }
+    if (!dragRef.current.moved) return;
+    const w = barRef.current?.offsetWidth ?? 116;
+    const h = barRef.current?.offsetHeight ?? 34;
+    const nextX = Math.max(8, Math.min(window.innerWidth - w - 8, dragRef.current.origX + dx));
+    const nextY = Math.max(8, Math.min(window.innerHeight - h - 8, dragRef.current.origY + dy));
+    setFloatPos({ x: nextX, y: nextY });
+  };
+
+  const handleDragEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragRef.current.active) return;
+    const wasMoved = dragRef.current.moved;
+    dragRef.current.active = false;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    if (wasMoved && floatPos && typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(POS_STORAGE_KEY, JSON.stringify(floatPos));
+      } catch {
+        // ignore storage errors
+      }
+    }
+  };
+
+  // Decide whether mobile drawer opens above or below the floating bar
+  const openUpwards =
+    isMobile &&
+    (floatPos
+      ? typeof window !== 'undefined' && floatPos.y > window.innerHeight * 0.48
+      : true);
+
+  const openLeftSide =
+    isMobile &&
+    floatPos !== null &&
+    typeof window !== 'undefined' &&
+    floatPos.x < window.innerWidth * 0.45;
+
+  const mobileFloatStyle: React.CSSProperties | undefined =
+    isMobile && floatPos
+      ? { left: `${floatPos.x}px`, top: `${floatPos.y}px`, right: 'auto', bottom: 'auto' }
+      : undefined;
+
   return (
-    <div className="relative flex items-center shrink-0">
-      <div className="flex h-8 items-center border border-[#262632] bg-[#0a0a0c]">
+    <div
+      ref={barRef}
+      style={mobileFloatStyle}
+      className={
+        isMobile
+          ? 'fixed right-3 bottom-[calc(env(safe-area-inset-bottom,0px)+7.35rem)] z-40 flex items-center shrink-0 shadow-[0_6px_20px_rgba(0,0,0,0.7)]'
+          : 'relative flex items-center shrink-0'
+      }
+    >
+      <div className="flex h-8 items-center border border-[#262632] bg-[#0a0a0c]/95 backdrop-blur-sm">
+        {isMobile && (
+          <div
+            onPointerDown={handleDragStart}
+            onPointerMove={handleDragMove}
+            onPointerUp={handleDragEnd}
+            onPointerCancel={handleDragEnd}
+            role="presentation"
+            title="Drag radio bar"
+            className="flex h-full w-5 cursor-grab touch-none items-center justify-center border-r border-[#262632] text-[#6c6a76] active:cursor-grabbing active:text-[#d8d4c8]"
+          >
+            <GripVertical className="h-3 w-3" />
+          </div>
+        )}
+
         <button
           type="button"
           onClick={() => void radioEngine.togglePlay()}
@@ -113,7 +257,11 @@ export const RadioMiniBar: React.FC<RadioMiniBarProps> = ({
               <span className="w-[2px] h-1.5 animate-pulse [animation-delay:300ms]" style={{ backgroundColor: stationMeta.accent }} />
             </span>
           )}
-          <ChevronDown className="h-3 w-3 text-[#6c6a76]" />
+          {openUpwards ? (
+            <ChevronUp className="h-3 w-3 text-[#6c6a76]" />
+          ) : (
+            <ChevronDown className="h-3 w-3 text-[#6c6a76]" />
+          )}
         </button>
 
         <button
@@ -128,7 +276,11 @@ export const RadioMiniBar: React.FC<RadioMiniBarProps> = ({
       </div>
 
       {open && (
-        <div className="absolute top-full right-0 z-50 mt-1 w-80 max-w-[92vw] border border-[#d8d4c8]/80 bg-[#111115] shadow-2xl">
+        <div
+          className={`absolute z-50 w-80 max-w-[92vw] border border-[#d8d4c8]/80 bg-[#111115] shadow-2xl ${
+            openUpwards ? 'bottom-full mb-1.5' : 'top-full mt-1'
+          } ${openLeftSide ? 'left-0' : 'right-0'}`}
+        >
           {/* Header */}
           <div className="flex items-center justify-between border-b border-[#262632] px-3 py-2">
             <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#ecebe4]">

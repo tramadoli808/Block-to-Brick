@@ -602,6 +602,8 @@ export interface PropertyRecord {
   upgradeLevel: 0 | 1 | 2 | 3;
   isFront: boolean;
   acquiredTurn: number;
+  fortifiedTurns?: number;
+  damagedMonths?: number;
 }
 
 export interface RacketRecord {
@@ -802,6 +804,8 @@ export interface PlayerState {
   rentedTileId?: string | null;
   cheatingCount?: number;
   activeMission?: GangMission | null;
+  scannerActiveTurn?: number;
+  nextPropDiscountPct?: number;
 }
 
 export type RadioStationId = 'street' | 'night' | 'county' | 'custom';
@@ -819,6 +823,20 @@ export interface RadioSettings {
   autoFetchOnlineMeta: boolean;
 }
 
+export type CityCrisisKind = 'blackout' | 'crackdown' | 'riot' | 'armageddon';
+
+export interface CityCrisisState {
+  kind: CityCrisisKind;
+  title: string;
+  summary: string;
+  monthsLeft: number;
+  epicenterDistrictId?: string;
+  intensity: 1 | 2 | 3;
+  startedTurn: number;
+}
+
+export type CrisisFrequencySetting = 'standard' | 'chaotic' | 'off';
+
 export interface GameSettings {
   textSpeed: 'instant' | 'snappy' | 'typewriter';
   autoFollowCamera: boolean;
@@ -829,6 +847,7 @@ export interface GameSettings {
   uiDensity: 'comfortable' | 'compact';
   colorBlindPatterns: boolean;
   muted: boolean;
+  crisisFrequency?: CrisisFrequencySetting;
   enabledPlugins: Record<string, boolean>;
   radio?: RadioSettings;
 }
@@ -846,6 +865,8 @@ export interface CityMeta {
   policeSweepActive: boolean;
   activeModifier: WorldNewsItem['modifier'] | null;
   activeModifierLabel: string | null;
+  chaosScore?: number;
+  activeCrisis?: CityCrisisState | null;
 }
 
 export interface GameState {

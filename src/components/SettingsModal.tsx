@@ -38,7 +38,8 @@ import { assignStreetNickname, generateHeritage, nameFromHeritage } from '../gam
 import { ALL_PLUGINS } from '../game/plugins';
 import { createRng } from '../game/utils';
 import { DEFAULT_RADIO_SETTINGS, type RadioSnapshot, radioEngine } from '../game/radioEngine';
-import type { GameSettings, GameState, Gang, RadioSettings } from '../game/types';
+import { CRISIS_META } from '../game/engine';
+import type { CityCrisisKind, CrisisFrequencySetting, GameSettings, GameState, Gang, RadioSettings } from '../game/types';
 import { GangCustomizerPanel } from './GangCustomizerPanel';
 import { PWAInstallButton } from './PWAControls';
 import { RadioSettingsPanel } from './RadioSettingsPanel';
@@ -58,6 +59,7 @@ interface SettingsModalProps {
   onApplyCityPools?: (rollCityName: boolean) => void;
   onSyncCustomGangs?: (gangs: Gang[]) => void;
   onCustomPacksChanged?: (bundle: CustomPacksBundle) => void;
+  onTriggerCrisis?: (kind: CityCrisisKind | null) => void;
 }
 
 interface PoolFieldEditorProps {
@@ -125,6 +127,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onApplyCityPools,
   onSyncCustomGangs,
   onCustomPacksChanged,
+  onTriggerCrisis,
 }) => {
   const fileRef = useRef<HTMLInputElement | null>(null);
   const packFileRef = useRef<HTMLInputElement | null>(null);
@@ -502,6 +505,57 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </button>
                     </div>
                   </div>
+
+                  <div className="space-y-1.5">
+                    <span className="text-[11px] text-[#9896a3]">
+                      City crises (Blackouts, Crackdowns, Riots, Armageddon)
+                    </span>
+                    <div className="grid grid-cols-3 gap-1">
+                      {(['standard', 'chaotic', 'off'] as CrisisFrequencySetting[]).map((mode) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => onUpdateSettings({ crisisFrequency: mode })}
+                          className={`${btnCls((s.crisisFrequency ?? 'standard') === mode)} capitalize`}
+                        >
+                          {mode}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {onTriggerCrisis && (
+                    <div className="space-y-1.5">
+                      <span className="text-[11px] text-[#9896a3]">
+                        Sandbox Crisis Trigger (Chaos {Math.round(state.city.chaosScore ?? 14)}%)
+                      </span>
+                      <div className="flex flex-wrap gap-1">
+                        {(['blackout', 'crackdown', 'riot', 'armageddon'] as CityCrisisKind[]).map((ck) => (
+                          <button
+                            key={ck}
+                            type="button"
+                            onClick={() => onTriggerCrisis(ck)}
+                            className={`h-7 border px-2 text-[10px] font-medium ${
+                              state.city.activeCrisis?.kind === ck
+                                ? 'border-[#d6a754] bg-[#211a10] text-[#ecebe4]'
+                                : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3] hover:text-[#ecebe4]'
+                            }`}
+                          >
+                            {CRISIS_META[ck].shortLabel}
+                          </button>
+                        ))}
+                        {state.city.activeCrisis && (
+                          <button
+                            type="button"
+                            onClick={() => onTriggerCrisis(null)}
+                            className="h-7 border border-[#2e8b57] bg-[#132118] px-2 text-[10px] font-medium text-[#4fb477]"
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
               </section>
 

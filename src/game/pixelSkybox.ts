@@ -1,3 +1,5 @@
+import type { CityCrisisKind } from './types';
+
 export type TimeOfDay = 'day' | 'dusk' | 'night';
 
 interface SkyPalette {
@@ -195,11 +197,80 @@ const SKY_CACHE: {
   canvas: null,
 };
 
-function getOrBuildSkyBackdrop(w: number, h: number, timeOfDay: TimeOfDay): HTMLCanvasElement | null {
+function resolveCrisisPalette(timeOfDay: TimeOfDay, crisisKind?: CityCrisisKind | null): { pal: SkyPalette; key: string } {
+  const base = PALETTES[timeOfDay];
+  const ck = crisisKind ?? 'none';
+  if (ck === 'blackout') {
+    return {
+      key: `${timeOfDay}:blackout`,
+      pal: {
+        ...base,
+        bands: ['#020308', '#04050d', '#060813', '#090b18', '#0c0f20', '#121428'],
+        horizonGlow: 'rgba(18, 22, 42, 0.08)',
+        cloudTop: '#181c2e',
+        cloudMid: '#101322',
+        cloudShade: '#080912',
+        skylineFar: '#060710',
+        skylineNear: '#030408',
+        windowChance: 0,
+        starAlpha: timeOfDay === 'day' ? 0.15 : 0.95,
+        tintColor: 'rgba(4, 6, 16, 0.34)',
+        vignetteColor: 'rgba(2, 3, 8, 0.62)',
+      },
+    };
+  }
+  if (ck === 'armageddon') {
+    return {
+      key: `${timeOfDay}:armageddon`,
+      pal: {
+        ...base,
+        bands:
+          timeOfDay === 'day'
+            ? ['#3b2422', '#522c26', '#6e3629', '#8c442c', '#aa5834', '#c8713c']
+            : ['#0d0507', '#1a080c', '#2e0d12', '#4a1618', '#6e231c', '#943522'],
+        horizonGlow: 'rgba(232, 74, 38, 0.34)',
+        cloudTop: '#7a4942',
+        cloudMid: '#4f2826',
+        cloudShade: '#261012',
+        windowWarm: '#ff8a48',
+        windowCool: '#d9534f',
+        windowChance: base.windowChance * 0.65,
+        tintColor: 'rgba(128, 28, 18, 0.16)',
+        vignetteColor: 'rgba(24, 5, 6, 0.52)',
+      },
+    };
+  }
+  if (ck === 'riot') {
+    return {
+      key: `${timeOfDay}:riot`,
+      pal: {
+        ...base,
+        horizonGlow: 'rgba(214, 88, 44, 0.25)',
+        tintColor: 'rgba(110, 38, 20, 0.09)',
+        vignetteColor: 'rgba(20, 8, 10, 0.44)',
+      },
+    };
+  }
+  if (ck === 'crackdown') {
+    return {
+      key: `${timeOfDay}:crackdown`,
+      pal: {
+        ...base,
+        horizonGlow: 'rgba(74, 128, 194, 0.22)',
+        tintColor: 'rgba(28, 62, 112, 0.14)',
+        vignetteColor: 'rgba(6, 12, 26, 0.48)',
+      },
+    };
+  }
+  return { key: `${timeOfDay}:none`, pal: base };
+}
+
+function getOrBuildSkyBackdrop(w: number, h: number, timeOfDay: TimeOfDay, crisisKind?: CityCrisisKind | null): HTMLCanvasElement | null {
   if (typeof document === 'undefined') return null;
   const cw = Math.max(1, Math.ceil(w / PIX));
   const ch = Math.max(1, Math.ceil(h / PIX));
-  const key = `${timeOfDay}:${cw}:${ch}`;
+  const resolved = resolveCrisisPalette(timeOfDay, crisisKind);
+  const key = `${resolved.key}:${cw}:${ch}`;
   if (SKY_CACHE.key === key && SKY_CACHE.canvas) return SKY_CACHE.canvas;
 
   const off = document.createElement('canvas');
@@ -208,7 +279,7 @@ function getOrBuildSkyBackdrop(w: number, h: number, timeOfDay: TimeOfDay): HTML
   const octx = off.getContext('2d');
   if (!octx) return null;
 
-  const pal = PALETTES[timeOfDay];
+  const pal = resolved.pal;
   const bands = pal.bands;
   const skyHeight = Math.ceil(ch * 0.88);
   const bandH = skyHeight / bands.length;
@@ -235,7 +306,7 @@ function getOrBuildSkyBackdrop(w: number, h: number, timeOfDay: TimeOfDay): HTML
   }
 
   // Subtle dark lower ground base under the isometric city diamond
-  octx.fillStyle = timeOfDay === 'day' ? '#172334' : timeOfDay === 'dusk' ? '#140b1a' : '#060710';
+  octx.fillStyle = crisisKind === 'blackout' ? '#04050a' : timeOfDay === 'day' ? '#172334' : timeOfDay === 'dusk' ? '#140b1a' : '#060710';
   octx.fillRect(0, skyHeight, cw, ch - skyHeight);
 
   SKY_CACHE.key = key;
@@ -286,8 +357,8 @@ let cloudCache: CloudCacheEntry | null = null;
 let skylineCache: SkylineCacheEntry | null = null;
 let vignetteCache: VignetteCacheEntry | null = null;
 
-function getCloudSprites(timeOfDay: TimeOfDay, pal: SkyPalette): HTMLCanvasElement[] {
-  if (cloudCache && cloudCache.key === timeOfDay) return cloudCache.sprites;
+function getCloudSprites(cacheKey: string, pal: SkyPalette): HTMLCanvasElement[] {
+  if (cloudCache && cloudCache.key === cacheKey) return cloudCache.sprites;
   const sprites: HTMLCanvasElement[] = [];
   for (const c of CLOUDS) {
     const rows = c.pattern;
@@ -310,12 +381,12 @@ function getCloudSprites(timeOfDay: TimeOfDay, pal: SkyPalette): HTMLCanvasEleme
     }
     sprites.push(cvs);
   }
-  cloudCache = { key: timeOfDay, sprites };
+  cloudCache = { key: cacheKey, sprites };
   return sprites;
 }
 
 function getSkylineLayerCache(
-  timeOfDay: TimeOfDay,
+  cacheKey: string,
   pal: SkyPalette,
   width: number,
   height: number
@@ -326,7 +397,7 @@ function getSkylineLayerCache(
   const maxBh = SKYLINE.reduce((m, b) => Math.max(m, b.hPx * PIX), 120);
   const baseH = maxBh + farExtra + 48;
   const padX = 160;
-  const key = `${timeOfDay}:${Math.round(spanW / 64)}:${Math.round(height / 64)}`;
+  const key = `${cacheKey}:${Math.round(spanW / 64)}:${Math.round(height / 64)}`;
   if (skylineCache && skylineCache.key === key) return skylineCache;
 
   const makeLayer = (layerIdx: 0 | 1, extraH: number): HTMLCanvasElement => {
@@ -378,15 +449,16 @@ export function drawPixelSkybox(
   timeOfDay: TimeOfDay,
   now: number,
   camX: number,
-  camY: number
+  camY: number,
+  crisisKind?: CityCrisisKind | null
 ): void {
-  const pal = PALETTES[timeOfDay];
+  const { pal, key: palKey } = resolveCrisisPalette(timeOfDay, crisisKind);
 
   ctx.save();
   ctx.imageSmoothingEnabled = false;
 
   // 1. Cached stepped & Bayer-dithered pixel sky bands
-  const backdrop = getOrBuildSkyBackdrop(width, height, timeOfDay);
+  const backdrop = getOrBuildSkyBackdrop(width, height, timeOfDay, crisisKind);
   if (backdrop) {
     ctx.drawImage(backdrop, 0, 0, width, height);
   } else {
@@ -471,7 +543,7 @@ export function drawPixelSkybox(
   }
 
   // 4. Slow-drifting cached pixel cloud sprites (1 drawImage per cloud)
-  const cloudSprites = getCloudSprites(timeOfDay, pal);
+  const cloudSprites = getCloudSprites(palKey, pal);
   for (let i = 0; i < CLOUDS.length; i++) {
     const c = CLOUDS[i];
     const sprite = cloudSprites[i];
@@ -488,7 +560,7 @@ export function drawPixelSkybox(
   ctx.fillRect(0, horizonY - 5 * PIX, width, 8 * PIX);
 
   // 6. Cached parallax pixel skyline layers (2 drawImages + blinking spire beacons)
-  const slCache = getSkylineLayerCache(timeOfDay, pal, width, height);
+  const slCache = getSkylineLayerCache(palKey, pal, width, height);
   const parallaxBase = Math.max(-16, Math.min(16, Math.round((camY * 0.015) / PIX) * PIX));
   const baseBottom = Math.round(height / PIX) * PIX;
   const farX = Math.round((camX * 0.035) / PIX) * PIX - 160;
@@ -497,7 +569,7 @@ export function drawPixelSkybox(
   ctx.drawImage(slCache.farCanvas, farX, layerY);
   ctx.drawImage(slCache.nearCanvas, nearX, layerY);
 
-  if (timeOfDay !== 'day') {
+  if (timeOfDay !== 'day' && crisisKind !== 'blackout') {
     ctx.fillStyle = '#ff5757';
     for (const b of SKYLINE) {
       if (!b.spire) continue;
@@ -510,6 +582,20 @@ export function drawPixelSkybox(
     }
   }
 
+  // Rising embers during Riots / Armageddon
+  if (crisisKind === 'armageddon' || crisisKind === 'riot') {
+    const count = crisisKind === 'armageddon' ? 18 : 8;
+    for (let i = 0; i < count; i++) {
+      const life = ((now * (0.00018 + (i % 4) * 0.00004) + hash01(i * 19.3)) % 1);
+      const ex = Math.round((width * hash01(i * 7.1) + Math.sin(now * 0.002 + i) * 14) / PIX) * PIX;
+      const ey = Math.round((height * (0.95 - life * 0.72)) / PIX) * PIX;
+      ctx.globalAlpha = (1 - life) * (crisisKind === 'armageddon' ? 0.8 : 0.55);
+      ctx.fillStyle = i % 3 === 0 ? '#ffd257' : '#ff6a2b';
+      ctx.fillRect(ex, ey, PIX, PIX);
+    }
+    ctx.globalAlpha = 1;
+  }
+
   ctx.restore();
 }
 
@@ -517,12 +603,13 @@ export function drawTimeOfDayTint(
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,
-  timeOfDay: TimeOfDay
+  timeOfDay: TimeOfDay,
+  crisisKind?: CityCrisisKind | null
 ): void {
-  const pal = PALETTES[timeOfDay];
+  const { pal, key: palKey } = resolveCrisisPalette(timeOfDay, crisisKind);
   const rw = Math.max(1, Math.round(width));
   const rh = Math.max(1, Math.round(height));
-  const key = `${timeOfDay}:${rw}x${rh}`;
+  const key = `${palKey}:${rw}x${rh}`;
 
   if (!vignetteCache || vignetteCache.key !== key) {
     const cvs = document.createElement('canvas');

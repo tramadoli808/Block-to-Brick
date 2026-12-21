@@ -20,9 +20,19 @@ import {
   parseAudioFileMetadata,
   sniffContainerMime,
 } from './radioMetadata';
-import type { RadioSettings, RadioStationId } from './types';
+import type { CityCrisisKind, RadioSettings, RadioStationId } from './types';
 
-export type RadioDuckReason = 'none' | 'blood_war' | 'prison' | 'combat' | 'trial' | 'modal' | 'gameover';
+export type RadioDuckReason =
+  | 'none'
+  | 'blood_war'
+  | 'blackout'
+  | 'crackdown'
+  | 'armageddon'
+  | 'prison'
+  | 'combat'
+  | 'trial'
+  | 'modal'
+  | 'gameover';
 
 export interface StationMeta {
   id: RadioStationId;
@@ -456,6 +466,7 @@ class RadioEngine {
     hasTrial: boolean;
     hasModal: boolean;
     inBloodWar: boolean;
+    crisisKind?: CityCrisisKind | null;
     onAutoStationChange?: (station: RadioStationId) => void;
   }): void {
     let reason: RadioDuckReason = 'none';
@@ -464,7 +475,10 @@ class RadioEngine {
     else if (params.hasTrial) reason = 'trial';
     else if (params.inPrison) reason = 'prison';
     else if (params.hasModal) reason = 'modal';
-    else if (params.inBloodWar) reason = 'blood_war';
+    else if (params.crisisKind === 'armageddon') reason = 'armageddon';
+    else if (params.crisisKind === 'blackout') reason = 'blackout';
+    else if (params.crisisKind === 'crackdown') reason = 'crackdown';
+    else if (params.inBloodWar || params.crisisKind === 'riot') reason = 'blood_war';
 
     const reasonChanged = reason !== this.duckReason;
     this.duckReason = reason;
@@ -569,6 +583,21 @@ class RadioEngine {
         duck = 0.68;
         freq = 6800;
         tc = 0.22;
+        break;
+      case 'armageddon':
+        duck = 0.84;
+        freq = 7200;
+        tc = 0.22;
+        break;
+      case 'blackout':
+        duck = 0.72;
+        freq = 2400;
+        tc = 0.35;
+        break;
+      case 'crackdown':
+        duck = 0.82;
+        freq = 4400;
+        tc = 0.26;
         break;
       case 'blood_war':
         duck = 0.88;

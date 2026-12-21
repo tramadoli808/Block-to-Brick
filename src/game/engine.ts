@@ -50,7 +50,18 @@ import { buildBasePalette, exportGangPoliticsJson, getGangPoliticsSummary, hydra
 import { addHealthCondition, defaultSkills, ensureLifeFields, getPrimaryCommittedPartner, scrubOpenCrimes, tickAgingBillsAndHealth } from './lifeSim';
 import { ALL_PLUGINS, isPluginActive, runTurnPlugins } from './plugins';
 import { tickNpcMortality, tickPlayerLethalRisks } from './mortality';
-import { resolveWorldDramaChoice, seedAllGangNpcs, tickLivingGangWars } from './worldDrama';
+import { resolveWorldDramaChoice, seedAllGangNpcs, setGangTreaty, tickLivingGangWars } from './worldDrama';
+import {
+  CRISIS_META,
+  adjustCityChaos,
+  clearCityCrisis,
+  fortifyAllPropertiesState,
+  fortifySinglePropertyState,
+  getActiveCrisis,
+  getChaosScore,
+  makeCrisisState,
+  triggerManualCrisis,
+} from './cityCrises';
 import { canUseTurnAction, clamp, cloneGameState, createRng, formatDate, pick, pronouns, recordTurnAction, uid } from './utils';
 import {
   assignStreetNickname,
@@ -192,6 +203,14 @@ export {
   getRelationshipActionRule,
   recordDeath,
   saveGameNow,
+  CRISIS_META,
+  adjustCityChaos,
+  clearCityCrisis,
+  fortifyAllPropertiesState,
+  fortifySinglePropertyState,
+  getActiveCrisis,
+  getChaosScore,
+  triggerManualCrisis,
 };
 export type { PrisonActionId, NpcActionMeta };
 
@@ -208,6 +227,7 @@ export function defaultSettings(): GameSettings {
     uiDensity: 'comfortable',
     colorBlindPatterns: false,
     muted: false,
+    crisisFrequency: 'standard',
     enabledPlugins,
     radio: {
       musicVolume: 0.45,
@@ -454,6 +474,8 @@ export function createNewGameState(
       policeSweepActive: openerNews.modifier === 'taskforce',
       activeModifier: openerNews.modifier,
       activeModifierLabel: `${openerNews.headline} (${openerNews.effectTag})`,
+      chaosScore: 14,
+      activeCrisis: null,
     },
     tiles,
     districts,
@@ -531,6 +553,8 @@ export function createNewGameState(
       rentedTileId: null,
       cheatingCount: 0,
       activeMission: null,
+      scannerActiveTurn: 0,
+      nextPropDiscountPct: 0,
     },
     prison: null,
     pendingTrial: null,
@@ -748,10 +772,36 @@ export type LifeActivityId =
   | 'crypto_flip'
   | 'front_skim'
   | 'bribe_heat'
-  | 'lay_low_clean';
+  | 'lay_low_clean'
+  // Pulse & Self-Care
+  | 'block_cookout'
+  | 'burner_swap'
+  | 'soup_kitchen'
+  | 'spar_pit'
+  // Street Hustles
+  | 'sneaker_resell'
+  | 'backyard_cuts'
+  | 'scrap_salvage'
+  | 'finder_tip'
+  // Underworld Ops
+  | 'chop_shop'
+  | 'fence_goods'
+  | 'scanner_sweep'
+  | 'frame_rival'
+  | 'cut_power'
+  // Crisis Survival
+  | 'loot_store'
+  | 'sell_generators'
+  | 'run_checkpoint'
+  | 'fortify_block'
+  | 'broker_calm';
 
 export function executeLifeActivity(prev: GameState, act: LifeActivityId): GameState {
   if (prev.prison) return prev;
+  if (act === 'fortify_block') {
+    const res = fortifyAllPropertiesState(prev);
+    return res.ok ? res.state : prev;
+  }
   if (!canUseTurnAction(prev, `life:${act}`, 1)) return prev;
   const next = cloneGameState(prev);
   recordTurnAction(next, `life:${act}`);
@@ -1175,6 +1225,293 @@ export function executeLifeActivity(prev: GameState, act: LifeActivityId): GameS
       deltas.push({ label: '-$35', tone: 'neg' }, { label: '-16 heat', tone: 'pos' }, { label: '-14 stress', tone: 'pos' });
       break;
     }
+
+    /* ---------------- NEW PULSE & SELF-CARE ---------------- */
+    case 'block_cookout': {
+      if (p.cash < 45) return prev;
+      p.cash -= 45;
+      p.food = clamp(p.food + 35, 0, 100);
+      p.stress = clamp(p.stress - 22, 0, 100);
+      p.clout += 10;
+      p.karma = clamp(k + 5, -100, 100);
+      adjustCityChaos(next, -4);
+      let boosted = 0;
+      for (const npc of next.npcs) {
+        if (npc.alive && !npc.inPrison && !npc.cutOff && (npc.group === 'family' || npc.group === 'homie')) {
+          npc.bond = clamp(npc.bond + 6, -100, 100);
+          boosted++;
+        }
+      }
+      title = 'Hosted Block Cookout';
+      body = `Lit charcoal beside the curb and fed ${Math.max(4, boosted + 3)} neighbors hot ribs and cold sodas.`;
+      deltas.push({ label: '-$45', tone: 'neg' }, { label: '+10 clout', tone: 'gold' }, { label: '+6 bond all', tone: 'pos' }, { label: '-4 chaos', tone: 'pos' });
+      break;
+    }
+    case 'burner_swap': {
+      if (p.cash < 25) return prev;
+      category = 'law';
+      p.cash -= 25;
+      p.heat = clamp(p.heat - 10, 0, 100);
+      p.stress = clamp(p.stress - 6, 0, 100);
+      if (p.skills) p.skills.tech = clamp((p.skills.tech ?? 8) + 2, 0, 100);
+      title = 'Swapped Prepaid Burner';
+      body = 'Snapped the old SIM card in half over a storm drain and spun up a clean flip line.';
+      deltas.push({ label: '-$25', tone: 'neg' }, { label: '-10 heat', tone: 'pos' }, { label: '+2 tech', tone: 'blue' });
+      break;
+    }
+    case 'soup_kitchen': {
+      category = 'life';
+      p.food = clamp(p.food + 14, 0, 100);
+      p.karma = clamp(k + 10, -100, 100);
+      p.clout += 4;
+      p.heat = clamp(p.heat - 5, 0, 100);
+      adjustCityChaos(next, -2);
+      title = 'Volunteered at Food Line';
+      body = 'Served hot trays beside church elders and earned real goodwill across the block.';
+      deltas.push({ label: '+10 karma', tone: 'pos' }, { label: '+14 food', tone: 'pos' }, { label: '-5 heat', tone: 'pos' });
+      break;
+    }
+    case 'spar_pit': {
+      if (p.cash < 15) return prev;
+      p.cash -= 15;
+      p.hp = clamp(p.hp - 6, 1, p.maxHp);
+      p.maxHp = Math.min(145, p.maxHp + 4);
+      p.clout += 7;
+      if (!p.skills) p.skills = defaultSkills();
+      p.skills.street = clamp((p.skills.street ?? 10) + 4, 0, 100);
+      title = 'Back-Alley Sparring Pit';
+      body = 'Went three bare-knuckle rounds behind the auto bay. Took a lip split but sharpened your hands.';
+      deltas.push({ label: '-$15', tone: 'neg' }, { label: '+4 street', tone: 'gold' }, { label: '+4 maxHP', tone: 'pos' });
+      break;
+    }
+
+    /* ---------------- NEW STREET HUSTLES ---------------- */
+    case 'sneaker_resell': {
+      if (p.cash < 80) return prev;
+      category = 'money';
+      p.cash -= 80;
+      if (!p.skills) p.skills = defaultSkills();
+      const hit = rng() < clamp(0.62 + bizBonus, 0.45, 0.9);
+      if (hit) {
+        const profit = 135 + Math.round((p.skills.business ?? 8) * 1.4 + rng() * 65);
+        p.cash += profit;
+        p.fresh = clamp(p.fresh + 8, 0, 100);
+        p.skills.business = clamp((p.skills.business ?? 8) + 2, 0, 100);
+        title = 'Flipped Limited Sneaker Drop';
+        body = `Scored two deadstock pairs early and moved them on the avenue for +$${profit - 80} net.`;
+        deltas.push({ label: `+$${profit - 80} net`, tone: 'pos' }, { label: '+8 fresh', tone: 'gold' });
+      } else {
+        const salvage = 55;
+        p.cash += salvage;
+        p.stress = clamp(p.stress + 8, 0, 100);
+        title = 'Brick Pair Resell';
+        body = 'Hype cooled overnight and you had to dump both boxes under retail (-$25 net).';
+        deltas.push({ label: '-$25 net', tone: 'neg' });
+      }
+      break;
+    }
+    case 'backyard_cuts': {
+      category = 'money';
+      const cutPay = 45 + Math.round((p.skills?.street ?? 8) * 0.8 + (p.fresh ?? 50) * 0.3);
+      p.cash += cutPay;
+      p.clout += 5;
+      p.fresh = clamp(p.fresh + 4, 0, 100);
+      title = 'Porch Clippers & Fades';
+      body = 'Set a folding chair under the awning and lined up half the block till sunset.';
+      deltas.push({ label: `+$${cutPay}`, tone: 'pos' }, { label: '+5 clout', tone: 'gold' });
+      break;
+    }
+    case 'scrap_salvage': {
+      category = 'money';
+      const scrapPay = 48 + Math.floor(rng() * 62);
+      p.cash += scrapPay;
+      p.food = clamp(p.food - 8, 0, 100);
+      p.stress = clamp(p.stress + 6, 0, 100);
+      title = 'Hauled Copper & Scrap';
+      body = 'Pulled clean wire and cast iron out of condemned lots and cashed out at the weigh bridge.';
+      deltas.push({ label: `+$${scrapPay}`, tone: 'pos' }, { label: '-8 food', tone: 'neutral' });
+      break;
+    }
+    case 'finder_tip': {
+      category = 'money';
+      const tipPay = 60 + Math.floor(rng() * 36);
+      p.cash += tipPay;
+      p.nextPropDiscountPct = 15;
+      if (!p.skills) p.skills = defaultSkills();
+      p.skills.business = clamp((p.skills.business ?? 8) + 2, 0, 100);
+      title = 'Real Estate Bird-Dog Tip';
+      body = `Delivered a distress lead to an investor (+$${tipPay}) and locked a 15% discount on your next deed.`;
+      deltas.push({ label: `+$${tipPay}`, tone: 'pos' }, { label: '15% off next property', tone: 'gold' });
+      break;
+    }
+
+    /* ---------------- NEW UNDERWORLD OPS ---------------- */
+    case 'chop_shop': {
+      const targetVeh = p.vehicles.find((v) => v.id === p.activeVehicleId && !v.impounded) ?? p.vehicles.find((v) => !v.impounded);
+      if (!targetVeh) return prev;
+      category = 'conflict';
+      const cashOut = Math.max(120, Math.round(targetVeh.value * 0.68 + (p.skills?.tech ?? 8) * 3));
+      const vName = targetVeh.name;
+      p.vehicles = p.vehicles.filter((v) => v.id !== targetVeh.id);
+      if (p.activeVehicleId === targetVeh.id) {
+        const nextVeh = p.vehicles.find((v) => !v.impounded) ?? null;
+        p.activeVehicleId = nextVeh?.id ?? null;
+        p.hasCar = Boolean(p.activeVehicleId);
+      }
+      p.cash += cashOut;
+      p.heat = clamp(p.heat + 12, 0, 100);
+      p.karma = clamp(k - 8, -100, 100);
+      recordPlayerCrime(p, 'gta');
+      title = `Stripped ${vName} for Parts`;
+      body = `Rolled ${vName} into a dark garage bay and parted engine, rims, and stereo before midnight.`;
+      deltas.push({ label: `+$${cashOut}`, tone: 'pos' }, { label: '+12 heat', tone: 'heat' });
+      break;
+    }
+    case 'fence_goods': {
+      if ((p.skills?.street ?? 0) < 12 && !p.gangId) return prev;
+      category = 'conflict';
+      p.karma = clamp(k - 6, -100, 100);
+      recordPlayerCrime(p, 'misdemeanor');
+      const take = 95 + Math.round((p.skills?.street ?? 10) * 1.9 + rng() * 55);
+      p.cash += take;
+      p.heat = clamp(p.heat + 10, 0, 100);
+      p.clout += 6;
+      title = 'Fenced Hot Electronics';
+      body = 'Moved boxed tablets and studio mics out of a storage unit for quick street paper.';
+      deltas.push({ label: `+$${take}`, tone: 'pos' }, { label: '+10 heat', tone: 'heat' }, { label: '+6 clout', tone: 'gold' });
+      break;
+    }
+    case 'scanner_sweep': {
+      if (p.cash < 40) return prev;
+      category = 'law';
+      p.cash -= 40;
+      p.scannerActiveTurn = next.turn;
+      p.heat = clamp(p.heat - 10, 0, 100);
+      if (!p.skills) p.skills = defaultSkills();
+      p.skills.tech = clamp((p.skills.tech ?? 8) + 2, 0, 100);
+      title = 'Intercepted Precinct Channels';
+      body = 'Tuned a trunk police scanner to dodge unmarked taskforce patrols and ambushes this month.';
+      deltas.push({ label: '-$40', tone: 'neg' }, { label: '-10 heat', tone: 'pos' }, { label: 'ambush shield 1m', tone: 'blue' });
+      break;
+    }
+    case 'frame_rival': {
+      const gangs = next.gangs.filter((g) => g.isActive && g.id !== p.gangId);
+      if (p.cash < 50 || gangs.length < 2) return prev;
+      category = 'gang';
+      p.cash -= 50;
+      const g1 = gangs[0];
+      const g2 = gangs[1];
+      setGangTreaty(g1, g2, 'beef', next.turn);
+      p.heat = clamp(p.heat + 12, 0, 100);
+      p.clout += 8;
+      p.karma = clamp(k - 12, -100, 100);
+      adjustCityChaos(next, 12);
+      title = `Staged False-Flag on ${g1.tag}`;
+      body = `Paid a tagger and dropped stray shells pinning a corner shot on ${g1.name} vs ${g2.name}.`;
+      deltas.push({ label: '-$50', tone: 'neg' }, { label: `${g1.tag}×${g2.tag} beef`, tone: 'heat' }, { label: '+12 chaos', tone: 'heat' });
+      break;
+    }
+    case 'cut_power': {
+      if ((p.skills?.tech ?? 0) < 15 && (p.skills?.street ?? 0) < 22) return prev;
+      category = 'conflict';
+      p.karma = clamp(k - 16, -100, 100);
+      p.heat = clamp(p.heat + 22, 0, 100);
+      p.clout += 14;
+      recordPlayerCrime(p, 'burglary');
+      const chaosNow = adjustCityChaos(next, 28);
+      if (!next.city.activeCrisis && next.settings.crisisFrequency !== 'off' && (rng() < 0.72 || chaosNow >= 50)) {
+        const blk = makeCrisisState('blackout', next, rng, 2);
+        next.city.activeCrisis = blk;
+        next.banners.unshift({ id: uid('bn'), title: CRISIS_META.blackout.title, detail: 'Substation sabotage dropped blocks dark!', tone: 'gold' });
+      }
+      title = 'Sabotaged District Substation';
+      body = 'Cut transformer locks behind the rail yard. Streetlamps snapped black from Commercial to the Projects.';
+      deltas.push({ label: '+28 chaos', tone: 'heat' }, { label: '+22 heat', tone: 'heat' }, { label: '+14 clout', tone: 'gold' });
+      break;
+    }
+
+    /* ---------------- CRISIS SURVIVAL ---------------- */
+    case 'loot_store': {
+      const ck = next.city.activeCrisis?.kind;
+      if (ck !== 'riot' && ck !== 'blackout' && ck !== 'armageddon') return prev;
+      category = 'conflict';
+      p.karma = clamp(k - 14, -100, 100);
+      recordPlayerCrime(p, 'burglary');
+      adjustCityChaos(next, 8);
+      const odds = clamp(0.66 + streetBonus + (ck === 'blackout' ? 0.1 : 0) - (ck === 'armageddon' ? 0.08 : 0), 0.35, 0.9);
+      if (rng() < odds) {
+        const haul = 140 + Math.floor(rng() * 190);
+        p.cash += haul;
+        p.heat = clamp(p.heat + 18, 0, 100);
+        p.clout += 9;
+        title = 'Cleared Shuttered Commercial Store';
+        body = `Ducked beneath rolled steel in the ${ck} chaos and hauled cash drawer + boxed gear.`;
+        deltas.push({ label: `+$${haul}`, tone: 'pos' }, { label: '+18 heat', tone: 'heat' }, { label: '+8 chaos', tone: 'heat' });
+      } else {
+        p.hp = clamp(p.hp - 16, 1, p.maxHp);
+        p.heat = clamp(p.heat + 26, 0, 100);
+        title = 'Caught by Armed Shop Crew';
+        body = 'Buckshot cracked the awning as you sprinted empty-handed back down the alley.';
+        deltas.push({ label: '-16 hp', tone: 'neg' }, { label: '+26 heat', tone: 'heat' });
+      }
+      break;
+    }
+    case 'sell_generators': {
+      const ck = next.city.activeCrisis?.kind;
+      if ((ck !== 'blackout' && ck !== 'armageddon') || p.cash < 70) return prev;
+      category = 'money';
+      p.cash -= 70;
+      const rev = 180 + Math.round((p.skills?.business ?? 10) * 1.9 + rng() * 75);
+      p.cash += rev;
+      p.karma = clamp(k + 3, -100, 100);
+      if (!p.skills) p.skills = defaultSkills();
+      p.skills.business = clamp((p.skills.business ?? 8) + 2, 0, 100);
+      title = 'Flipped Portable Generators';
+      body = `Delivered gas-powered inverters to dark corners and cleared +$${rev - 70} net profit.`;
+      deltas.push({ label: `+$${rev - 70} net`, tone: 'pos' }, { label: '+2 business', tone: 'blue' });
+      break;
+    }
+    case 'run_checkpoint': {
+      const ck = next.city.activeCrisis?.kind;
+      if (ck !== 'crackdown' && ck !== 'armageddon') return prev;
+      category = 'conflict';
+      p.karma = clamp(k - 10, -100, 100);
+      recordPlayerCrime(p, 'drugs');
+      const odds = clamp(0.48 + (p.hasCar ? 0.14 : 0) + streetBonus + (p.scannerActiveTurn === next.turn ? 0.15 : 0), 0.25, 0.88);
+      if (rng() < odds) {
+        const pay = 210 + Math.floor(rng() * 190);
+        p.cash += pay;
+        p.heat = clamp(p.heat + 22, 0, 100);
+        p.clout += 14;
+        title = 'Smuggled Past Taskforce Barricade';
+        body = 'Threaded back service lanes around flares and moved sealed supply right to buyers.';
+        deltas.push({ label: `+$${pay}`, tone: 'pos' }, { label: '+22 heat', tone: 'heat' }, { label: '+14 clout', tone: 'gold' });
+      } else {
+        p.hp = clamp(p.hp - 18, 1, p.maxHp);
+        p.heat = clamp(p.heat + 32, 0, 100);
+        title = 'Spike Strip Clip at Checkpoint!';
+        body = 'Swung hard off the ramp with siren beams on your bumper and tore out empty-handed.';
+        deltas.push({ label: '-18 hp', tone: 'neg' }, { label: '+32 heat', tone: 'heat' });
+      }
+      break;
+    }
+    case 'broker_calm': {
+      if (!next.city.activeCrisis || (p.clout < 35 && k < 15)) return prev;
+      category = 'life';
+      adjustCityChaos(next, -22);
+      p.karma = clamp(k + 12, -100, 100);
+      p.clout += 10;
+      p.stress = clamp(p.stress - 8, 0, 100);
+      if (next.city.activeCrisis.monthsLeft > 1) {
+        next.city.activeCrisis.monthsLeft -= 1;
+      } else {
+        next.city.activeCrisis = null;
+      }
+      title = 'Brokered Community Stand-Down';
+      body = 'Walked between angry crews and shopkeepers with respected elders and cooled the avenue down.';
+      deltas.push({ label: '-22 chaos', tone: 'pos' }, { label: '-1m crisis', tone: 'gold' }, { label: '+12 karma', tone: 'pos' });
+      break;
+    }
   }
 
   p.peakCash = Math.max(p.peakCash, p.cash + p.bank);
@@ -1197,7 +1534,11 @@ export function executeLifeActivity(prev: GameState, act: LifeActivityId): GameS
   return next;
 }
 
-export function playGambling(prev: GameState, game: 'dice' | 'blackjack' | 'lottery', wager: number): GameState {
+export function playGambling(
+  prev: GameState,
+  game: 'dice' | 'blackjack' | 'lottery' | 'ceelo' | 'prop_bet',
+  wager: number
+): GameState {
   if (prev.prison) return prev;
   if (prev.player.cash < wager || wager <= 0) return prev;
   const gKey = game === 'lottery' ? 'gamble:lottery' : 'gamble:table';
@@ -1221,6 +1562,53 @@ export function playGambling(prev: GameState, game: 'dice' | 'blackjack' | 'lott
     } else {
       title = `Street Dice — Rolled ${r} (LOSS)`;
       body = `Lost $${wager} behind the laundromat.`;
+    }
+  } else if (game === 'ceelo') {
+    const roll3 = () => [1 + Math.floor(Math.random() * 6), 1 + Math.floor(Math.random() * 6), 1 + Math.floor(Math.random() * 6)].sort((a, b) => a - b);
+    let dice = roll3();
+    for (let tries = 0; tries < 6; tries++) {
+      const [a, b, c] = dice;
+      if ((a === 4 && b === 5 && c === 6) || (a === b && b === c) || (a === 1 && b === 2 && c === 3) || a === b || b === c) break;
+      dice = roll3();
+    }
+    const [a, b, c] = dice;
+    if (a === 4 && b === 5 && c === 6) {
+      won = Math.round(wager * 2.4);
+      p.clout += 6;
+      title = `High-Roller Cee-Lo — 4-5-6! (+$${won - wager})`;
+      body = `Slammed three bones clean on the cardboard and swept the pot!`;
+    } else if (a === b && b === c) {
+      won = wager * 3;
+      p.clout += 10;
+      title = `High-Roller Cee-Lo — Trips ${a}-${a}-${a}! (+$${won - wager})`;
+      body = `Hit trips in front of the whole stoop and doubled down the whole circle.`;
+    } else if (a === 1 && b === 2 && c === 3) {
+      title = `High-Roller Cee-Lo — 1-2-3 Bust`;
+      body = `Crapped out cold on 1-2-3 in front of the circle (-$${wager}).`;
+    } else {
+      const pt = a === b ? c : b === c ? a : 3;
+      const opp = 1 + Math.floor(Math.random() * 6);
+      if (pt > opp || (pt === opp && Math.random() < 0.45)) {
+        won = wager * 2;
+        p.clout += 3;
+        title = `Cee-Lo — Point ${pt} Beat ${opp} (WIN)`;
+        body = `Shot point ${pt} clean and pocketed $${won}.`;
+      } else {
+        title = `Cee-Lo — Point ${pt} Lost to ${opp}`;
+        body = `House rolled ${opp} over your ${pt} point (-$${wager}).`;
+      }
+    }
+  } else if (game === 'prop_bet') {
+    const winOdds = clamp(0.5 + ((p.skills?.street ?? 8) * 0.002), 0.48, 0.62);
+    if (Math.random() < winOdds) {
+      won = Math.round(wager * 1.85);
+      p.clout += 4;
+      title = 'Turf Prop Action — Cashed!';
+      body = `Called the corner beef and weekend turnout dead right (+$${won - wager} net).`;
+    } else {
+      p.stress = clamp(p.stress + 6, 0, 100);
+      title = 'Turf Prop Action — Burned';
+      body = `Rumor went left at midnight and the bookie pocketed your $${wager}.`;
     }
   } else if (game === 'blackjack') {
     if (Math.random() < 0.48) {
@@ -1251,7 +1639,7 @@ export function playGambling(prev: GameState, game: 'dice' | 'blackjack' | 'lott
     month: next.month,
     year: next.timeline_year,
     category: 'money',
-    location: game === 'lottery' ? '24/7 Corner Store' : 'Back Room Table',
+    location: game === 'lottery' ? '24/7 Corner Store' : game === 'ceelo' ? 'Alley Cardboard Ring' : 'Back Room Table',
     title,
     body,
     deltas: [{ label: won > 0 ? `+$${won - wager}` : `-$${wager}`, tone: won > 0 ? 'pos' : 'neg' }],

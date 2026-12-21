@@ -11,6 +11,7 @@ import {
 } from '../game/territoryOverlay';
 import { clamp } from '../game/utils';
 import type {
+  CityCrisisKind,
   District,
   GameSettings,
   Gang,
@@ -49,6 +50,8 @@ interface IsoCityCanvasProps {
   settings: GameSettings;
   timeOfDay: 'day' | 'dusk' | 'night';
   policeSweepActive: boolean;
+  crisisKind?: CityCrisisKind | null;
+  chaosScore?: number;
   showTerritories: boolean;
   onToggleTerritories: () => void;
   focusRequest: { col: number; row: number; nonce: number } | null;
@@ -94,6 +97,8 @@ function buildRoadRuns(tiles: Tile[], gridSize: number): RoadRun[] {
 
 interface IsoStaticCache {
   key: string;
+  baseKey: string;
+  bakedZoom: number;
   groundCanvas: HTMLCanvasElement;
   buildingsCanvas: HTMLCanvasElement;
   originX: number;
@@ -108,6 +113,8 @@ interface IsoStaticCache {
   upgradePulseCoords: Array<{ sx: number; cy: number; h: number; bw: number }>;
   cavalryCoords: Array<{ sx: number; cy: number; h: number; bw: number }>;
   memorialCoords: Array<{ sx: number; cy: number; bw: number }>;
+  fireCoords: Array<{ sx: number; cy: number; h: number; bw: number }>;
+  patrolCoords: Array<{ sx: number; sy: number }>;
 }
 
 const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
@@ -121,6 +128,8 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
   settings,
   timeOfDay,
   policeSweepActive,
+  crisisKind = null,
+  chaosScore = 14,
   showTerritories,
   onToggleTerritories,
   focusRequest,
@@ -226,9 +235,26 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
     initialized: false,
   });
   const dragRef = useRef({ active: false, moved: false, startX: 0, startY: 0, origX: 0, origY: 0 });
+  const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchRef = useRef({
+    active: false,
+    wasPinch: false,
+    lastDist: 0,
+    lastMidX: 0,
+    lastMidY: 0,
+  });
   const hoverTileRef = useRef<string | null>(null);
   const offscreenBtnRef = useRef({ active: false, x: 0, y: 0, r: 28 });
   const [zoomPct, setZoomPct] = useState(72);
+  const lastZoomPctRef = useRef(72);
+
+  const commitZoomPct = useCallback((z: number) => {
+    const pct = Math.round(z * 100);
+    if (pct !== lastZoomPctRef.current) {
+      lastZoomPctRef.current = pct;
+      setZoomPct(pct);
+    }
+  }, []);
 
   const carsRef = useRef<AmbientCar[]>([]);
 
@@ -294,13 +320,13 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
       1.1
     );
     camRef.current.zoom = fitZoom;
-    setZoomPct(Math.round(fitZoom * 100));
+    commitZoomPct(fitZoom);
     const tileH = 31 * fitZoom;
     camRef.current.x = rect.width / 2;
     camRef.current.y = rect.height / 2 - (gridSize - 1) * (tileH / 2) + 8;
     camRef.current.easing = false;
     camRef.current.initialized = true;
-  }, [gridSize]);
+  }, [gridSize, commitZoomPct]);
 
   useEffect(() => {
     if (!focusRequest) return;
@@ -429,7 +455,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
       if (!screenCtx) return;
 
       screenCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      drawPixelSkybox(screenCtx, rect.width, rect.height, timeOfDay, now, camRef.current.x, camRef.current.y);
+      drawPixelSkybox(screenCtx, rect.width, rect.height, timeOfDay, now, camRef.current.x, camRef.current.y, crisisKind);
 
       const { tileW, tileH } = getTileGeom();
       const halfW = tileW / 2;
@@ -441,10 +467,13 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
       const policeFlash = Math.sin(now * 0.012) > 0;
 
       const zoomKey = Math.round(zoom * 100);
-      const cacheKey = `${zoomKey}:${dpr}:${timeOfDay}:${showTerritories ? 1 : 0}:${settings.ambientTraffic}:${settings.colorBlindPatterns ? 1 : 0}:${selectedTileId ?? ''}:${policeSweepActive ? 1 : 0}:${player.tileCol},${player.tileRow},${player.prisonMonths > 0 ? 1 : 0}:${territoryOverlay.signature}:${tileVisualHash}:${memorialKey}:${districts.length}:${pendingAmbush?.tileId ?? ''}`;
+      const activeCrisisKey = crisisKind ?? 'none';
+      const baseKey = `${dpr}:${timeOfDay}:${activeCrisisKey}:${showTerritories ? 1 : 0}:${settings.ambientTraffic}:${settings.colorBlindPatterns ? 1 : 0}:${selectedTileId ?? ''}:${policeSweepActive ? 1 : 0}:${player.tileCol},${player.tileRow},${player.prisonMonths > 0 ? 1 : 0}:${territoryOverlay.signature}:${tileVisualHash}:${memorialKey}:${districts.length}:${pendingAmbush?.tileId ?? ''}`;
+      const cacheKey = `${zoomKey}:${baseKey}`;
 
       let cache = staticCacheRef.current;
-      const needsBake = !cache || cache.key !== cacheKey;
+      const canScaleExistingCache = Boolean(pinchRef.current.active && cache && cache.baseKey === baseKey);
+      const needsBake = !cache || (!canScaleExistingCache && cache.key !== cacheKey);
 
       let ctx: CanvasRenderingContext2D = screenCtx;
       let camX = screenCamX;
@@ -460,6 +489,8 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
       const upgradePulseCoords: IsoStaticCache['upgradePulseCoords'] = [];
       const cavalryCoords: IsoStaticCache['cavalryCoords'] = [];
       const memorialCoords: IsoStaticCache['memorialCoords'] = [];
+      const fireCoords: IsoStaticCache['fireCoords'] = [];
+      const patrolCoords: IsoStaticCache['patrolCoords'] = [];
 
       // O(N) diagonal painter's order helper (used only during infrequent cache bakes)
       const visitDiagonal = (fn: (tile: Tile) => void) => {
@@ -513,6 +544,8 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
 
         cache = {
           key: cacheKey,
+          baseKey,
+          bakedZoom: zoom,
           groundCanvas: gCanvas,
           buildingsCanvas: bCanvas,
           originX,
@@ -527,6 +560,8 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
           upgradePulseCoords,
           cavalryCoords,
           memorialCoords,
+          fireCoords,
+          patrolCoords,
         };
         staticCacheRef.current = cache;
 
@@ -674,8 +709,9 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
             ctx.setLineDash([]);
           }
 
-          // Streetlamp soft night glow (cached sprite — zero per-tile radial gradient allocation)
+          // Streetlamp soft night glow (suppressed completely during Blackout crisis)
           if (
+            crisisKind !== 'blackout' &&
             settings.ambientTraffic === 'on' &&
             timeOfDay !== 'day' &&
             tile.roadType === 'arterial' &&
@@ -699,6 +735,13 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
               lampSpriteRef.current = { tod: timeOfDay, canvas: ls };
             }
             ctx.drawImage(lampSpriteRef.current.canvas, sx - 22 * zoom, sy + halfH - 22 * zoom, 44 * zoom, 44 * zoom);
+          }
+          if (
+            (crisisKind === 'crackdown' || crisisKind === 'armageddon') &&
+            tile.roadType === 'arterial' &&
+            (tile.col * 3 + tile.row * 5) % 9 === 0
+          ) {
+            patrolCoords.push({ sx: sx - camX, sy: sy + halfH - camY });
           }
 
           if (isSelected || isHovered) {
@@ -1071,7 +1114,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
             proc.accentColor ?? roofStroke,
             0.7
           );
-          if (zoom >= 0.52) {
+          if (zoom >= 0.52 && crisisKind !== 'blackout') {
             const rows = Math.max(2, Math.floor(h / (6 * zoom)));
             for (let wy = 0; wy < rows; wy++) {
               const py = cy - h + (4 + wy * 5.2) * zoom;
@@ -1170,9 +1213,16 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
           ctx.fillText(shortTag, sx, tagY);
         }
 
-        // Record memorial candle & pending ambush for animated overlay pass
+        // Record memorial candle & crisis hotspots for animated overlay pass
         if (memorialMap.has(tile.id)) {
           memorialCoords.push({ sx: sx - camX, cy: cy - camY, bw });
+        }
+        if (
+          (crisisKind === 'riot' || crisisKind === 'armageddon') &&
+          (tile.zone === 'commercial' || tile.zone === 'hood' || tile.zone === 'projects') &&
+          (tile.col * 7 + tile.row * 13) % (crisisKind === 'armageddon' ? 6 : 11) === 0
+        ) {
+          fireCoords.push({ sx: sx - camX, cy: cy - camY, h, bw });
         }
 
       });
@@ -1248,11 +1298,18 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
       viewH = rect.height;
 
       if (cache) {
-        const drawX = camX - cache.originX;
-        const drawY = camY - cache.originY;
+        const cacheZoomScale = cache.bakedZoom > 0 ? zoom / cache.bakedZoom : 1;
+        const drawX = camX - cache.originX * cacheZoomScale;
+        const drawY = camY - cache.originY * cacheZoomScale;
 
         // 1. BLIT cached ground, roads, lamp glows, lots & static borders
-        ctx.drawImage(cache.groundCanvas, drawX, drawY, cache.logicalW, cache.logicalH);
+        ctx.drawImage(
+          cache.groundCanvas,
+          drawX,
+          drawY,
+          cache.logicalW * cacheZoomScale,
+          cache.logicalH * cacheZoomScale
+        );
 
         // 2. Dynamic ground overlays (water shimmer, blood war dashes, hover, player pulse, ambient cars)
         if (zoom >= 0.44 && cache.waterCoords.length > 0) {
@@ -1282,8 +1339,8 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
           ctx.lineWidth = clamp(2.6 * zoom, 2.0, 4.0);
           ctx.beginPath();
           for (const e of cache.bloodEdges) {
-            ctx.moveTo(e.x1 + camX, e.y1 + camY);
-            ctx.lineTo(e.x2 + camX, e.y2 + camY);
+            ctx.moveTo(e.x1 * cacheZoomScale + camX, e.y1 * cacheZoomScale + camY);
+            ctx.lineTo(e.x2 * cacheZoomScale + camX, e.y2 * cacheZoomScale + camY);
           }
           ctx.stroke();
           ctx.restore();
@@ -1323,7 +1380,10 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
         }
 
         if (settings.ambientTraffic === 'on' && roadRuns.length > 0) {
-          for (const car of carsRef.current) {
+          const cars = carsRef.current;
+          for (let ci = 0; ci < cars.length; ci++) {
+            if ((crisisKind === 'crackdown' || crisisKind === 'armageddon') && ci % 2 === 1) continue;
+            const car = cars[ci];
             const run = roadRuns[car.runIndex];
             if (!run) continue;
             car.pos += car.dir * car.speed * dt;
@@ -1336,13 +1396,24 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
             if (cx < -30 || cx > viewW + 30 || cy < -30 || cy > viewH + 30) continue;
             ctx.fillStyle = car.color;
             ctx.fillRect(cx - 2.1 * zoom, cy - 1.4 * zoom, 4.2 * zoom, 2.8 * zoom);
-            ctx.fillStyle = timeOfDay === 'day' ? 'rgba(255,250,230,0.28)' : 'rgba(255,244,200,0.58)';
+            ctx.fillStyle =
+              crisisKind === 'blackout'
+                ? 'rgba(255,244,200,0.85)'
+                : timeOfDay === 'day'
+                  ? 'rgba(255,250,230,0.28)'
+                  : 'rgba(255,244,200,0.58)';
             ctx.fillRect(cx + car.dir * 2.3 * zoom, cy - 1 * zoom, 1.9 * zoom, 1.9 * zoom);
           }
         }
 
         // 3. BLIT cached buildings, POIs, props, tags & floating labels
-        ctx.drawImage(cache.buildingsCanvas, drawX, drawY, cache.logicalW, cache.logicalH);
+        ctx.drawImage(
+          cache.buildingsCanvas,
+          drawX,
+          drawY,
+          cache.logicalW * cacheZoomScale,
+          cache.logicalH * cacheZoomScale
+        );
 
         // 4. Dynamic building overlays (only animated tiles!)
         if (cache.smokeCoords.length > 0) {
@@ -1350,36 +1421,66 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
           const drift = (2 + (now * 0.008) % 6) * zoom;
           for (const s of cache.smokeCoords) {
             ctx.beginPath();
-            ctx.arc(s.sx + camX + s.bw * 0.4 + 1.5 * zoom, s.cy + camY - s.h - 9 * zoom - drift, 2.4 * zoom, 0, Math.PI * 2);
+            ctx.arc(
+              s.sx * cacheZoomScale + camX + s.bw * cacheZoomScale * 0.4 + 1.5 * zoom,
+              s.cy * cacheZoomScale + camY - s.h * cacheZoomScale - 9 * zoom - drift,
+              2.4 * zoom,
+              0,
+              Math.PI * 2
+            );
             ctx.fill();
           }
         }
-        if (cache.barberCoords.length > 0) {
+        if (cache.barberCoords.length > 0 && crisisKind !== 'blackout') {
           const stripe = Math.floor(now * 0.008) % 3;
           ctx.fillStyle = stripe === 0 ? '#d9534f' : stripe === 1 ? '#ecebe4' : '#4a7ba7';
           for (const b of cache.barberCoords) {
-            ctx.fillRect(b.sx + camX - b.bw * 0.78, b.cy + camY - b.h * 0.55, 2.2 * zoom, 6.2 * zoom);
+            ctx.fillRect(
+              b.sx * cacheZoomScale + camX - b.bw * cacheZoomScale * 0.78,
+              b.cy * cacheZoomScale + camY - b.h * cacheZoomScale * 0.55,
+              2.2 * zoom,
+              6.2 * zoom
+            );
           }
         }
         if (cache.precinctCoords.length > 0) {
           ctx.fillStyle = policeFlash ? '#d9534f' : '#4a7ba7';
           for (const p of cache.precinctCoords) {
             ctx.beginPath();
-            ctx.arc(p.sx + camX, p.cy + camY - p.h * 1.2 - 3 * zoom, 2.6 * zoom, 0, Math.PI * 2);
+            ctx.arc(p.sx * cacheZoomScale + camX, p.cy * cacheZoomScale + camY - p.h * cacheZoomScale * 1.2 - 3 * zoom, 2.6 * zoom, 0, Math.PI * 2);
             ctx.fill();
+          }
+        }
+        if (cache.patrolCoords.length > 0) {
+          ctx.fillStyle = policeFlash ? '#e0534f' : '#58a6ff';
+          for (let pi = 0; pi < cache.patrolCoords.length; pi++) {
+            const pt = cache.patrolCoords[pi];
+            ctx.fillRect(pt.sx * cacheZoomScale + camX - 2 * zoom, pt.sy * cacheZoomScale + camY - 2 * zoom, 2.6 * zoom, 2.2 * zoom);
+          }
+        }
+        if (cache.fireCoords.length > 0) {
+          for (let fi = 0; fi < cache.fireCoords.length; fi++) {
+            const fc = cache.fireCoords[fi];
+            const flick = 0.7 + 0.3 * Math.sin(now * 0.014 + fi * 1.7);
+            const fx = fc.sx * cacheZoomScale + camX;
+            const fy = fc.cy * cacheZoomScale + camY - fc.h * cacheZoomScale * 0.35;
+            ctx.fillStyle = `rgba(255, 92, 36, ${0.75 * flick})`;
+            ctx.fillRect(fx - 2.6 * zoom, fy - 4.5 * zoom * flick, 4.4 * zoom, 5.2 * zoom * flick);
+            ctx.fillStyle = `rgba(255, 214, 78, ${0.88 * flick})`;
+            ctx.fillRect(fx - 1.4 * zoom, fy - 2.8 * zoom * flick, 2.2 * zoom, 2.8 * zoom * flick);
           }
         }
         if (pulse > 0.45 && cache.upgradePulseCoords.length > 0) {
           ctx.fillStyle = '#ff5a5a';
           for (const u of cache.upgradePulseCoords) {
-            ctx.fillRect(u.sx + camX + u.bw * 0.5, u.cy + camY - u.h + 2 * zoom, 2 * zoom, 2 * zoom);
+            ctx.fillRect(u.sx * cacheZoomScale + camX + u.bw * cacheZoomScale * 0.5, u.cy * cacheZoomScale + camY - u.h * cacheZoomScale + 2 * zoom, 2 * zoom, 2 * zoom);
           }
         }
         if (pulse > 0.4 && cache.cavalryCoords.length > 0) {
           ctx.fillStyle = '#d96363';
           for (const c of cache.cavalryCoords) {
             ctx.beginPath();
-            ctx.arc(c.sx + camX - c.bw * 0.55, c.cy + camY - c.h - 2 * zoom, 2 * zoom, 0, Math.PI * 2);
+            ctx.arc(c.sx * cacheZoomScale + camX - c.bw * cacheZoomScale * 0.55, c.cy * cacheZoomScale + camY - c.h * cacheZoomScale - 2 * zoom, 2 * zoom, 0, Math.PI * 2);
             ctx.fill();
           }
         }
@@ -1387,7 +1488,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
           ctx.fillStyle = `rgba(200, 150, 62, ${0.42 + pulse * 0.48})`;
           for (const m of cache.memorialCoords) {
             ctx.beginPath();
-            ctx.arc(m.sx + camX + m.bw * 0.65, m.cy + camY - 2.5 * zoom, 2.8 * zoom, 0, Math.PI * 2);
+            ctx.arc(m.sx * cacheZoomScale + camX + m.bw * cacheZoomScale * 0.65, m.cy * cacheZoomScale + camY - 2.5 * zoom, 2.8 * zoom, 0, Math.PI * 2);
             ctx.fill();
           }
         }
@@ -1409,7 +1510,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
       }
 
       // Subtle cached atmospheric tint & vignette before the unoccluded player beacon
-      drawTimeOfDayTint(ctx, rect.width, rect.height, timeOfDay);
+      drawTimeOfDayTint(ctx, rect.width, rect.height, timeOfDay, crisisKind);
 
       // PASS C: Unoccluded Player Beacon & Off-Screen Edge Pointer
       const pTile = getTile(tiles, player.tileCol, player.tileRow, gridSize);
@@ -1663,14 +1764,71 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
     settings,
     timeOfDay,
     policeSweepActive,
+    crisisKind,
+    chaosScore,
     showTerritories,
     territoryOverlay,
     getTileGeom,
     centerWholeCity,
   ]);
 
+  useEffect(() => {
+    const el = canvasRef.current;
+    if (!el) return;
+    const onWheelNative = (e: WheelEvent) => {
+      if (e.ctrlKey || e.cancelable) {
+        e.preventDefault();
+      }
+      const rect = el.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      const prevZ = camRef.current.zoom;
+      const factor = e.ctrlKey
+        ? Math.exp(-e.deltaY * 0.01)
+        : e.deltaY > 0
+          ? 0.9
+          : 1.1;
+      const nextZ = clamp(prevZ * factor, 0.34, 2.0);
+      const ratio = nextZ / prevZ;
+      camRef.current.x = mx - (mx - camRef.current.x) * ratio;
+      camRef.current.y = my - (my - camRef.current.y) * ratio;
+      camRef.current.zoom = nextZ;
+      commitZoomPct(nextZ);
+    };
+    el.addEventListener('wheel', onWheelNative, { passive: false });
+    return () => el.removeEventListener('wheel', onWheelNative);
+  }, [commitZoomPct]);
+
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     camRef.current.easing = false;
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore synthetic pointers
+    }
+
+    if (pointersRef.current.size >= 2) {
+      const pts = Array.from(pointersRef.current.values());
+      const p1 = pts[0];
+      const p2 = pts[1];
+      const rect = e.currentTarget.getBoundingClientRect();
+      const dist = Math.max(12, Math.hypot(p2.x - p1.x, p2.y - p1.y));
+      const midX = (p1.x + p2.x) / 2 - rect.left;
+      const midY = (p1.y + p2.y) / 2 - rect.top;
+      dragRef.current.active = false;
+      dragRef.current.moved = true;
+      pinchRef.current = {
+        active: true,
+        wasPinch: true,
+        lastDist: dist,
+        lastMidX: midX,
+        lastMidY: midY,
+      };
+      return;
+    }
+
+    pinchRef.current.wasPinch = false;
     dragRef.current = {
       active: true,
       moved: false,
@@ -1679,12 +1837,43 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
       origX: camRef.current.x,
       origY: camRef.current.y,
     };
-    e.currentTarget.setPointerCapture(e.pointerId);
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (pointersRef.current.has(e.pointerId)) {
+      pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+
+    if (pointersRef.current.size >= 2 && pinchRef.current.active) {
+      const pts = Array.from(pointersRef.current.values());
+      const p1 = pts[0];
+      const p2 = pts[1];
+      const rect = e.currentTarget.getBoundingClientRect();
+      const newDist = Math.max(12, Math.hypot(p2.x - p1.x, p2.y - p1.y));
+      const midX = (p1.x + p2.x) / 2 - rect.left;
+      const midY = (p1.y + p2.y) / 2 - rect.top;
+
+      camRef.current.x += midX - pinchRef.current.lastMidX;
+      camRef.current.y += midY - pinchRef.current.lastMidY;
+
+      if (pinchRef.current.lastDist > 10) {
+        const prevZ = camRef.current.zoom;
+        const nextZ = clamp(prevZ * (newDist / pinchRef.current.lastDist), 0.34, 2.0);
+        const ratio = nextZ / prevZ;
+        camRef.current.x = midX - (midX - camRef.current.x) * ratio;
+        camRef.current.y = midY - (midY - camRef.current.y) * ratio;
+        camRef.current.zoom = nextZ;
+        commitZoomPct(nextZ);
+      }
+
+      pinchRef.current.lastDist = newDist;
+      pinchRef.current.lastMidX = midX;
+      pinchRef.current.lastMidY = midY;
+      return;
+    }
+
     const d = dragRef.current;
-    if (d.active) {
+    if (d.active && !pinchRef.current.wasPinch) {
       const dx = e.clientX - d.startX;
       const dy = e.clientY - d.startY;
       if (Math.hypot(dx, dy) > 5) d.moved = true;
@@ -1699,9 +1888,35 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    pointersRef.current.delete(e.pointerId);
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+
+    if (pointersRef.current.size < 2) {
+      pinchRef.current.active = false;
+      if (pointersRef.current.size === 1) {
+        const [rem] = Array.from(pointersRef.current.values());
+        dragRef.current = {
+          active: true,
+          moved: true,
+          startX: rem.x,
+          startY: rem.y,
+          origX: camRef.current.x,
+          origY: camRef.current.y,
+        };
+        return;
+      }
+    }
+
     const d = dragRef.current;
     dragRef.current.active = false;
-    if (!d.moved) {
+    const wasPinch = pinchRef.current.wasPinch;
+    pinchRef.current.wasPinch = false;
+
+    if (!d.moved && !wasPinch && e.type !== 'pointercancel') {
       const btn = offscreenBtnRef.current;
       const canvas = canvasRef.current;
       if (btn.active && canvas) {
@@ -1710,37 +1925,12 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
         const my = e.clientY - rect.top;
         if (Math.hypot(mx - btn.x, my - btn.y) <= btn.r) {
           focusTile(player.tileCol, player.tileRow, true);
-          try {
-            e.currentTarget.releasePointerCapture(e.pointerId);
-          } catch {
-            // ignore
-          }
           return;
         }
       }
       const hit = hitTestTile(e.clientX, e.clientY);
       if (hit) onSelectTile(hit.id);
     }
-    try {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    } catch {
-      // ignore
-    }
-  };
-
-  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-    const el = canvasRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const mx = e.clientX - rect.left;
-    const my = e.clientY - rect.top;
-    const prevZ = camRef.current.zoom;
-    const nextZ = clamp(prevZ * (e.deltaY > 0 ? 0.9 : 1.1), 0.34, 2.0);
-    const ratio = nextZ / prevZ;
-    camRef.current.x = mx - (mx - camRef.current.x) * ratio;
-    camRef.current.y = my - (my - camRef.current.y) * ratio;
-    camRef.current.zoom = nextZ;
-    setZoomPct(Math.round(nextZ * 100));
   };
 
   const adjustZoom = (factor: number) => {
@@ -1755,14 +1945,14 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
     camRef.current.x = cx - (cx - camRef.current.x) * ratio;
     camRef.current.y = cy - (cy - camRef.current.y) * ratio;
     camRef.current.zoom = nextZ;
-    setZoomPct(Math.round(nextZ * 100));
+    commitZoomPct(nextZ);
   };
 
   return (
     <div ref={containerRef} className="relative h-full w-full overflow-hidden bg-[#0a0a0c] select-none touch-none">
       <canvas
         ref={canvasRef}
-        className="block h-full w-full cursor-grab active:cursor-grabbing"
+        className="block h-full w-full touch-none cursor-grab active:cursor-grabbing"
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
@@ -1770,7 +1960,6 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
         onPointerLeave={() => {
           hoverTileRef.current = null;
         }}
-        onWheel={handleWheel}
       />
 
       {/* Gang & grid legend */}

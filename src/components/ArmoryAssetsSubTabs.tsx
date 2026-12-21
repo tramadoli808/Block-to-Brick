@@ -7,6 +7,7 @@ import {
   chopVehicle,
   clamp,
   dumpWeapon,
+  fortifySinglePropertyState,
   getKarmaPrice,
   reloadWeapon,
   repairVehicle,
@@ -441,8 +442,28 @@ export const AssetsSubTab: React.FC<AssetsSubTabProps> = ({
                   <span className="text-[#ecebe4]">
                     {pr.label} <span className="text-[10px] text-[#c8963e]">L{pr.upgradeLevel}</span>
                     {pr.isFront && <span className="ml-1.5 text-[10px] text-[#6fa2d4]">[Front]</span>}
+                    {(pr.fortifiedTurns ?? 0) > 0 && (
+                      <span className="ml-1.5 text-[10px] text-[#4fb477] tabular-nums">[Fortified {pr.fortifiedTurns}m]</span>
+                    )}
+                    {(pr.damagedMonths ?? 0) > 0 && (
+                      <span className="ml-1.5 text-[10px] text-[#d96363] tabular-nums">[Looted {pr.damagedMonths}m]</span>
+                    )}
                   </span>
                   <div className="flex flex-wrap gap-1.5">
+                    {((pr.fortifiedTurns ?? 0) <= 0 || (pr.damagedMonths ?? 0) > 0) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const r = fortifySinglePropertyState(state, pr.tileId);
+                          onSetState(r.state);
+                          onToast(r.msg);
+                          playSfx(r.ok ? 'metal' : 'click', state.settings.muted);
+                        }}
+                        className="h-7 border border-[#2e8b57] bg-[#132118] px-2 text-[10px] text-[#4fb477]"
+                      >
+                        Fortify $65
+                      </button>
+                    )}
                     {!pr.isFront && (
                       <button type="button" onClick={() => onToggleFront(pr.tileId)} className="h-7 border border-[#4a7ba7] bg-[#141d26] px-2 text-[10px] text-[#6fa2d4]">
                         Front $180
