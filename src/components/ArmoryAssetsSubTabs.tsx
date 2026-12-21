@@ -4,17 +4,21 @@ import { VEHICLE_CATALOG, WEAPON_CATALOG } from '../game/data';
 import {
   buyVehicle,
   buyWeapon,
+  chopVehicle,
   clamp,
+  dumpWeapon,
   getKarmaPrice,
   reloadWeapon,
   repairVehicle,
   repairWeapon,
+  replateVehicle,
   sellVehicle,
   sellWeapon,
   setCarryWeapon,
+  wipeWeaponSerial,
 } from '../game/engine';
 import { playSfx } from '../game/audio';
-import { getTurnActionCount } from '../game/utils';
+import { canUseTurnAction, getTurnActionCount } from '../game/utils';
 import type { GameState, Tile, WeaponInstance } from '../game/types';
 
 interface ArmorySubTabProps {
@@ -49,7 +53,14 @@ export const ArmorySubTab: React.FC<ArmorySubTabProps> = ({
             return (
               <div key={w.id} className={`border p-3 text-xs ${carried ? 'border-[#d6a754] bg-[#1d1810]' : 'border-[#262632] bg-[#0a0a0c]'}`}>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-[#ecebe4]">{w.name}</span>
+                  <span className="font-semibold text-[#ecebe4]">
+                    {w.name}
+                    {w.hot && (
+                      <span className="ml-1.5 border border-[#d96363] bg-[#2a1515] px-1 py-0.5 text-[9px] font-semibold uppercase text-[#f0a3a3]">
+                        HOT{(w.hotCount ?? 0) > 1 ? ` ×${w.hotCount}` : ''}
+                      </span>
+                    )}
+                  </span>
                   <span className="text-[10px] uppercase text-[#d6a754]">{carried ? 'CARRY' : 'STASH'}</span>
                 </div>
                 <p className="mt-0.5 text-[10px] text-[#9896a3] tabular-nums">
@@ -99,14 +110,46 @@ export const ArmorySubTab: React.FC<ArmorySubTabProps> = ({
                   )}
                   <button
                     type="button"
+                    disabled={Boolean(w.hot)}
+                    title={w.hot ? 'Wipe serial before selling to pawn' : 'Sell weapon'}
                     onClick={() => {
                       onSetState((p) => sellWeapon(p, w.id));
                       playSfx('coin', state.settings.muted);
                     }}
-                    className="h-7 border border-[#2e8b57] bg-[#132118] px-2 text-[10px] text-[#4fb477]"
+                    className="h-7 border border-[#2e8b57] bg-[#132118] px-2 text-[10px] text-[#4fb477] disabled:opacity-40"
                   >
-                    Sell (${Math.max(10, Math.round(w.resale * clamp(dur / 100, 0.35, 1)))})
+                    {w.hot ? 'Sell (Hot)' : `Sell ($${Math.max(10, Math.round(w.resale * clamp(dur / 100, 0.35, 1)))})`}
                   </button>
+                  {w.hot && (
+                    <button
+                      type="button"
+                      disabled={!canUseTurnAction(state, 'clean:wipe_wep', 2)}
+                      onClick={() => {
+                        const r = wipeWeaponSerial(state, w.id);
+                        onSetState(r.state);
+                        onToast(r.msg);
+                        playSfx(r.ok ? 'metal' : 'click', state.settings.muted);
+                      }}
+                      className="h-7 border border-[#6fa2d4] bg-[#121c26] px-2 text-[10px] text-[#6fa2d4] disabled:opacity-40"
+                    >
+                      Wipe (${getKarmaPrice(90, state.player.karma ?? 0, 'plug')})
+                    </button>
+                  )}
+                  {(w.hot || w.illegal) && (
+                    <button
+                      type="button"
+                      disabled={!canUseTurnAction(state, 'clean:dump_wep', 2)}
+                      onClick={() => {
+                        const r = dumpWeapon(state, w.id);
+                        onSetState(r.state);
+                        onToast(r.msg);
+                        playSfx(r.ok ? 'click' : 'click', state.settings.muted);
+                      }}
+                      className="h-7 border border-[#5a2828] bg-[#1f1313] px-2 text-[10px] text-[#e08282] disabled:opacity-40"
+                    >
+                      Dump Iron
+                    </button>
+                  )}
                 </div>
               </div>
             );
@@ -210,6 +253,11 @@ export const AssetsSubTab: React.FC<AssetsSubTabProps> = ({
                   <div className="flex flex-wrap items-center gap-1.5 font-semibold text-[#ecebe4]">
                     <span>{v.name}</span>
                     {tune > 0 && <span className="text-[10px] text-[#d6a754]">[Stage {tune}]</span>}
+                    {v.hot && (
+                      <span className="border border-[#d96363] bg-[#2a1515] px-1 py-0.5 text-[9px] font-semibold uppercase text-[#f0a3a3]">
+                        HOT
+                      </span>
+                    )}
                     {v.impounded && <span className="text-[10px] font-semibold text-[#d96363]">[IMPOUNDED]</span>}
                   </div>
                   <div className="text-[10px] text-[#9896a3] tabular-nums">
@@ -267,15 +315,45 @@ export const AssetsSubTab: React.FC<AssetsSubTabProps> = ({
                           Tune S{tune + 1} ($220)
                         </button>
                       )}
+                      {v.hot && (
+                        <button
+                          type="button"
+                          disabled={!canUseTurnAction(state, 'clean:replate', 1)}
+                          onClick={() => {
+                            const r = replateVehicle(state, v.id);
+                            onSetState(r.state);
+                            onToast(r.msg);
+                            playSfx(r.ok ? 'metal' : 'click', state.settings.muted);
+                          }}
+                          className="h-7 border border-[#6fa2d4] bg-[#121c26] px-2 text-[10px] text-[#6fa2d4] disabled:opacity-40"
+                        >
+                          Re-Plate $110
+                        </button>
+                      )}
                       <button
                         type="button"
+                        disabled={!canUseTurnAction(state, 'clean:chop', 1)}
+                        onClick={() => {
+                          const r = chopVehicle(state, v.id);
+                          onSetState(r.state);
+                          onToast(r.msg);
+                          playSfx(r.ok ? 'coin' : 'click', state.settings.muted);
+                        }}
+                        className="h-7 border border-[#c8963e]/70 bg-[#211a10] px-2 text-[10px] text-[#d6a754] disabled:opacity-40"
+                      >
+                        Chop ${Math.max(40, Math.round(v.value * 0.74 * clamp(cond / 100, 0.45, 1)))}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={Boolean(v.hot)}
+                        title={v.hot ? 'Re-plate before selling clean' : 'Sell vehicle'}
                         onClick={() => {
                           onSetState((p) => sellVehicle(p, v.id));
                           playSfx('coin', state.settings.muted);
                         }}
-                        className="h-7 border border-[#2e8b57] bg-[#132118] px-2 text-[10px] text-[#4fb477]"
+                        className="h-7 border border-[#2e8b57] bg-[#132118] px-2 text-[10px] text-[#4fb477] disabled:opacity-40"
                       >
-                        Sell ${Math.max(50, Math.round(v.value * clamp(cond / 100, 0.4, 1)))}
+                        {v.hot ? 'Sell (Hot)' : `Sell $${Math.max(50, Math.round(v.value * clamp(cond / 100, 0.4, 1)))}`}
                       </button>
                     </>
                   )}

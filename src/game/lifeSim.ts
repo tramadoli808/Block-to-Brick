@@ -32,6 +32,7 @@ export function ensureLifeFields(state: GameState): void {
   if (p.rentedTileId === undefined) p.rentedTileId = null;
   if (p.cheatingCount === undefined) p.cheatingCount = 0;
   if (p.activeMission === undefined) p.activeMission = null;
+  if (!Array.isArray(state.rackets)) state.rackets = [];
 }
 
 export function meetsEducation(current: EducationLevel, req?: EducationLevel): boolean {
@@ -982,3 +983,75 @@ export function treatCondition(prev: GameState, condId: HealthConditionId): { st
   p.stress = clamp(p.stress - 10, 0, 100);
   return { state: next, ok: true, msg: `Managed ${cond.label} with medication.` };
 }
+
+export function scrubOpenCrimes(prev: GameState): { state: GameState; ok: boolean; msg: string } {
+  if (prev.prison) return { state: prev, ok: false, msg: 'Cannot hire a street fixer from inside County.' };
+  if (!canUseTurnAction(prev, 'clean:fixer', 1)) {
+    return { state: prev, ok: false, msg: 'Already ran the fixer this month.' };
+  }
+  const fee = 180;
+  if (prev.player.cash + prev.player.bank < fee) {
+    return { state: prev, ok: false, msg: `Need $${fee} for the fixer fee.` };
+  }
+  const crimeEntries = Object.entries(prev.player.recentCrimes ?? {}).filter(([, v]) => (v ?? 0) > 0);
+  if (crimeEntries.length === 0 && !prev.pendingTrial && prev.player.heat < 10) {
+    return { state: prev, ok: false, msg: 'Your open street trail is already cold.' };
+  }
+
+  const next = cloneGameState(prev);
+  recordTurnAction(next, 'clean:fixer');
+  const p = next.player;
+  const fromBank = Math.min(p.bank, fee);
+  p.bank -= fromBank;
+  p.cash -= fee - fromBank;
+
+  let scrubbed = 0;
+  if (p.recentCrimes) {
+    const priority: Array<keyof NonNullable<typeof p.recentCrimes>> = [
+      'misdemeanor',
+      'fraud',
+      'burglary',
+      'drugs',
+      'gta',
+      'assault',
+      'robbery',
+      'murder',
+    ];
+    for (const key of priority) {
+      while (scrubbed < 2 && (p.recentCrimes[key] ?? 0) > 0) {
+        p.recentCrimes[key] = (p.recentCrimes[key] ?? 1) - 1;
+        if (p.recentCrimes[key] === 0) delete p.recentCrimes[key];
+        scrubbed += 1;
+      }
+      if (scrubbed >= 2) break;
+    }
+  }
+  if (next.pendingTrial) {
+    next.pendingTrial.evidence = clamp(next.pendingTrial.evidence - 18, 12, 98);
+  }
+  p.heat = clamp(p.heat - 14, 0, 100);
+  next.feed.unshift({
+    id: uid('f'),
+    turn: next.turn,
+    month: next.month,
+    year: next.timeline_year,
+    category: 'law',
+    location: 'Backroom Fixer',
+    title: 'Scrubbed Open Street Trail',
+    body:
+      scrubbed > 0
+        ? `A quiet fixer leaned on witnesses and pulled ${scrubbed} open incident${scrubbed === 1 ? '' : 's'} out of the active binder.`
+        : 'A quiet fixer buried loose camera leads and pushed your name down the precinct board.',
+    deltas: [
+      { label: `-$${fee}`, tone: 'neg' },
+      { label: '-14 heat', tone: 'pos' },
+      ...(scrubbed > 0 ? [{ label: `-${scrubbed} pending`, tone: 'pos' as const }] : []),
+    ],
+  });
+  return {
+    state: next,
+    ok: true,
+    msg: scrubbed > 0 ? `Scrubbed ${scrubbed} open lead${scrubbed === 1 ? '' : 's'} (-14 heat).` : 'Trail cooled (-14 heat).',
+  };
+}
+

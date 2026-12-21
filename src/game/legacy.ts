@@ -16,6 +16,7 @@ import {
   nameFromHeritage,
 } from './heritage';
 import { defaultSkills } from './lifeSim';
+import { eliminateGangLeader } from './gangPolitics';
 import { clamp, cloneGameState, createRng, pick, uid } from './utils';
 import type { CreateNpcFn } from './gangOps';
 import type {
@@ -112,6 +113,16 @@ export function continueAsHeirWithFactories(prev: GameState, heirNpcId: string, 
   next.turn += 1;
   next.prison = null;
   next.pendingTrial = null;
+  for (const g of next.gangs) {
+    if (g.isActive && g.leaderName === prev.player.name && prev.player.name !== heirName) {
+      eliminateGangLeader(next, g, prev.player.name, prev.player.causeOfDeath || 'Passed away', {
+        skipWipeCheck: true,
+        vacancyTurns: 1,
+        strengthPenalty: 4,
+        cohesionPenalty: 0.08,
+      });
+    }
+  }
   next.player = {
     ...next.player,
     name: heirName,
@@ -201,6 +212,7 @@ export function continueAsHeirWithFactories(prev: GameState, heirNpcId: string, 
   next.pendingEncounter = null;
   next.eventCooldowns = {};
   next.turnActions = {};
+  next.rackets = [];
   next.feed = [
     {
       id: uid('f_heir'),
@@ -229,6 +241,7 @@ export function sameTimelineNewRunWithFactories(prev: GameState, factories: Lega
   next.prison = null;
   next.pendingTrial = null;
   next.properties = [];
+  next.rackets = [];
   next.tiles.forEach((t) => {
     if (t.owner === 'player') {
       t.owner = t.gangId ?? null;
@@ -247,6 +260,14 @@ export function sameTimelineNewRunWithFactories(prev: GameState, factories: Lega
     }
   }
   for (const g of next.gangs) {
+    if (g.isActive && g.leaderName === prev.player.name) {
+      eliminateGangLeader(next, g, prev.player.name, prev.player.causeOfDeath || 'Former legend gone', {
+        skipWipeCheck: true,
+        vacancyTurns: 1,
+        strengthPenalty: 4,
+        cohesionPenalty: 0.06,
+      });
+    }
     g.grudge = 'none';
     g.relation = clamp(Math.round((g.relation ?? 0) * 0.25), -18, 16);
     g.cavalryActive = false;

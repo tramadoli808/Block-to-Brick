@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Block to Brick</string>
+    <string name="title_activity_main">Block to Brick</string>
+    <string name="package_name">com.blocktobrick.app</string>
+    <string name="custom_url_scheme">com.blocktobrick.app</string>
+</resources>

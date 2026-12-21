@@ -270,6 +270,202 @@ export function setPairTreaty(
   b.relations[a.id] = nextScore;
 }
 
+export function shiftPairRelation(
+  a: Gang,
+  b: Gang,
+  delta: number,
+  turn: number,
+  options?: { escalate?: boolean; reason?: string }
+): void {
+  const cur = getPairTreaty(a, b.id);
+  const nextScore = clamp(cur.score + delta, -100, 100);
+  let nextStatus = normalizeTreatyStatus(cur.status);
+  let nextDisrespect = cur.disrespect;
+
+  if (options?.escalate !== false) {
+    if (nextStatus === 'beef' && nextScore <= -72) {
+      nextStatus = 'blood';
+      nextDisrespect = Math.max(nextDisrespect, 82);
+    } else if (nextStatus === 'neutral' && nextScore <= -72) {
+      nextStatus = 'blood';
+      nextDisrespect = Math.max(nextDisrespect, 80);
+    } else if (nextStatus === 'neutral' && nextScore <= -28) {
+      nextStatus = 'beef';
+      nextDisrespect = Math.max(nextDisrespect, 40);
+    }
+  }
+
+  setPairTreaty(a, b, nextStatus, turn, {
+    score: nextScore,
+    disrespect: nextDisrespect,
+    durationTurns: cur.untilTurn && cur.untilTurn > turn ? cur.untilTurn - turn : undefined,
+    reason: options?.reason ?? cur.reason,
+  });
+}
+
+export function isFallenLeaderName(state: GameState, gang: Gang, name: string): boolean {
+  const low = name.trim().toLowerCase();
+  if (!low) return true;
+  if ((gang.fallenLeaders ?? []).some((l) => l.name.trim().toLowerCase() === low)) return true;
+  if (state.npcs.some((n) => !n.alive && n.gangId === gang.id && n.name.trim().toLowerCase() === low)) {
+    return true;
+  }
+  return false;
+}
+
+export function getUsedGangNames(state: GameState, gang: Gang): Set<string> {
+  const used = new Set<string>();
+  for (const l of gang.leaders ?? []) used.add(l.name.trim().toLowerCase());
+  for (const l of gang.fallenLeaders ?? []) used.add(l.name.trim().toLowerCase());
+  for (const n of state.npcs) {
+    if (n.gangId === gang.id) used.add(n.name.trim().toLowerCase());
+  }
+  return used;
+}
+
+export function addFallenLeaderRecord(gang: Gang, rec: GangLeaderRecord): void {
+  if (!gang.fallenLeaders) gang.fallenLeaders = [];
+  const lowName = rec.name.trim().toLowerCase();
+  const exists = gang.fallenLeaders.some(
+    (f) => (rec.npcId && f.npcId === rec.npcId) || f.name.trim().toLowerCase() === lowName
+  );
+  if (!exists) {
+    gang.fallenLeaders.unshift({ ...rec, status: 'dead' });
+  }
+}
+
+export function eliminateGangLeader(
+  state: GameState,
+  gang: Gang,
+  target: Npc | string,
+  cause: string,
+  opts?: {
+    strengthPenalty?: number;
+    cohesionPenalty?: number;
+    vacancyTurns?: number;
+    skipWipeCheck?: boolean;
+  }
+): { wipedOut: boolean; wasBoss: boolean; name: string } {
+  const targetNpc = typeof target === 'string'
+    ? state.npcs.find((n) => n.gangId === gang.id && n.name.trim().toLowerCase() === target.trim().toLowerCase()) ?? null
+    : target;
+  const name = targetNpc?.name ?? (typeof target === 'string' ? target : gang.leaderName);
+  const lowName = name.trim().toLowerCase();
+
+  if (targetNpc && targetNpc.alive) {
+    targetNpc.alive = false;
+    targetNpc.married = false;
+    targetNpc.engaged = false;
+    targetNpc.affairWithPlayer = false;
+    if (state.player.partnerNpcId === targetNpc.id) state.player.partnerNpcId = null;
+  }
+
+  const prevRec = (gang.leaders ?? []).find(
+    (l) => (targetNpc && l.npcId === targetNpc.id) || l.name.trim().toLowerCase() === lowName
+  );
+  const wasBoss = Boolean(
+    (gang.leaderName && gang.leaderName.trim().toLowerCase() === lowName) ||
+      (prevRec && prevRec.tier >= 5) ||
+      (targetNpc && targetNpc.crewRank >= 5)
+  );
+
+  // Remove from active roster and archive into fallenLeaders
+  gang.leaders = (gang.leaders ?? []).filter(
+    (l) => !(targetNpc && l.npcId === targetNpc.id) && l.name.trim().toLowerCase() !== lowName
+  );
+  addFallenLeaderRecord(gang, {
+    npcId: targetNpc?.id ?? prevRec?.npcId,
+    name,
+    tier: (wasBoss ? 5 : prevRec?.tier ?? clamp(targetNpc?.crewRank ?? 3, 1, 5)) as GangRankTier,
+    loyalty: prevRec?.loyalty ?? 70,
+    ambition: prevRec?.ambition ?? 65,
+    respect: prevRec?.respect ?? 75,
+    heat: prevRec?.heat ?? gang.heat,
+    status: 'dead',
+    assignedDistrictId: prevRec?.assignedDistrictId ?? gang.anchorDistrictId ?? undefined,
+    diedTurn: state.turn,
+    cause,
+  });
+
+  if (wasBoss) {
+    if (gang.leaderName.trim().toLowerCase() === lowName) {
+      gang.leaderName = '';
+    }
+    gang.leaderDeaths = (gang.leaderDeaths ?? 0) + 1;
+    gang.shotCallerTurnsDown = 0;
+    gang.leaderVacancyUntilTurn = Math.max(
+      gang.leaderVacancyUntilTurn ?? 0,
+      state.turn + (opts?.vacancyTurns ?? 2)
+    );
+    gang.cohesion = clamp((gang.cohesion ?? 0.78) - (opts?.cohesionPenalty ?? 0.16), 0.15, 1);
+    gang.strength = clamp(gang.strength - (opts?.strengthPenalty ?? 12), 5, 100);
+    gang.lastMove = `${name} eliminated — top seat vacant.`;
+  } else {
+    gang.strength = clamp(gang.strength - Math.round((opts?.strengthPenalty ?? 8) * 0.5), 5, 100);
+  }
+
+  let wipedOut = false;
+  if (!opts?.skipWipeCheck && gang.id !== state.player.gangId && gang.isActive) {
+    const turfCount = getGangTurfTiles(state, gang.id).length;
+    const livingMembers = state.npcs.filter((n) => n.alive && n.gangId === gang.id);
+    if (
+      (turfCount === 0 && (gang.treasury < 750 || livingMembers.length === 0)) ||
+      (wasBoss && livingMembers.length === 0 && turfCount <= 1) ||
+      (wasBoss && gang.strength <= 10 && turfCount <= 1)
+    ) {
+      gang.isActive = false;
+      gang.cavalryActive = false;
+      gang.lastMove = 'Leadership wiped — crew collapsed.';
+      wipedOut = true;
+      recordPoliticsEvent(state, {
+        kind: 'wipeout',
+        title: `Wiped Out: ${gang.name} [${gang.tag}]`,
+        detail: `${name}'s elimination finished ${gang.name} off across ${state.city.name}.`,
+        primaryGangId: gang.id,
+      });
+    }
+  }
+
+  return { wipedOut, wasBoss, name };
+}
+
+export function promoteSuccessorFromMembers(
+  state: GameState,
+  gang: Gang,
+  rng: () => number
+): Npc | null {
+  if (!gang.isActive) return null;
+  if (state.turn < (gang.leaderVacancyUntilTurn ?? 0)) return null;
+
+  const candidates = state.npcs
+    .filter(
+      (n) =>
+        n.alive &&
+        n.gangId === gang.id &&
+        n.name !== state.player.name &&
+        !isFallenLeaderName(state, gang, n.name)
+    )
+    .sort((a, b) => {
+      if (Number(a.inPrison) !== Number(b.inPrison)) return Number(a.inPrison) - Number(b.inPrison);
+      if (b.crewRank !== a.crewRank) return b.crewRank - a.crewRank;
+      return b.bond - a.bond;
+    });
+
+  const successor = candidates[0];
+  if (!successor) return null;
+
+  const prevRank = clamp(successor.crewRank, 1, 4);
+  successor.crewRank = 5;
+  successor.role = `${gang.tag} ${getRankLabel(gang, 5)}`;
+  gang.leaderName = successor.name;
+  gang.leaderVacancyUntilTurn = 0;
+  gang.shotCallerTurnsDown = 0;
+  gang.cohesion = clamp((gang.cohesion ?? 0.7) - (prevRank >= 4 ? 0.04 : 0.1), 0.2, 1);
+  gang.lastMove = `${successor.name} stepped up to lead ${gang.tag}.`;
+  syncGangLeadersFromNpcs(state, gang, rng);
+  return successor;
+}
+
 export function getChildSets(state: GameState, parentId: GangId): Gang[] {
   return state.gangs.filter((g) => g.isActive && g.parentGangId === parentId);
 }
@@ -330,18 +526,59 @@ function makeUniqueGangId(state: GameState, prefix: 'set' | 'vac' | 'plr'): Gang
    ============================================================================ */
 
 export function syncGangLeadersFromNpcs(state: GameState, gang: Gang, rng: () => number): void {
+  if (!gang.fallenLeaders) gang.fallenLeaders = [];
   const members = state.npcs.filter((n) => n.gangId === gang.id);
   const existingMap = new Map<string, GangLeaderRecord>();
   for (const l of gang.leaders ?? []) {
+    if (l.status === 'dead') {
+      addFallenLeaderRecord(gang, l);
+      continue;
+    }
     existingMap.set(l.npcId ?? l.name, l);
+  }
+
+  // Archive dead members with rank >= 3 or matching leaderName into fallenLeaders
+  for (const n of members) {
+    if (n.alive) continue;
+    const isBossOrOfficer =
+      n.crewRank >= 3 ||
+      (gang.leaderName && n.name.trim().toLowerCase() === gang.leaderName.trim().toLowerCase());
+    if (isBossOrOfficer) {
+      const prev = existingMap.get(n.id) ?? existingMap.get(n.name);
+      addFallenLeaderRecord(gang, {
+        npcId: n.id,
+        name: n.name,
+        tier: clamp(n.name === gang.leaderName ? 5 : n.crewRank, 1, 5) as GangRankTier,
+        loyalty: prev?.loyalty ?? 70,
+        ambition: prev?.ambition ?? 60,
+        respect: prev?.respect ?? 70,
+        heat: prev?.heat ?? gang.heat,
+        status: 'dead',
+        assignedDistrictId: prev?.assignedDistrictId ?? gang.anchorDistrictId ?? undefined,
+        diedTurn: prev?.diedTurn ?? state.turn,
+        cause: prev?.cause ?? 'Eliminated in street conflict.',
+      });
+    }
+  }
+
+  // If gang.leaderName refers to a fallen leader (and isn't the living player), clear it to prevent revival clones!
+  if (
+    gang.leaderName &&
+    !(gang.leaderName === state.player.name && !state.player.dead) &&
+    isFallenLeaderName(state, gang, gang.leaderName)
+  ) {
+    gang.leaderName = '';
+    if (!gang.leaderVacancyUntilTurn) {
+      gang.leaderVacancyUntilTurn = state.turn + 2;
+    }
   }
 
   const nextLeaders: GangLeaderRecord[] = [];
   const turfTiles = getGangTurfTiles(state, gang.id);
   const defaultDist = gang.anchorDistrictId ?? turfTiles[0]?.districtId;
 
-  // Player leader slot if player is Shotcaller
-  if (gang.leaderName === state.player.name) {
+  // Player leader slot if player is living Shotcaller
+  if (gang.leaderName === state.player.name && !state.player.dead) {
     nextLeaders.push({
       name: state.player.name,
       tier: 5,
@@ -349,17 +586,23 @@ export function syncGangLeadersFromNpcs(state: GameState, gang: Gang, rng: () =>
       ambition: 90,
       respect: clamp(Math.round(state.player.clout * 0.6), 20, 100),
       heat: clamp(state.player.heat, 0, 100),
-      status: state.player.dead ? 'dead' : state.prison ? 'jailed' : 'active',
+      status: state.prison ? 'jailed' : 'active',
       assignedDistrictId: defaultDist,
     });
   }
 
-  const ranked = [...members].sort((a, b) => b.crewRank - a.crewRank || b.bond - a.bond);
-  for (const n of ranked) {
+  const seenNames = new Set<string>(nextLeaders.map((l) => l.name.trim().toLowerCase()));
+  const aliveMembers = members
+    .filter((n) => n.alive && n.name !== state.player.name)
+    .sort((a, b) => b.crewRank - a.crewRank || b.bond - a.bond);
+
+  for (const n of aliveMembers) {
+    const lowName = n.name.trim().toLowerCase();
+    if (seenNames.has(lowName)) continue;
     if (nextLeaders.length >= 6 && n.crewRank < 3) continue;
     const prev = existingMap.get(n.id) ?? existingMap.get(n.name);
     const tier = clamp(n.name === gang.leaderName ? 5 : n.crewRank, 1, 5) as GangRankTier;
-    const status: GangLeaderStatus = !n.alive ? 'dead' : n.inPrison ? 'jailed' : 'active';
+    const status: GangLeaderStatus = n.inPrison ? 'jailed' : 'active';
     const baseLoyalty = prev?.loyalty ?? (tier === 5 ? 92 : n.traits?.includes('loyal') ? 78 : n.traits?.includes('hothead') ? 48 : 62 + Math.floor(rng() * 18));
     const baseAmbition = prev?.ambition ?? (tier >= 4 ? 58 + Math.floor(rng() * 28) : tier === 3 ? 42 + Math.floor(rng() * 34) : 25 + Math.floor(rng() * 30));
     const baseRespect = prev?.respect ?? clamp(30 + tier * 13 + Math.floor(rng() * 12), 15, 98);
@@ -374,10 +617,16 @@ export function syncGangLeadersFromNpcs(state: GameState, gang: Gang, rng: () =>
       status,
       assignedDistrictId: prev?.assignedDistrictId ?? state.tiles.find((t) => t.id === n.tileId)?.districtId ?? defaultDist,
     });
+    seenNames.add(lowName);
   }
 
-  // Fallback boss record if leaderName exists without NPC
-  if (!nextLeaders.some((l) => l.tier === 5) && gang.leaderName) {
+  // Only allow fallback boss record while active, non-empty, not fallen, and not in vacancy
+  if (
+    gang.isActive &&
+    gang.leaderName &&
+    !isFallenLeaderName(state, gang, gang.leaderName) &&
+    !nextLeaders.some((l) => l.name.trim().toLowerCase() === gang.leaderName.trim().toLowerCase())
+  ) {
     nextLeaders.unshift({
       name: gang.leaderName,
       tier: 5,
@@ -409,6 +658,10 @@ export function hydrateGangPolitics(state: GameState, rng: () => number): GameSt
     if (g.foundedTurn === undefined) g.foundedTurn = 1;
     if (!g.foundedReason) g.foundedReason = 'origin';
     if (g.splinterCount === undefined) g.splinterCount = 0;
+    if (!Array.isArray(g.fallenLeaders)) g.fallenLeaders = [];
+    if (g.leaderVacancyUntilTurn === undefined) g.leaderVacancyUntilTurn = 0;
+    if (g.leaderDeaths === undefined) g.leaderDeaths = 0;
+    if (!g.isActive) g.cavalryActive = false;
 
     if (!g.anchorTileId || !g.anchorDistrictId) {
       const turf = getGangTurfTiles(state, g.id);
@@ -419,20 +672,76 @@ export function hydrateGangPolitics(state: GameState, rng: () => number): GameSt
       }
     }
 
-    // Normalize existing treaties to 5-state diplomacy
     if (!g.treaties) g.treaties = {};
     if (!g.relations) g.relations = {};
-    for (const key of Object.keys(g.treaties)) {
-      const raw = g.treaties[key];
-      if (!raw) continue;
-      raw.status = normalizeTreatyStatus(raw.status);
-      if (raw.score === undefined) raw.score = g.relations[key] ?? 0;
-      if (raw.disrespect === undefined) {
-        raw.disrespect = raw.status === 'blood' ? 82 : raw.status === 'beef' ? 44 : 0;
-      }
-    }
-
     syncGangLeadersFromNpcs(state, g, rng);
+  }
+
+  // Reconcile relations <-> treaties symmetrically across all gangs to prevent drift
+  for (let i = 0; i < state.gangs.length; i++) {
+    const a = state.gangs[i];
+    for (let j = i + 1; j < state.gangs.length; j++) {
+      const b = state.gangs[j];
+      const ta = a.treaties?.[b.id];
+      const tb = b.treaties?.[a.id];
+      const hasAny = Boolean(ta || tb || a.relations?.[b.id] !== undefined || b.relations?.[a.id] !== undefined);
+      if (!hasAny) continue;
+
+      let status = normalizeTreatyStatus(ta?.status ?? tb?.status);
+      // Prefer extreme status if symmetric copies disagreed
+      const rankStatus = (s: CanonicalTreatyStatus) =>
+        s === 'blood' ? 4 : s === 'beef' ? 3 : s === 'alliance' ? 2 : s === 'truce' ? 1 : 0;
+      if (ta && tb && rankStatus(normalizeTreatyStatus(tb.status)) > rankStatus(status)) {
+        status = normalizeTreatyStatus(tb.status);
+      }
+
+      const scores = [a.relations?.[b.id], b.relations?.[a.id], ta?.score, tb?.score].filter(
+        (v): v is number => typeof v === 'number' && !Number.isNaN(v)
+      );
+      let score = scores.length > 0 ? scores.reduce((acc, v) => (Math.abs(v) > Math.abs(acc) ? v : acc), scores[0]) : 0;
+      score = clamp(Math.round(score), -100, 100);
+
+      let disrespect = Math.max(
+        ta?.disrespect ?? 0,
+        tb?.disrespect ?? 0,
+        status === 'blood' ? 82 : status === 'beef' ? 44 : 0
+      );
+
+      // Heal status/score contradictions (e.g., relations = -100 while status = 'beef')
+      if (status === 'beef' && score <= -72) {
+        status = 'blood';
+        disrespect = Math.max(disrespect, 82);
+      } else if (status === 'neutral' && score <= -72) {
+        status = 'blood';
+        disrespect = Math.max(disrespect, 80);
+      } else if (status === 'neutral' && score <= -28) {
+        status = 'beef';
+        disrespect = Math.max(disrespect, 40);
+      } else if (status === 'blood' && score > -50) {
+        score = -72;
+      } else if (status === 'beef' && score > -10) {
+        score = -28;
+      } else if (status === 'alliance' && score < 35) {
+        score = 62;
+      } else if (status === 'truce' && score < -20) {
+        score = 5;
+      }
+
+      const merged: GangTreaty = {
+        status,
+        score,
+        disrespect: clamp(disrespect, 0, 100),
+        untilTurn: ta?.untilTurn ?? tb?.untilTurn,
+        lastChangeTurn: Math.max(ta?.lastChangeTurn ?? 0, tb?.lastChangeTurn ?? 0) || undefined,
+        reason: ta?.reason ?? tb?.reason,
+      };
+      a.treaties = a.treaties ?? {};
+      b.treaties = b.treaties ?? {};
+      a.treaties[b.id] = { ...merged };
+      b.treaties[a.id] = { ...merged };
+      a.relations[b.id] = score;
+      b.relations[a.id] = score;
+    }
   }
 
   return state;
@@ -759,7 +1068,7 @@ function triggerSplinterSet(
   if (leaderNpc) {
     leaderNpc.gangId = newId;
     leaderNpc.crewRank = 5;
-    leaderNpc.role = `${name} ${getRankLabel(childSet, 5)}`;
+    leaderNpc.role = `${childSet.tag} ${getRankLabel(childSet, 5)}`;
     leaderNpc.tileId = seedTile.id;
     if (isBetrayal) {
       leaderNpc.grudge = 'blood';
@@ -772,13 +1081,13 @@ function triggerSplinterSet(
   if (follower) {
     follower.gangId = newId;
     follower.crewRank = Math.max(3, follower.crewRank);
-    follower.role = `${name} ${getRankLabel(childSet, follower.crewRank)}`;
+    follower.role = `${childSet.tag} ${getRankLabel(childSet, follower.crewRank)}`;
     follower.tileId = splitTiles[1]?.id ?? seedTile.id;
   } else {
     state.npcs.push(
       createNpcFn(
         makeDeterministicId('setnpc', state.city.seed, state.turn, state.npcs.length + 1),
-        `${name} ${getRankLabel(childSet, 3)}`,
+        `${childSet.tag} ${getRankLabel(childSet, 3)}`,
         state.player.gangId === newId ? 'crew' : isBetrayal ? 'rival' : 'homie',
         newId,
         seedTile.id,
@@ -1039,6 +1348,7 @@ export function mergeFactions(
   }
 
   absorbed.isActive = false;
+  absorbed.cavalryActive = false;
   absorbed.mergedIntoId = dominant.id;
   absorbed.lastMove = `Merged into ${dominant.name} [${dominant.tag}].`;
   dominant.lastMove = `Absorbed ${absorbed.name} [${absorbed.tag}] (${absorbedTiles.length} blocks).`;
@@ -1086,6 +1396,7 @@ export function tickDynamicGangPolitics(
     const turfCount = getGangTurfTiles(state, g.id).length;
     if (turfCount === 0 && (g.treasury ?? 0) < 600 && g.id !== state.player.gangId) {
       g.isActive = false;
+      g.cavalryActive = false;
       g.lastMove = 'Driven off the map.';
       recordPoliticsEvent(state, {
         kind: 'wipeout',
@@ -1210,18 +1521,19 @@ export function tickDynamicGangPolitics(
     }
   }
 
-  // 6. Succession check if a boss is jailed/dead — split if two ambitious captains collide
+  // 6. Succession check if a boss is jailed/vacant/recently fallen — split if two ambitious captains collide
   for (const g of state.gangs.filter((x) => x.isActive)) {
     syncGangLeadersFromNpcs(state, g, rng);
     const activeCaptains = (g.leaders ?? []).filter(
       (l) => l.status === 'active' && l.tier >= 3 && l.tier <= 4 && l.name !== g.leaderName
     );
-    const bossRec = (g.leaders ?? []).find((l) => l.name === g.leaderName);
-    if (bossRec && (bossRec.status === 'dead' || bossRec.status === 'jailed') && activeCaptains.length >= 2) {
+    const bossRec = g.leaderName ? (g.leaders ?? []).find((l) => l.name === g.leaderName) : null;
+    const bossUnavailable = !g.leaderName || (bossRec && bossRec.status === 'jailed');
+    if (bossUnavailable && activeCaptains.length >= 2) {
       const [c1, c2] = [...activeCaptains].sort((x, y) => y.ambition - x.ambition);
       if (c1.ambition >= 65 && c2.ambition >= 62 && c2.loyalty < 65 && rng() < 0.45) {
         const npc2 = c2.npcId ? state.npcs.find((n) => n.id === c2.npcId) ?? null : null;
-        triggerSplinterSet(state, g, npc2, rng, createNpcFn, addFeed, addBanner, `succession feud after ${g.leaderName}`);
+        triggerSplinterSet(state, g, npc2, rng, createNpcFn, addFeed, addBanner, `succession feud after ${g.leaderName || 'fallen leadership'}`);
       }
     }
   }

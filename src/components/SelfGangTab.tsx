@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { getAdjacentGangs, getGangTurfTiles } from '../game/cityGenerator';
 import { INITIATION_LABELS, STREET_RANKS } from '../game/data';
-import { runGangOperation, type CreateNpcFn, type GangOpId } from '../game/gangOps';
+import { dropRacket, getDiplomacyAccess, runGangOperation, squeezeRacket, type CreateNpcFn, type GangOpId } from '../game/gangOps';
 import {
   getGangPalette,
   getPairTreaty,
@@ -23,9 +23,8 @@ import {
 } from '../game/gangPolitics';
 import type { Gang, GangId, GameState, Npc } from '../game/types';
 import { canUseTurnAction } from '../game/utils';
+import { ColorWheelPicker } from './ColorWheelPicker';
 import { PixelPortrait } from './PixelPortrait';
-
-const COLOR_SWATCHES = ['#7c5cbf', '#b23a3a', '#2e8b57', '#4a7ba7', '#c8963e', '#d8d4c8', '#c85a8f', '#2f8f8f'];
 
 function PaletteSwatch({ gang, size = 'md' }: { gang: Gang; size?: 'sm' | 'md' }) {
   const pal = getGangPalette(gang);
@@ -47,7 +46,9 @@ interface SelfGangTabProps {
   onFoundGang: (opts: FoundGangOptions) => void;
   onStepDown: () => void;
   onMeetCrew: () => void;
-  onGangOp: (op: GangOpId, targetGangId?: GangId, targetNpcId?: string) => void;
+  onGangOp: (op: GangOpId, targetGangId?: GangId, targetNpcId?: string, targetTileId?: string) => void;
+  onSqueezeRacket?: (tileId: string) => void;
+  onDropRacket?: (tileId: string) => void;
   onOpenNpc: (npcId: string) => void;
   onJumpToTile: (col: number, row: number) => void;
   onSyncRoster: () => void;
@@ -60,6 +61,8 @@ export const SelfGangTab: React.FC<SelfGangTabProps> = ({
   onStepDown,
   onMeetCrew,
   onGangOp,
+  onSqueezeRacket,
+  onDropRacket,
   onOpenNpc,
   onJumpToTile,
   onSyncRoster,
@@ -70,10 +73,16 @@ export const SelfGangTab: React.FC<SelfGangTabProps> = ({
   const [showFoundForm, setShowFoundForm] = useState(false);
   const [foundName, setFoundName] = useState('');
   const [foundTag, setFoundTag] = useState('');
-  const [foundPrimary, setFoundPrimary] = useState('#7c5cbf');
-  const [foundAccent, setFoundAccent] = useState('#d6a754');
+  const [foundPrimary, setFoundPrimary] = useState(
+    () => `#${Math.floor(Math.random() * 0xffffff).toString(16).padStart(6, '0')}`
+  );
+  const [foundAccent, setFoundAccent] = useState(
+    () => `#${Math.floor(Math.random() * 0xffffff).toString(16).padStart(6, '0')}`
+  );
   const [foundParentId, setFoundParentId] = useState<string>('');
   const [foundBetrayal, setFoundBetrayal] = useState(false);
+  const [hitTargetGangId, setHitTargetGangId] = useState<string>('');
+  const [showFallen, setShowFallen] = useState(false);
 
   const activeGangs = state.gangs.filter((g) => g.isActive);
 
@@ -128,36 +137,33 @@ export const SelfGangTab: React.FC<SelfGangTabProps> = ({
         />
       </div>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <div>
-          <div className="mb-1 text-[10px] uppercase text-[#9896a3]">Primary Hue</div>
-          <div className="flex flex-wrap gap-1.5">
-            {COLOR_SWATCHES.map((c) => (
-              <button
-                key={c}
-                type="button"
-                onClick={() => setFoundPrimary(c)}
-                className={`h-6 w-6 border ${foundPrimary === c ? 'border-[#ecebe4]' : 'border-[#262632]'}`}
-                style={{ backgroundColor: c }}
-                aria-label={`Primary color ${c}`}
-              />
-            ))}
-          </div>
+        <ColorWheelPicker
+          label="Primary Hue"
+          value={foundPrimary}
+          onChange={setFoundPrimary}
+        />
+        <ColorWheelPicker
+          label="Accent Trim"
+          value={foundAccent}
+          onChange={setFoundAccent}
+        />
+      </div>
+      <div className="flex items-center justify-between gap-2 border border-[#262632] bg-[#0d0d11] px-3 py-2 text-[11px]">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span className="inline-flex h-5 w-8 shrink-0 overflow-hidden border border-[#ecebe4]/30">
+            <span className="h-full w-2/3" style={{ backgroundColor: foundPrimary }} />
+            <span className="h-full w-1/3" style={{ backgroundColor: foundAccent }} />
+          </span>
+          <span className="truncate font-semibold text-[#ecebe4]">
+            {foundName.trim() || 'Your Set'}
+          </span>
+          <span className="text-[10px] text-[#9896a3]">
+            [{foundTag.trim() || 'TAG'}]
+          </span>
         </div>
-        <div>
-          <div className="mb-1 text-[10px] uppercase text-[#9896a3]">Accent Trim</div>
-          <div className="flex flex-wrap gap-1.5">
-            {COLOR_SWATCHES.map((c) => (
-              <button
-                key={c}
-                type="button"
-                onClick={() => setFoundAccent(c)}
-                className={`h-6 w-6 border ${foundAccent === c ? 'border-[#ecebe4]' : 'border-[#262632]'}`}
-                style={{ backgroundColor: c }}
-                aria-label={`Accent color ${c}`}
-              />
-            ))}
-          </div>
-        </div>
+        <span className="font-mono text-[10px] uppercase text-[#6c6a76]">
+          {foundPrimary} / {foundAccent}
+        </span>
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#262632] pt-2.5">
         <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#d8d4c8]">
@@ -258,7 +264,7 @@ export const SelfGangTab: React.FC<SelfGangTabProps> = ({
                 </div>
                 <div className="flex items-center justify-between gap-2 pt-0.5">
                   <span className="text-[10px] text-[#6c6a76] truncate">
-                    {getRankLabel(g, 5)}: {g.leaderName}
+                    {getRankLabel(g, 5)}: {g.leaderName || 'Vacant'}
                   </span>
                   <button
                     type="button"
@@ -290,16 +296,23 @@ export const SelfGangTab: React.FC<SelfGangTabProps> = ({
   const isShotCaller = gang.leaderName === p.name;
   const parent = getParentGang(state, gang);
   const pal = getGangPalette(gang);
-  const leaders = gang.leaders ?? [];
+  const leaders = (gang.leaders ?? []).filter((l) => l.status !== 'dead');
+  const fallenLeaders = gang.fallenLeaders ?? [];
+  const rackets = state.rackets ?? [];
+  const resolvedTargetGangId = hitTargetGangId && rivals.some((r) => r.id === hitTargetGangId) ? hitTargetGangId : rivals[0]?.id ?? '';
   const canReqMission = canUseTurnAction(state, 'gang:request_mission', 1);
   const canRunMission = canUseTurnAction(state, 'gang:execute_mission', 1);
   const canHitTurf = canUseTurnAction(state, 'gang:hit_turf', 1);
+  const canClaimBlock = canUseTurnAction(state, 'gang:claim_block', 1);
+  const canBossHit = canUseTurnAction(state, 'gang:boss_hit', 1);
+  const canShakedown = canUseTurnAction(state, 'gang:squad_shakedown', 1);
   const canCollectCut = canUseTurnAction(state, 'gang:collect_cut', 1);
   const canDonate = canUseTurnAction(state, 'gang:donate_treasury', 1);
   const canCoolHeat = canUseTurnAction(state, 'gang:cool_heat', 1);
   const canMeetCrew = canUseTurnAction(state, 'gang:meet_member', 1);
   const canChallenge = canUseTurnAction(state, 'gang:challenge_leader', 1);
   const canOrderCrewHit = canUseTurnAction(state, 'gang:order_crew_hit', 1);
+  const canSqueezeRacket = canUseTurnAction(state, 'racket:squeeze', 1);
 
   return (
     <div className="space-y-4">
@@ -335,7 +348,9 @@ export const SelfGangTab: React.FC<SelfGangTabProps> = ({
             <p className="mt-1 text-[11px] text-[#9896a3]">
               Your Rank: <span className="text-[#ecebe4] font-medium">{getRankLabel(gang, Math.max(1, p.streetRankIndex))}</span>
               {nextRank ? ` (next: ${nextRank.title} at ${nextRank.cloutReq} clout)` : ' (Top Seat)'} · {getRankLabel(gang, 5)}:{' '}
-              <span className="text-[#d6a754]">{gang.leaderName}</span>
+              <span className={gang.leaderName ? 'text-[#d6a754]' : 'text-[#d96363]'}>
+                {gang.leaderName || 'Vacant'}
+              </span>
             </p>
             <p className="mt-0.5 text-[10px] text-[#6c6a76]">
               Cohesion {Math.round((gang.cohesion ?? 0.8) * 100)}% · Backups (+20 bond): {alliesCount}
@@ -446,18 +461,58 @@ export const SelfGangTab: React.FC<SelfGangTabProps> = ({
 
       {/* Core Gang Operations */}
       <section className="border border-[#262632] bg-[#111115] p-4 space-y-2.5">
-        <h4 className="text-xs font-semibold text-[#ecebe4]">Crew Operations</h4>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h4 className="text-xs font-semibold text-[#ecebe4]">Crew Operations</h4>
+          {rivals.length > 0 && (
+            <label className="flex items-center gap-1.5 text-[10px] text-[#9896a3]">
+              Target:
+              <select
+                value={resolvedTargetGangId}
+                onChange={(e) => setHitTargetGangId(e.target.value)}
+                className="h-7 border border-[#262632] bg-[#0a0a0c] px-2 text-[10px] text-[#ecebe4]"
+              >
+                {rivals.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.name} [{r.tag}]{r.leaderName ? ` · ${r.leaderName}` : ' · Vacant'}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+        </div>
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
           <button
             type="button"
-            disabled={!canHitTurf}
-            onClick={() => onGangOp('hit_turf')}
+            disabled={!canClaimBlock}
+            onClick={() => onGangOp('claim_block')}
+            className="flex flex-col items-start border border-[#4fb477]/70 bg-[#132018] p-2.5 text-left hover:border-[#ecebe4] disabled:opacity-40"
+          >
+            <span className="flex items-center gap-1 text-xs font-semibold text-[#ecebe4]">
+              <Flag className="h-3 w-3 text-[#4fb477]" /> Claim Open Block ($60){!canClaimBlock && ' · Done'}
+            </span>
+            <span className="text-[10px] text-[#9896a3]">Expand turf onto unclaimed ground</span>
+          </button>
+          <button
+            type="button"
+            disabled={!canHitTurf || !resolvedTargetGangId}
+            onClick={() => onGangOp('hit_turf', resolvedTargetGangId || undefined)}
             className="flex flex-col items-start border border-[#b23a3a]/70 bg-[#1f1313] p-2.5 text-left hover:border-[#d96363] disabled:opacity-40"
           >
             <span className="flex items-center gap-1 text-xs font-semibold text-[#ecebe4]">
               <Flag className="h-3 w-3 text-[#d96363]" /> Hit Rival Turf{!canHitTurf && ' · Done'}
             </span>
-            <span className="text-[10px] text-[#9896a3]">Flip a block on the map</span>
+            <span className="text-[10px] text-[#9896a3]">Flip a targeted rival block</span>
+          </button>
+          <button
+            type="button"
+            disabled={!canBossHit || !resolvedTargetGangId}
+            onClick={() => onGangOp('boss_hit', resolvedTargetGangId || undefined)}
+            className="flex flex-col items-start border border-[#d96363]/80 bg-[#251113] p-2.5 text-left hover:border-[#ecebe4] disabled:opacity-40"
+          >
+            <span className="flex items-center gap-1 text-xs font-semibold text-[#f0a3a3]">
+              <Crosshair className="h-3 w-3 text-[#d96363]" /> Hit Rival Boss{!canBossHit && ' · Done'}
+            </span>
+            <span className="text-[10px] text-[#9896a3]">Wipe leader · triggers blood war</span>
           </button>
           <button
             type="button"
@@ -527,17 +582,39 @@ export const SelfGangTab: React.FC<SelfGangTabProps> = ({
             </h4>
             <span className="text-[10px] text-[#9896a3]">You hold the top seat in {gang.name}</span>
           </div>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
             <button
               type="button"
-              disabled={!canOrderCrewHit}
-              onClick={() => onGangOp('order_crew_hit')}
+              disabled={!canOrderCrewHit || !resolvedTargetGangId}
+              onClick={() => onGangOp('order_crew_hit', resolvedTargetGangId || undefined)}
               className="flex flex-col items-start border border-[#b23a3a]/70 bg-[#1f1313] p-2.5 text-left hover:border-[#d96363] disabled:opacity-40"
             >
               <span className="text-xs font-semibold text-[#ecebe4]">
                 Order Crew Turf Hit{!canOrderCrewHit && ' · Done'}
               </span>
-              <span className="text-[10px] text-[#9896a3]">Dispatch free soldiers to flip a block</span>
+              <span className="text-[10px] text-[#9896a3]">Dispatch soldiers on rival block</span>
+            </button>
+            <button
+              type="button"
+              disabled={!canBossHit || !resolvedTargetGangId || (gang.treasury ?? 0) < 220}
+              onClick={() => onGangOp('crew_boss_hit', resolvedTargetGangId || undefined)}
+              className="flex flex-col items-start border border-[#d96363]/80 bg-[#251113] p-2.5 text-left hover:border-[#ecebe4] disabled:opacity-40"
+            >
+              <span className="text-xs font-semibold text-[#f0a3a3]">
+                Crew Boss Hit ($220 box){!canBossHit && ' · Done'}
+              </span>
+              <span className="text-[10px] text-[#9896a3]">Send squad to wipe rival leader</span>
+            </button>
+            <button
+              type="button"
+              disabled={!canShakedown || !resolvedTargetGangId}
+              onClick={() => onGangOp('squad_shakedown', resolvedTargetGangId || undefined)}
+              className="flex flex-col items-start border border-[#c8963e]/70 bg-[#211a10] p-2.5 text-left hover:border-[#ecebe4] disabled:opacity-40"
+            >
+              <span className="text-xs font-semibold text-[#d6a754]">
+                Squad Shakedown{!canShakedown && ' · Done'}
+              </span>
+              <span className="text-[10px] text-[#9896a3]">Tax rival corners for cash + box</span>
             </button>
             <button
               type="button"
@@ -554,12 +631,79 @@ export const SelfGangTab: React.FC<SelfGangTabProps> = ({
         </section>
       )}
 
-      {/* Tier 5 -> 1 Leadership Chain */}
-      {leaders.length > 0 && (
-        <section className="border border-[#262632] bg-[#111115] p-4 space-y-2">
+      {/* Protection Rackets */}
+      <section className="border border-[#262632] bg-[#111115] p-4 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h4 className="flex items-center gap-1.5 text-xs font-semibold text-[#ecebe4]">
-            <GitBranch className="h-3.5 w-3.5 text-[#c8963e]" /> Hierarchy &amp; Chain of Command
+            <DollarSign className="h-3.5 w-3.5 text-[#d6a754]" /> Protection Rackets ({rackets.length}/4)
           </h4>
+          <span className="text-[10px] text-[#6c6a76]">Set rackets on storefronts from the City Map inspector</span>
+        </div>
+        {rackets.length === 0 ? (
+          <p className="text-[11px] text-[#6c6a76]">No active protection rackets yet. Tap a commercial/downtown block on the map to lean on the shop.</p>
+        ) : (
+          <div className="divide-y divide-[#262632]">
+            {rackets.map((r) => {
+              const [c, row] = r.tileId.split(',').map(Number);
+              return (
+                <div key={r.tileId} className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs">
+                  <div>
+                    <span className="font-semibold text-[#ecebe4]">{r.label}</span>
+                    <span className="ml-2 text-[10px] text-[#4fb477] tabular-nums">+${r.monthlyCut}/mo</span>
+                    <span className="ml-2 text-[10px] text-[#6c6a76]">heat {r.heat}%</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {onSqueezeRacket && (
+                      <button
+                        type="button"
+                        disabled={!canSqueezeRacket}
+                        onClick={() => onSqueezeRacket(r.tileId)}
+                        className="h-7 border border-[#d6a754] bg-[#211a10] px-2 text-[10px] text-[#d6a754] disabled:opacity-40"
+                      >
+                        {canSqueezeRacket ? 'Squeeze Early' : 'Squeezed'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onJumpToTile(c, row)}
+                      className="h-7 border border-[#262632] bg-[#0a0a0c] px-2 text-[10px] text-[#d8d4c8]"
+                    >
+                      View Block
+                    </button>
+                    {onDropRacket && (
+                      <button
+                        type="button"
+                        onClick={() => onDropRacket(r.tileId)}
+                        className="h-7 border border-[#5a2828] bg-[#1f1313] px-2 text-[10px] text-[#e08282]"
+                      >
+                        Drop
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Tier 5 -> 1 Active Leadership Chain */}
+      {(leaders.length > 0 || fallenLeaders.length > 0) && (
+        <section className="border border-[#262632] bg-[#111115] p-4 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="flex items-center gap-1.5 text-xs font-semibold text-[#ecebe4]">
+              <GitBranch className="h-3.5 w-3.5 text-[#c8963e]" /> Hierarchy &amp; Chain of Command
+            </h4>
+            {fallenLeaders.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowFallen((v) => !v)}
+                className="h-6 border border-[#262632] bg-[#0a0a0c] px-2 text-[9px] uppercase text-[#9896a3] hover:text-[#ecebe4]"
+              >
+                {showFallen ? 'Hide' : 'Show'} Fallen ({fallenLeaders.length})
+              </button>
+            )}
+          </div>
           <div className="divide-y divide-[#262632]">
             {leaders.slice(0, 6).map((l, idx) => (
               <div key={`${l.npcId ?? l.name}_${idx}`} className="flex flex-wrap items-center justify-between gap-2 py-1.5 text-[11px] tabular-nums">
@@ -585,6 +729,19 @@ export const SelfGangTab: React.FC<SelfGangTabProps> = ({
               </div>
             ))}
           </div>
+          {showFallen && fallenLeaders.length > 0 && (
+            <div className="mt-2 border-t border-[#262632] pt-2">
+              <div className="mb-1 text-[10px] font-semibold uppercase text-[#6c6a76]">Fallen Leaders (Permanent)</div>
+              <div className="divide-y divide-[#262632]">
+                {fallenLeaders.map((f, idx) => (
+                  <div key={`${f.npcId ?? f.name}_fallen_${idx}`} className="flex flex-wrap items-center justify-between gap-2 py-1 text-[10px] text-[#6c6a76]">
+                    <span className="line-through">{f.name} · T{f.tier}</span>
+                    <span className="truncate">{f.cause ?? 'Eliminated'}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </section>
       )}
 
@@ -659,119 +816,144 @@ export const SelfGangTab: React.FC<SelfGangTabProps> = ({
       </section>
 
       {/* 5-State Diplomacy Matrix */}
-      <section className="border border-[#262632] bg-[#111115] p-4 space-y-2">
-        <h4 className="flex items-center gap-1.5 text-xs font-semibold text-[#ecebe4]">
-          <Handshake className="h-3.5 w-3.5 text-[#6fa2d4]" /> Street Diplomacy ({rivals.length} active factions)
-        </h4>
-        <div className="divide-y divide-[#262632]">
-          {rivals.map((r) => {
-            const tr = getPairTreaty(gang, r.id);
-            const turnsLeft = tr.untilTurn ? Math.max(0, tr.untilTurn - state.turn) : 0;
-            const sharesBorder = adjSet.has(r.id);
-            const rParent = getParentGang(state, r);
-            const canDiplo = canUseTurnAction(state, `gang:diplo:${r.id}`, 1);
-            return (
-              <div key={r.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs">
-                <div className="flex flex-wrap items-center gap-2 min-w-0">
-                  <PaletteSwatch gang={r} size="sm" />
-                  <span className="font-semibold text-[#ecebe4]">{r.name}</span>
-                  <span className="text-[10px] text-[#6c6a76]">[{r.tag}]</span>
-                  {rParent && (
-                    <span className="text-[9px] uppercase text-[#9896a3]">
-                      {r.betrayedParent ? `ex-${rParent.tag}` : `set/${rParent.tag}`}
-                    </span>
-                  )}
-                  <span
-                    className={`text-[10px] font-semibold uppercase ${
-                      tr.status === 'blood'
-                        ? 'text-[#d96363]'
-                        : tr.status === 'alliance'
-                          ? 'text-[#6fa2d4]'
-                          : tr.status === 'truce'
-                            ? 'text-[#4fb477]'
-                            : tr.status === 'beef'
-                              ? 'text-[#c8963e]'
-                              : 'text-[#6c6a76]'
-                    }`}
-                  >
-                    {tr.status === 'truce'
-                      ? `truce${turnsLeft > 0 ? ` (${turnsLeft}m)` : ''}`
-                      : tr.status}
-                  </span>
-                  {tr.disrespect > 0 && (
-                    <span className="text-[9px] text-[#9896a3] tabular-nums">dis {tr.disrespect}%</span>
-                  )}
-                  {sharesBorder && (
-                    <span className="text-[9px] uppercase text-[#d6a754]">border</span>
-                  )}
-                  {r.cavalryActive && (
-                    <span className="border border-[#b23a3a] bg-[#211313] px-1.5 py-0.5 text-[9px] text-[#f0a3a3]">
-                      Cavalry
-                    </span>
-                  )}
-                  {!canDiplo && (
-                    <span className="text-[9px] uppercase text-[#6c6a76]">· Done</span>
-                  )}
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  <button
-                    type="button"
-                    disabled={!canDiplo}
-                    onClick={() => onGangOp('truce', r.id)}
-                    className="h-7 border border-[#2e8b57] bg-[#132118] px-2 text-[10px] text-[#4fb477] disabled:opacity-40"
-                  >
-                    Truce ${tr.status === 'blood' ? 160 : 80}
-                  </button>
-                  {tr.status !== 'alliance' && tr.status !== 'blood' && tr.status !== 'beef' && (
-                    <button
-                      type="button"
-                      disabled={!canDiplo}
-                      onClick={() => onGangOp('propose_alliance', r.id)}
-                      className="h-7 border border-[#4a7ba7] bg-[#121c26] px-2 text-[10px] text-[#6fa2d4] disabled:opacity-40"
-                    >
-                      Ally
-                    </button>
-                  )}
-                  {isShotCaller && tr.status === 'alliance' && (
-                    <button
-                      type="button"
-                      disabled={!canDiplo}
-                      onClick={() => onGangOp('merge_set', r.id)}
-                      className="h-7 border border-[#d6a754] bg-[#211a10] px-2 text-[10px] text-[#d6a754] disabled:opacity-40"
-                    >
-                      Merge
-                    </button>
-                  )}
-                  {tr.status !== 'beef' && tr.status !== 'blood' && (
-                    <button
-                      type="button"
-                      disabled={!canDiplo}
-                      onClick={() => onGangOp('declare_beef', r.id)}
-                      className="h-7 border border-[#c8963e]/80 bg-[#211a10] px-2 text-[10px] text-[#c8963e] disabled:opacity-40"
-                    >
-                      Beef
-                    </button>
-                  )}
-                  {tr.status !== 'blood' && (
-                    <button
-                      type="button"
-                      disabled={!canDiplo}
-                      onClick={() => onGangOp('declare_blood', r.id)}
-                      className="h-7 border border-[#b23a3a] bg-[#1f1313] px-2 text-[10px] text-[#e08282] disabled:opacity-40"
-                    >
-                      Blood
-                    </button>
-                  )}
-                </div>
+      {(() => {
+        const diploAccess = getDiplomacyAccess(state, gang);
+        return (
+          <section className="border border-[#262632] bg-[#111115] p-4 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="flex items-center gap-1.5 text-xs font-semibold text-[#ecebe4]">
+                <Handshake className="h-3.5 w-3.5 text-[#6fa2d4]" /> Street Diplomacy ({rivals.length} active factions)
+              </h4>
+              <span className="text-[10px] uppercase text-[#6c6a76]">
+                {diploAccess.canBloodWar
+                  ? 'Full Authority (Shot Caller)'
+                  : diploAccess.canDiplo
+                    ? `${STREET_RANKS[diploAccess.rankIndex]?.title ?? 'Lieutenant'} · Blood/Merge: Shot Caller`
+                    : `Requires ${diploAccess.requiredRankLabel}+ or Shot Caller`}
+              </span>
+            </div>
+            {!diploAccess.canDiplo && (
+              <div className="border border-[#3a3220] bg-[#16130e] px-3 py-2 text-[11px] text-[#c8963e]">
+                Locked — you are currently <strong>{STREET_RANKS[diploAccess.rankIndex]?.title ?? 'Nobody'}</strong>. Climb to{' '}
+                <strong>{diploAccess.requiredRankLabel}</strong> ({STREET_RANKS[4]?.cloutReq ?? 175} clout) or take the Shot Caller seat to negotiate truces, alliances, or beef.
               </div>
-            );
-          })}
-        </div>
-      </section>
+            )}
+            <div className="divide-y divide-[#262632]">
+              {rivals.map((r) => {
+                const tr = getPairTreaty(gang, r.id);
+                const turnsLeft = tr.untilTurn ? Math.max(0, tr.untilTurn - state.turn) : 0;
+                const sharesBorder = adjSet.has(r.id);
+                const rParent = getParentGang(state, r);
+                const canDiplo = diploAccess.canDiplo && canUseTurnAction(state, `gang:diplo:${r.id}`, 1);
+                const canBlood = diploAccess.canBloodWar && canUseTurnAction(state, `gang:diplo:${r.id}`, 1);
+                return (
+                  <div key={r.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs">
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                      <PaletteSwatch gang={r} size="sm" />
+                      <span className="font-semibold text-[#ecebe4]">{r.name}</span>
+                      <span className="text-[10px] text-[#6c6a76]">[{r.tag}]</span>
+                      {rParent && (
+                        <span className="text-[9px] uppercase text-[#9896a3]">
+                          {r.betrayedParent ? `ex-${rParent.tag}` : `set/${rParent.tag}`}
+                        </span>
+                      )}
+                      <span
+                        className={`text-[10px] font-semibold uppercase ${
+                          tr.status === 'blood'
+                            ? 'text-[#d96363]'
+                            : tr.status === 'alliance'
+                              ? 'text-[#6fa2d4]'
+                              : tr.status === 'truce'
+                                ? 'text-[#4fb477]'
+                                : tr.status === 'beef'
+                                  ? 'text-[#c8963e]'
+                                  : 'text-[#6c6a76]'
+                        }`}
+                      >
+                        {tr.status === 'truce'
+                          ? `truce${turnsLeft > 0 ? ` (${turnsLeft}m)` : ''}`
+                          : tr.status}
+                      </span>
+                      {tr.disrespect > 0 && (
+                        <span className="text-[9px] text-[#9896a3] tabular-nums">dis {tr.disrespect}%</span>
+                      )}
+                      {sharesBorder && (
+                        <span className="text-[9px] uppercase text-[#d6a754]">border</span>
+                      )}
+                      {r.cavalryActive && (
+                        <span className="border border-[#b23a3a] bg-[#211313] px-1.5 py-0.5 text-[9px] text-[#f0a3a3]">
+                          Cavalry
+                        </span>
+                      )}
+                      {diploAccess.canDiplo && !canUseTurnAction(state, `gang:diplo:${r.id}`, 1) && (
+                        <span className="text-[9px] uppercase text-[#6c6a76]">· Done</span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        disabled={!canDiplo}
+                        title={!diploAccess.canDiplo ? `Requires ${diploAccess.requiredRankLabel}+ or Shot Caller` : undefined}
+                        onClick={() => onGangOp('truce', r.id)}
+                        className="h-7 border border-[#2e8b57] bg-[#132118] px-2 text-[10px] text-[#4fb477] disabled:opacity-40"
+                      >
+                        Truce ${tr.status === 'blood' ? 160 : 80}
+                      </button>
+                      {tr.status !== 'alliance' && tr.status !== 'blood' && tr.status !== 'beef' && (
+                        <button
+                          type="button"
+                          disabled={!canDiplo}
+                          title={!diploAccess.canDiplo ? `Requires ${diploAccess.requiredRankLabel}+ or Shot Caller` : undefined}
+                          onClick={() => onGangOp('propose_alliance', r.id)}
+                          className="h-7 border border-[#4a7ba7] bg-[#121c26] px-2 text-[10px] text-[#6fa2d4] disabled:opacity-40"
+                        >
+                          Ally
+                        </button>
+                      )}
+                      {isShotCaller && tr.status === 'alliance' && (
+                        <button
+                          type="button"
+                          disabled={!canBlood}
+                          onClick={() => onGangOp('merge_set', r.id)}
+                          className="h-7 border border-[#d6a754] bg-[#211a10] px-2 text-[10px] text-[#d6a754] disabled:opacity-40"
+                        >
+                          Merge
+                        </button>
+                      )}
+                      {tr.status !== 'beef' && tr.status !== 'blood' && (
+                        <button
+                          type="button"
+                          disabled={!canDiplo}
+                          title={!diploAccess.canDiplo ? `Requires ${diploAccess.requiredRankLabel}+ or Shot Caller` : undefined}
+                          onClick={() => onGangOp('declare_beef', r.id)}
+                          className="h-7 border border-[#c8963e]/80 bg-[#211a10] px-2 text-[10px] text-[#c8963e] disabled:opacity-40"
+                        >
+                          Beef
+                        </button>
+                      )}
+                      {tr.status !== 'blood' && (
+                        <button
+                          type="button"
+                          disabled={!canBlood}
+                          title={!diploAccess.canBloodWar ? 'Shot Caller seat required' : undefined}
+                          onClick={() => onGangOp('declare_blood', r.id)}
+                          className="h-7 border border-[#b23a3a] bg-[#1f1313] px-2 text-[10px] text-[#e08282] disabled:opacity-40"
+                        >
+                          Blood
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        );
+      })()}
     </div>
   );
 };
 
 // Re-export convenience types
 export type { CreateNpcFn };
-export { runGangOperation };
+export { dropRacket, runGangOperation, squeezeRacket };

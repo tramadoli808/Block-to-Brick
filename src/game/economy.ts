@@ -2,9 +2,10 @@ import {
   VEHICLE_CATALOG,
   WEAPON_CATALOG,
 } from './data';
-import { clamp, cloneGameState, uid } from './utils';
+import { canUseTurnAction, clamp, cloneGameState, recordTurnAction, uid } from './utils';
 import type {
   GameState,
+  VehicleRecord,
   WeaponInstance,
 } from './types';
 
@@ -25,12 +26,29 @@ export function createWeaponInstance(defId: string, origin: WeaponInstance['orig
     durability: 100,
     resale: def.resale,
     origin,
+    hot: false,
+    hotCount: 0,
   };
 }
 
 export function getCarryWeapon(state: GameState): WeaponInstance | null {
   if (!state.player.carryWeaponId) return null;
   return state.player.weapons.find((w) => w.id === state.player.carryWeaponId) ?? null;
+}
+
+export function markCarryWeaponHot(state: GameState, incidents = 1): WeaponInstance | null {
+  const w = getCarryWeapon(state);
+  if (!w || w.maxAmmo <= 0) return null;
+  w.hot = true;
+  w.hotCount = (w.hotCount ?? 0) + Math.max(1, incidents);
+  return w;
+}
+
+export function markActiveVehicleHot(state: GameState): VehicleRecord | null {
+  const v = state.player.vehicles.find((x) => x.id === state.player.activeVehicleId && !x.impounded);
+  if (!v) return null;
+  v.hot = true;
+  return v;
 }
 
 export function getKarmaPrice(base: number, karma: number, kind: 'clean' | 'plug'): number {
@@ -119,8 +137,95 @@ export function repairWeapon(prev: GameState, weaponId: string): { state: GameSt
   return { state: next, ok: true, msg: `${nw.name} restored to 100%.` };
 }
 
+export function wipeWeaponSerial(prev: GameState, weaponId: string): { state: GameState; ok: boolean; msg: string } {
+  if (prev.prison) return { state: prev, ok: false, msg: 'No back-room grinder inside county.' };
+  const w = prev.player.weapons.find((x) => x.id === weaponId);
+  if (!w) return { state: prev, ok: false, msg: 'Weapon not found.' };
+  if (!w.hot) return { state: prev, ok: false, msg: `${w.name} has clean ballistics.` };
+  if (!canUseTurnAction(prev, 'clean:wipe_wep', 2)) {
+    return { state: prev, ok: false, msg: 'Workbench bench maxed out this month (2/2).' };
+  }
+  const fee = (prev.player.karma ?? 0) <= -25 ? 75 : 90;
+  if (prev.player.cash < fee) return { state: prev, ok: false, msg: `Need $${fee} street cash to file serial & swap barrel.` };
+  const next = cloneGameState(prev);
+  recordTurnAction(next, 'clean:wipe_wep');
+  const nw = next.player.weapons.find((x) => x.id === weaponId)!;
+  next.player.cash -= fee;
+  nw.hot = false;
+  nw.hotCount = 0;
+  next.player.heat = clamp(next.player.heat - 6, 0, 100);
+  next.feed.unshift({
+    id: uid('f'),
+    turn: next.turn,
+    month: next.month,
+    year: next.timeline_year,
+    category: 'law',
+    location: 'Back-Alley Plug',
+    title: `Scrubbed Serial on ${nw.name}`,
+    body: 'Ground down stamped digits, swapped firing pin, and acid-washed rifling clean.',
+    deltas: [{ label: `-$${fee}`, tone: 'neg' }, { label: 'iron clean', tone: 'blue' }, { label: '-6 heat', tone: 'pos' }],
+  });
+  return { state: next, ok: true, msg: `Wiped ${nw.name} clean (-6 heat).` };
+}
+
+export function dumpWeapon(prev: GameState, weaponId: string): { state: GameState; ok: boolean; msg: string } {
+  if (prev.prison) return { state: prev, ok: false, msg: 'Cannot dump iron inside county.' };
+  const w = prev.player.weapons.find((x) => x.id === weaponId);
+  if (!w) return { state: prev, ok: false, msg: 'Weapon not found.' };
+  if (!w.hot && !w.illegal) {
+    return { state: prev, ok: false, msg: 'Only hot or illegal pieces need dumping — sell legal gear at Pawn.' };
+  }
+  if (!canUseTurnAction(prev, 'clean:dump_wep', 2)) {
+    return { state: prev, ok: false, msg: 'Dump drop limit reached (2/mo).' };
+  }
+  const next = cloneGameState(prev);
+  recordTurnAction(next, 'clean:dump_wep');
+  const wasHot = Boolean(w.hot);
+  const hotCases = w.hotCount ?? (wasHot ? 1 : 0);
+  next.player.weapons = next.player.weapons.filter((x) => x.id !== weaponId);
+  if (next.player.carryWeaponId === weaponId) next.player.carryWeaponId = null;
+
+  const heatDrop = wasHot ? 14 + Math.min(8, hotCases * 3) : 5;
+  next.player.heat = clamp(next.player.heat - heatDrop, 0, 100);
+
+  let clearedNote = '';
+  if (wasHot && next.player.recentCrimes) {
+    const crimes = next.player.recentCrimes;
+    if ((crimes.assault ?? 0) > 0) {
+      crimes.assault = (crimes.assault ?? 1) - 1;
+      if (crimes.assault <= 0) delete crimes.assault;
+      clearedNote = ' Ballistics link to open assault dropped.';
+    } else if ((crimes.robbery ?? 0) > 0) {
+      crimes.robbery = (crimes.robbery ?? 1) - 1;
+      if (crimes.robbery <= 0) delete crimes.robbery;
+      clearedNote = ' Ballistics link to armed robbery dropped.';
+    }
+  }
+  if (wasHot && next.pendingTrial) {
+    next.pendingTrial.evidence = clamp(next.pendingTrial.evidence - 10, 18, 96);
+  }
+
+  next.feed.unshift({
+    id: uid('f'),
+    turn: next.turn,
+    month: next.month,
+    year: next.timeline_year,
+    category: 'law',
+    location: 'Canal Bridge / Storm Drain',
+    title: wasHot ? `Dumped Hot Iron (${w.name})` : `Tossed ${w.name}`,
+    body: `Wiped prints with lighter fluid and dropped the ${w.name} off the dark canal railing.${clearedNote}`,
+    deltas: [
+      { label: `-${heatDrop} heat`, tone: 'pos' },
+      ...(wasHot ? [{ label: 'iron dumped', tone: 'blue' as const }] : []),
+    ],
+  });
+  return { state: next, ok: true, msg: `Dumped ${w.name} (-${heatDrop} heat).` };
+}
+
 export function sellWeapon(prev: GameState, weaponId: string): GameState {
   if (prev.prison) return prev;
+  const wCheck = prev.player.weapons.find((x) => x.id === weaponId);
+  if (!wCheck || wCheck.hot) return prev;
   const next = cloneGameState(prev);
   const w = next.player.weapons.find((x) => x.id === weaponId);
   if (!w) return prev;
@@ -198,6 +303,7 @@ export function buyVehicle(prev: GameState, defId: string): { state: GameState; 
     condition: 100,
     tuneLevel: 0,
     impounded: false,
+    hot: false,
   };
   next.player.vehicles.push(vRec);
   next.player.activeVehicleId = vRec.id;
@@ -311,9 +417,11 @@ export function reclaimImpound(prev: GameState, vehicleId: string): { state: Gam
 
 export function sellVehicle(prev: GameState, vehicleId: string): GameState {
   if (prev.prison) return prev;
+  const check = prev.player.vehicles.find((x) => x.id === vehicleId);
+  if (!check || check.impounded || check.hot) return prev;
   const next = cloneGameState(prev);
   const v = next.player.vehicles.find((x) => x.id === vehicleId);
-  if (!v || v.impounded) return prev;
+  if (!v || v.impounded || v.hot) return prev;
   const payout = Math.max(50, Math.round(v.value * clamp((v.condition ?? 100) / 100, 0.4, 1)));
   next.player.vehicles = next.player.vehicles.filter((x) => x.id !== vehicleId);
   next.player.cash += payout;
@@ -324,6 +432,86 @@ export function sellVehicle(prev: GameState, vehicleId: string): GameState {
     next.player.hasCar = Boolean(next.player.activeVehicleId);
   }
   return next;
+}
+
+export function replateVehicle(prev: GameState, vehicleId: string): { state: GameState; ok: boolean; msg: string } {
+  if (prev.prison) return { state: prev, ok: false, msg: 'Cannot swap plates while locked up.' };
+  const v = prev.player.vehicles.find((x) => x.id === vehicleId);
+  if (!v) return { state: prev, ok: false, msg: 'Vehicle not found.' };
+  if (v.impounded) return { state: prev, ok: false, msg: 'Reclaim vehicle from Impound first.' };
+  if (!v.hot) return { state: prev, ok: false, msg: `${v.name} already runs clean plates.` };
+  if (!canUseTurnAction(prev, 'clean:replate', 1)) {
+    return { state: prev, ok: false, msg: 'Already ran a plate swap this month.' };
+  }
+  const fee = 110;
+  if (prev.player.cash + prev.player.bank < fee) {
+    return { state: prev, ok: false, msg: `Need $${fee} for cold plates & paint touch-up.` };
+  }
+  const next = cloneGameState(prev);
+  recordTurnAction(next, 'clean:replate');
+  const nv = next.player.vehicles.find((x) => x.id === vehicleId)!;
+  const fromBank = Math.min(next.player.bank, fee);
+  next.player.bank -= fromBank;
+  next.player.cash -= fee - fromBank;
+  nv.hot = false;
+  next.player.heat = clamp(next.player.heat - 8, 0, 100);
+  next.feed.unshift({
+    id: uid('f'),
+    turn: next.turn,
+    month: next.month,
+    year: next.timeline_year,
+    category: 'life',
+    location: 'Main St Auto Shop',
+    title: `Re-Plated ${nv.name}`,
+    body: 'Pulled the hot plates, resprayed the trim, and stamped cold registration.',
+    deltas: [{ label: `-$${fee}`, tone: 'neg' }, { label: 'clean plates', tone: 'pos' }, { label: '-8 heat', tone: 'pos' }],
+  });
+  return { state: next, ok: true, msg: `${nv.name} cleared with clean plates (-8 heat).` };
+}
+
+export function chopVehicle(prev: GameState, vehicleId: string): { state: GameState; ok: boolean; msg: string } {
+  if (prev.prison) return { state: prev, ok: false, msg: 'Cannot chop rides while locked up.' };
+  const v = prev.player.vehicles.find((x) => x.id === vehicleId);
+  if (!v) return { state: prev, ok: false, msg: 'Vehicle not found.' };
+  if (v.impounded) return { state: prev, ok: false, msg: 'Vehicle is sitting in Impound.' };
+  if (!canUseTurnAction(prev, 'clean:chop', 1)) {
+    return { state: prev, ok: false, msg: 'Chop shop bay already cleared one ride this month.' };
+  }
+  const next = cloneGameState(prev);
+  recordTurnAction(next, 'clean:chop');
+  const nv = next.player.vehicles.find((x) => x.id === vehicleId)!;
+  const payout = Math.max(40, Math.round(nv.value * 0.74 * clamp((nv.condition ?? 100) / 100, 0.45, 1)));
+  next.player.vehicles = next.player.vehicles.filter((x) => x.id !== vehicleId);
+  next.player.cash += payout;
+  next.player.peakCash = Math.max(next.player.peakCash, next.player.cash + next.player.bank);
+  if (next.player.activeVehicleId === vehicleId) {
+    const validNext = next.player.vehicles.find((x) => !x.impounded);
+    next.player.activeVehicleId = validNext?.id ?? null;
+    next.player.hasCar = Boolean(next.player.activeVehicleId);
+  }
+  const heatDrop = nv.hot ? 12 : 4;
+  next.player.heat = clamp(next.player.heat - heatDrop, 0, 100);
+  if (nv.hot && next.player.recentCrimes?.gta) {
+    next.player.recentCrimes.gta = Math.max(0, next.player.recentCrimes.gta - 1);
+    if (next.player.recentCrimes.gta === 0) delete next.player.recentCrimes.gta;
+  }
+  if (nv.hot && next.pendingTrial) {
+    next.pendingTrial.evidence = clamp(next.pendingTrial.evidence - 10, 12, 98);
+  }
+  next.feed.unshift({
+    id: uid('f'),
+    turn: next.turn,
+    month: next.month,
+    year: next.timeline_year,
+    category: 'money',
+    location: 'Back-Alley Chop Shop',
+    title: `Chopped ${nv.name}`,
+    body: nv.hot
+      ? 'Stripped the hot chassis to bare bolts and parted out the doors. Trail cooled fast.'
+      : 'Broke the whip down for parts cash — no paper trail left behind.',
+    deltas: [{ label: `+$${payout}`, tone: 'gold' }, { label: `-${heatDrop} heat`, tone: 'pos' }],
+  });
+  return { state: next, ok: true, msg: `Chopped ${nv.name} for $${payout} (-${heatDrop} heat).` };
 }
 
 

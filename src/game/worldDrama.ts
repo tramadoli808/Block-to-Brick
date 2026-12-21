@@ -3,10 +3,16 @@ import { STREET_RANKS } from './data';
 import { createInjury, getPerceptionBonus } from './bodyAndEncounters';
 import {
   getPairTreaty,
+  getRankLabel,
+  getUsedGangNames,
   hydrateGangPolitics,
+  isFallenLeaderName,
   normalizeTreatyStatus,
+  promoteSuccessorFromMembers,
   recordPoliticsEvent,
   setPairTreaty,
+  shiftPairRelation,
+  syncGangLeadersFromNpcs,
   tickDynamicGangPolitics,
 } from './gangPolitics';
 import { killNpc } from './mortality';
@@ -92,22 +98,46 @@ export function seedAllGangNpcs(state: GameState, createNpcFn: CreateNpcFn, minP
     const isPlayerGang = state.player.gangId === g.id;
     const isHostile = !isPlayerGang && (g.grudge === 'beef' || g.grudge === 'blood' || g.relation < -10);
     const defaultGroup: Npc['group'] = isPlayerGang ? 'crew' : isHostile ? 'rival' : 'homie';
+    const usedNames = getUsedGangNames(state, g);
 
     const members = state.npcs.filter((n) => n.alive && n.gangId === g.id);
-    // Ensure Shot Caller NPC matching g.leaderName exists (unless leader is the player)
-    if (g.leaderName && g.leaderName !== state.player.name) {
-      const hasLeaderNpc = members.some((m) => m.name === g.leaderName);
+
+    // Never resurrect a fallen leader name!
+    if (
+      g.leaderName &&
+      !(g.leaderName === state.player.name && !state.player.dead) &&
+      isFallenLeaderName(state, g, g.leaderName)
+    ) {
+      g.leaderName = '';
+      if (!g.leaderVacancyUntilTurn) g.leaderVacancyUntilTurn = state.turn + 2;
+    }
+
+    const inVacancy = state.turn < (g.leaderVacancyUntilTurn ?? 0);
+
+    // If boss slot is vacant and cooldown elapsed, promote highest-tier living member instead of cloning a tier-5 boss
+    if (!g.leaderName && !inVacancy && members.length > 0) {
+      const promoted = promoteSuccessorFromMembers(state, g, rng);
+      if (promoted) usedNames.add(promoted.name.trim().toLowerCase());
+    }
+
+    // Ensure Shot Caller NPC matching a NON-FALLEN g.leaderName exists (unless leader is the player)
+    if (g.leaderName && g.leaderName !== state.player.name && !isFallenLeaderName(state, g, g.leaderName)) {
+      const hasLeaderNpc = members.some((m) => m.name.trim().toLowerCase() === g.leaderName.trim().toLowerCase());
       if (!hasLeaderNpc) {
-        const existingNamed = state.npcs.find((n) => n.name === g.leaderName && n.alive);
+        const existingNamed = state.npcs.find(
+          (n) => n.alive && n.name.trim().toLowerCase() === g.leaderName.trim().toLowerCase()
+        );
         if (existingNamed) {
           existingNamed.gangId = g.id;
           existingNamed.crewRank = Math.max(existingNamed.crewRank, 5);
-          existingNamed.role = `${g.name} Shot Caller`;
+          existingNamed.role = `${g.tag} ${getRankLabel(g, 5)}`;
           existingNamed.group = defaultGroup;
-        } else {
+          members.push(existingNamed);
+        } else if (!inVacancy && (g.leaderDeaths ?? 0) === 0) {
+          // Only materialize initial world-gen leader if no leader has been assassinated yet
           const leader = createNpcFn(
             uid(`gang_${g.id}_lead`),
-            `${g.name} Shot Caller`,
+            `${g.tag} ${getRankLabel(g, 5)}`,
             defaultGroup,
             g.id,
             turfId,
@@ -125,39 +155,83 @@ export function seedAllGangNpcs(state: GameState, createNpcFn: CreateNpcFn, minP
           );
           state.npcs.push(leader);
           members.push(leader);
+          usedNames.add(leader.name.trim().toLowerCase());
+        } else if (!inVacancy && members.length === 0 && gangTiles.length > 0) {
+          // Total wipeout recovery only if still active with turf — generate brand-new unique name
+          let newBoss: Npc | null = null;
+          for (let attempt = 0; attempt < 6; attempt++) {
+            const candidate = createNpcFn(
+              uid(`gang_${g.id}_lead`),
+              `${g.tag} ${getRankLabel(g, 4)}`,
+              defaultGroup,
+              g.id,
+              turfId,
+              25 + Math.floor(rng() * 10),
+              isPlayerGang ? 22 : isHostile ? -20 : 6,
+              rng,
+              {
+                crewRank: 4,
+                goldChain: true,
+                grudge: isHostile ? 'tension' : 'none',
+                grudgeScore: isHostile ? 20 : 0,
+              }
+            );
+            if (!usedNames.has(candidate.name.trim().toLowerCase())) {
+              newBoss = candidate;
+              break;
+            }
+          }
+          if (newBoss) {
+            state.npcs.push(newBoss);
+            members.push(newBoss);
+            usedNames.add(newBoss.name.trim().toLowerCase());
+            g.leaderName = newBoss.name;
+          }
         }
       }
     }
 
     const needed = Math.max(0, minPerGang - members.length);
     const roleSpecs: Array<{ role: string; rank: number; age: number }> = [
-      { role: `${g.name} Lieutenant`, rank: 4, age: 25 + Math.floor(rng() * 7) },
-      { role: `${g.name} Enforcer`, rank: 3, age: 22 + Math.floor(rng() * 6) },
-      { role: `${g.name} Soldier`, rank: 2, age: 19 + Math.floor(rng() * 5) },
-      { role: `${g.name} Runner`, rank: 1, age: 18 + Math.floor(rng() * 4) },
+      { role: `${g.tag} ${getRankLabel(g, 4)}`, rank: 4, age: 25 + Math.floor(rng() * 7) },
+      { role: `${g.tag} ${getRankLabel(g, 3)}`, rank: 3, age: 22 + Math.floor(rng() * 6) },
+      { role: `${g.tag} ${getRankLabel(g, 2)}`, rank: 2, age: 19 + Math.floor(rng() * 5) },
+      { role: `${g.tag} ${getRankLabel(g, 1)}`, rank: 1, age: 18 + Math.floor(rng() * 4) },
     ];
 
     for (let k = 0; k < needed; k++) {
       const spec = roleSpecs[(members.length + k) % roleSpecs.length];
-      const npc = createNpcFn(
-        uid(`gang_${g.id}`),
-        spec.role,
-        defaultGroup,
-        g.id,
-        gangTiles[(members.length + k) % Math.max(1, gangTiles.length)]?.id ?? turfId,
-        spec.age,
-        isPlayerGang ? 18 + Math.floor(rng() * 14) : isHostile ? -18 - Math.floor(rng() * 18) : 4 + Math.floor(rng() * 14),
-        rng,
-        {
-          crewRank: spec.rank,
-          goldChain: spec.rank >= 3,
-          grudge: isHostile ? 'tension' : 'none',
-          grudgeScore: isHostile ? 22 : 0,
+      let npc: Npc | null = null;
+      for (let attempt = 0; attempt < 6; attempt++) {
+        const candidate = createNpcFn(
+          uid(`gang_${g.id}`),
+          spec.role,
+          defaultGroup,
+          g.id,
+          gangTiles[(members.length + k) % Math.max(1, gangTiles.length)]?.id ?? turfId,
+          spec.age,
+          isPlayerGang ? 18 + Math.floor(rng() * 14) : isHostile ? -18 - Math.floor(rng() * 18) : 4 + Math.floor(rng() * 14),
+          rng,
+          {
+            crewRank: spec.rank,
+            goldChain: spec.rank >= 3,
+            grudge: isHostile ? 'tension' : 'none',
+            grudgeScore: isHostile ? 22 : 0,
+          }
+        );
+        if (!usedNames.has(candidate.name.trim().toLowerCase())) {
+          npc = candidate;
+          break;
         }
-      );
-      state.npcs.push(npc);
-      members.push(npc);
+      }
+      if (npc) {
+        state.npcs.push(npc);
+        members.push(npc);
+        usedNames.add(npc.name.trim().toLowerCase());
+      }
     }
+
+    syncGangLeadersFromNpcs(state, g, rng);
   }
 
   return state;
@@ -183,8 +257,8 @@ export function tickLivingGangWars(
   const econMod = state.city.activeModifier === 'recession' ? -40 : 0;
   const polAgg = clamp(state.city.heatLevel / 100, 0.2, 0.85);
 
-  // Reset cavalry banners for this turn before resolving new moves
-  for (const g of activeGangs) g.cavalryActive = false;
+  // Reset cavalry banners for all gangs (including defunct) before resolving new moves
+  for (const g of state.gangs) g.cavalryActive = false;
 
   // 1. Resolve treaty expirations (truces cooling down; blood wars never decay passively!)
   for (let i = 0; i < activeGangs.length; i++) {
@@ -226,7 +300,23 @@ export function tickLivingGangWars(
         ? !state.prison
         : freeMembers.some((n) => n.name === g.leaderName);
 
-    if (!leaderFree && freeMembers.length > 0) {
+    if (!g.leaderName) {
+      // Vacant top seat after leader death: wait out cooldown, then promote from existing ranks
+      if (state.turn >= (g.leaderVacancyUntilTurn ?? 0) && freeMembers.length > 0) {
+        const successor = promoteSuccessorFromMembers(state, g, rng);
+        if (successor) {
+          addFeed({
+            category: 'gang',
+            location: turfTiles[0]?.label ?? state.city.name,
+            title: `${g.name} Names New Shot Caller`,
+            body: `After a power vacuum, ${successor.name} stepped up from the ranks to run ${g.tag}.`,
+            speakerName: successor.name,
+            speakerId: successor.id,
+            deltas: [{ label: `${g.tag} promoted`, tone: 'purple' }],
+          });
+        }
+      }
+    } else if (!leaderFree && freeMembers.length > 0) {
       const coupThreshold = g.leaderName === state.player.name ? 4 : 3;
       g.shotCallerTurnsDown = (g.shotCallerTurnsDown ?? 0) + 1;
       if (g.shotCallerTurnsDown >= coupThreshold && (g.leaderName !== state.player.name || (g.cohesion ?? 0.8) < 0.88)) {
@@ -236,9 +326,10 @@ export function tickLivingGangWars(
           const wasPlayer = g.leaderName === state.player.name;
           g.leaderName = successor.name;
           successor.crewRank = 5;
-          successor.role = `${g.name} Shot Caller`;
+          successor.role = `${g.tag} ${getRankLabel(g, 5)}`;
           g.shotCallerTurnsDown = 0;
           g.cohesion = clamp((g.cohesion ?? 0.8) - 0.14, 0.25, 1);
+          syncGangLeadersFromNpcs(state, g, rng);
           if (wasPlayer) {
             state.player.streetRankIndex = Math.min(state.player.streetRankIndex, 4);
             addBanner({ title: 'Seat Taken!', detail: `${successor.name} claimed ${g.tag} Shot Caller.`, tone: 'brick' });
@@ -302,20 +393,26 @@ export function tickLivingGangWars(
       }
     }
 
-    // Rookie replacement if crew took losses
+    // Rookie replacement if crew took losses (deduped against fallen names)
     if (freeMembers.length < 3 && (g.treasury ?? 0) > 650 && rng() < 0.35 && turfTiles.length > 0) {
-      const rookie = createNpcFn(
-        uid(`rook_${g.id}`),
-        `${g.name} Runner`,
-        state.player.gangId === g.id ? 'crew' : g.relation < -10 ? 'rival' : 'homie',
-        g.id,
-        pick(turfTiles, rng).id,
-        18 + Math.floor(rng() * 4),
-        state.player.gangId === g.id ? 14 : -10,
-        rng,
-        { crewRank: 1 }
-      );
-      state.npcs.push(rookie);
+      const usedNames = getUsedGangNames(state, g);
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const rookie = createNpcFn(
+          uid(`rook_${g.id}`),
+          `${g.tag} ${getRankLabel(g, 1)}`,
+          state.player.gangId === g.id ? 'crew' : g.relation < -10 ? 'rival' : 'homie',
+          g.id,
+          pick(turfTiles, rng).id,
+          18 + Math.floor(rng() * 4),
+          state.player.gangId === g.id ? 14 : -10,
+          rng,
+          { crewRank: 1 }
+        );
+        if (!usedNames.has(rookie.name.trim().toLowerCase())) {
+          state.npcs.push(rookie);
+          break;
+        }
+      }
     }
   }
 
@@ -333,9 +430,8 @@ export function tickLivingGangWars(
 
     if ((curStatus === 'blood' || curStatus === 'beef') && curStatus !== 'blood' && (g1.heat >= 44 || g2.heat >= 44 || g1.treasury < 1100)) {
       // Broker a 4-month truce from beef (blood wars require explicit parley/wipeout!)
-      setGangTreaty(g1, g2, 'truce', state.turn, 4);
-      g1.relations[g2.id] = clamp((g1.relations[g2.id] ?? -30) + 28, -100, 100);
-      g2.relations[g1.id] = g1.relations[g2.id];
+      const nextScore = clamp((getPairTreaty(g1, g2.id).score ?? -30) + 28, -100, 100);
+      setPairTreaty(g1, g2, 'truce', state.turn, { score: nextScore, durationTurns: 4, reason: 'Brokered street truce' });
       g1.heat = Math.max(0, g1.heat - 10);
       g2.heat = Math.max(0, g2.heat - 10);
       const repA = state.npcs.find((n) => n.alive && !n.inPrison && n.gangId === g1.id);
@@ -359,14 +455,14 @@ export function tickLivingGangWars(
         deltas: [{ label: '4m truce', tone: 'pos' }, { label: '-10 heat', tone: 'pos' }],
       });
     } else if (curStatus === 'neutral' && rng() < (g1.aggression ?? 0.55) * 0.45) {
-      setGangTreaty(g1, g2, 'beef', state.turn);
-      g1.relations[g2.id] = clamp((g1.relations[g2.id] ?? 0) - 24, -100, 100);
-      g2.relations[g1.id] = g1.relations[g2.id];
+      shiftPairRelation(g1, g2, -28, state.turn, { reason: 'Corner static flared' });
+      if (getGangTreatyStatus(g1, g2.id) === 'neutral') {
+        setGangTreaty(g1, g2, 'beef', state.turn);
+      }
       g1.lastMove = `Static flaring with ${g2.name}.`;
     } else if (curStatus === 'beef' && rng() < (g1.aggression ?? 0.55) * 0.48) {
-      setGangTreaty(g1, g2, 'blood', state.turn);
-      g1.relations[g2.id] = clamp((g1.relations[g2.id] ?? -30) - 30, -100, 100);
-      g2.relations[g1.id] = g1.relations[g2.id];
+      const nextScore = clamp(Math.min(getPairTreaty(g1, g2.id).score - 30, -75), -100, -72);
+      setPairTreaty(g1, g2, 'blood', state.turn, { score: nextScore, disrespect: 85, reason: 'Talks collapsed into blood war' });
       g1.lastMove = `Blood war with ${g2.name}!`;
       g2.lastMove = `Blood war with ${g1.name}!`;
       recordPoliticsEvent(state, {
@@ -416,7 +512,7 @@ export function tickLivingGangWars(
     const rankedTargets = [...candidateAdj].sort((a, b) => getTurfValueScore(b) - getTurfValueScore(a));
     const topPool = rankedTargets.slice(0, Math.min(4, rankedTargets.length));
     const target = pick(topPool, rng);
-    const prevGang = target.gangId ? state.gangs.find((g) => g.id === target.gangId) : null;
+    const prevGang = target.gangId ? state.gangs.find((g) => g.id === target.gangId && g.isActive) : null;
 
     if (prevGang) {
       const treaty = getGangTreatyStatus(actor, prevGang.id);
@@ -426,12 +522,15 @@ export function tickLivingGangWars(
         return;
       }
 
-      const rel = (actor.relations?.[prevGang.id] ?? -15) - Math.round(rng() * 7 * (actor.aggression ?? 0.6));
-      if (!actor.relations) actor.relations = {};
-      actor.relations[prevGang.id] = clamp(rel, -100, 100);
+      const relDelta = -Math.round(rng() * 7 * (actor.aggression ?? 0.6));
+      if (relDelta !== 0) {
+        shiftPairRelation(actor, prevGang, relDelta, state.turn, { reason: 'Border pressure' });
+      }
+      const rel = getPairTreaty(actor, prevGang.id).score;
 
       // Cavalry Convoy roll if at blood war / high treasury / intense beef
-      const isCavalry = (treaty === 'blood' || treaty === 'war' || rel <= -45) && (actor.treasury ?? 0) >= 1100 && actor.heat < 74 && rng() < 0.42;
+      const updatedTreaty = getGangTreatyStatus(actor, prevGang.id);
+      const isCavalry = (updatedTreaty === 'blood' || updatedTreaty === 'war' || rel <= -45) && (actor.treasury ?? 0) >= 1100 && actor.heat < 74 && rng() < 0.42;
       if (isCavalry) {
         actor.cavalryActive = true;
         actor.treasury = Math.max(0, actor.treasury - 280);

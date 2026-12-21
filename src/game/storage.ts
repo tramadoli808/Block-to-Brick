@@ -129,18 +129,48 @@ export function loadSavedGameWithFactory(
       pois: Array.isArray(parsed.pois) && parsed.pois.length > 0 ? parsed.pois : base.pois,
       roads: Array.isArray(parsed.roads) && parsed.roads.length > 0 ? parsed.roads : base.roads,
       city: { ...base.city, ...(parsed.city ?? {}), gridSize: parsed.city?.gridSize ?? GRID_SIZE },
-      settings: { ...defaultSettings(), ...(parsed.settings ?? {}) },
-      gangs: (parsed.gangs ?? base.gangs).map((g, i) => ({
-        ...DEFAULT_GANGS[i % DEFAULT_GANGS.length],
-        ...g,
-        initiationType: g.initiationType ?? DEFAULT_GANGS[i % DEFAULT_GANGS.length].initiationType,
-        treasury: g.treasury ?? 1800,
-        aggression: g.aggression ?? 0.55,
-        cohesion: g.cohesion ?? 0.8,
-        relations: g.relations ?? {},
-        treaties: g.treaties ?? {},
-        shotCallerTurnsDown: g.shotCallerTurnsDown ?? 0,
-      })),
+      settings: {
+        ...defaultSettings(),
+        ...(parsed.settings ?? {}),
+        radio: {
+          ...defaultSettings().radio!,
+          ...(parsed.settings?.radio ?? {}),
+        },
+      },
+      gangs: (parsed.gangs ?? base.gangs).map((g, i) => {
+        const rawLeaders = Array.isArray(g.leaders) ? g.leaders : [];
+        const rawFallen = Array.isArray(g.fallenLeaders) ? [...g.fallenLeaders] : [];
+        const fallenKeys = new Set(rawFallen.map((l) => l.name.trim().toLowerCase()));
+        const activeLeaders = rawLeaders.filter((l) => {
+          if (l.status === 'dead') {
+            const k = l.name.trim().toLowerCase();
+            if (!fallenKeys.has(k)) {
+              rawFallen.push(l);
+              fallenKeys.add(k);
+            }
+            return false;
+          }
+          return true;
+        });
+        const cleanLeaderName =
+          g.leaderName && fallenKeys.has(g.leaderName.trim().toLowerCase()) ? '' : g.leaderName;
+        return {
+          ...DEFAULT_GANGS[i % DEFAULT_GANGS.length],
+          ...g,
+          leaderName: cleanLeaderName,
+          leaders: activeLeaders,
+          initiationType: g.initiationType ?? DEFAULT_GANGS[i % DEFAULT_GANGS.length].initiationType,
+          treasury: g.treasury ?? 1800,
+          aggression: g.aggression ?? 0.55,
+          cohesion: g.cohesion ?? 0.8,
+          relations: g.relations ?? {},
+          treaties: g.treaties ?? {},
+          shotCallerTurnsDown: g.shotCallerTurnsDown ?? 0,
+          fallenLeaders: rawFallen,
+          leaderVacancyUntilTurn: g.leaderVacancyUntilTurn ?? 0,
+          leaderDeaths: g.leaderDeaths ?? 0,
+        };
+      }),
       player: {
         ...base.player,
         ...parsed.player,
@@ -161,12 +191,18 @@ export function loadSavedGameWithFactory(
             }
           : defaultBodyState(),
         injuries: Array.isArray(parsed.player.injuries) ? parsed.player.injuries : [],
-        weapons: (parsed.player.weapons ?? []).map((w) => ({ ...w, durability: w.durability ?? 100 })),
+        weapons: (parsed.player.weapons ?? []).map((w) => ({
+          ...w,
+          durability: w.durability ?? 100,
+          hot: Boolean(w.hot),
+          hotCount: w.hotCount ?? 0,
+        })),
         vehicles: (parsed.player.vehicles ?? []).map((v) => ({
           ...v,
           condition: v.condition ?? 100,
           tuneLevel: v.tuneLevel ?? 0,
           impounded: v.impounded ?? false,
+          hot: Boolean(v.hot),
         })),
         carryWeaponId: parsed.player.carryWeaponId ?? null,
         activeVehicleId: parsed.player.activeVehicleId ?? null,
@@ -193,6 +229,7 @@ export function loadSavedGameWithFactory(
       graveyard: parsed.graveyard ?? [],
       memorials: parsed.memorials ?? [],
       properties: parsed.properties ?? [],
+      rackets: Array.isArray(parsed.rackets) ? parsed.rackets : [],
       gangPoliticsLog: Array.isArray(parsed.gangPoliticsLog) ? parsed.gangPoliticsLog : [],
       eventCooldowns: parsed.eventCooldowns ?? {},
       turnActions: parsed.turnActions ? { ...parsed.turnActions } : {},

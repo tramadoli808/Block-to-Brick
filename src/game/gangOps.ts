@@ -1,8 +1,18 @@
 import { getPerceptionBonus } from './bodyAndEncounters';
 import { NATURAL_HAIR_COLORS, STREET_RANKS } from './data';
-import { getPairTreaty, mergeFactions, setPairTreaty } from './gangPolitics';
+import { markActiveVehicleHot, markCarryWeaponHot } from './economy';
+import {
+  eliminateGangLeader,
+  getPairTreaty,
+  getRankLabel,
+  getUsedGangNames,
+  isFallenLeaderName,
+  mergeFactions,
+  setPairTreaty,
+  syncGangLeadersFromNpcs,
+} from './gangPolitics';
 import { recordPlayerCrime } from './prisonAndCourt';
-import type { GangId, GangMission, Gender, Npc, NpcGroup, GameState } from './types';
+import type { GameState, Gang, GangId, GangMission, Gender, Npc, NpcGroup, RacketRecord, Tile } from './types';
 
 import { canUseTurnAction, clamp, cloneGameState, pick, recordTurnAction, uid } from './utils';
 
@@ -33,16 +43,24 @@ export function ensureGangRoster(prev: GameState, createNpcFn: CreateNpcFn, minM
   const homeTile = turfTiles[0]?.id ?? next.player.homeTileId;
 
   const roles: Array<{ role: string; rank: number; ageMin: number; ageMax: number }> = [
-    { role: `${gang.tag} Shot Caller`, rank: 4, ageMin: 30, ageMax: 48 },
-    { role: `${gang.tag} Lieutenant`, rank: 3, ageMin: 24, ageMax: 37 },
-    { role: `${gang.tag} Enforcer`, rank: 3, ageMin: 22, ageMax: 34 },
-    { role: `${gang.tag} Soldier`, rank: 2, ageMin: 19, ageMax: 29 },
-    { role: `${gang.tag} Lookout`, rank: 1, ageMin: 18, ageMax: 24 },
-    { role: `${gang.tag} Runner`, rank: 1, ageMin: 18, ageMax: 23 },
+    { role: `${gang.tag} ${getRankLabel(gang, 4)}`, rank: 4, ageMin: 26, ageMax: 40 },
+    { role: `${gang.tag} ${getRankLabel(gang, 3)}`, rank: 3, ageMin: 23, ageMax: 35 },
+    { role: `${gang.tag} ${getRankLabel(gang, 3)}`, rank: 3, ageMin: 22, ageMax: 34 },
+    { role: `${gang.tag} ${getRankLabel(gang, 2)}`, rank: 2, ageMin: 19, ageMax: 29 },
+    { role: `${gang.tag} ${getRankLabel(gang, 1)}`, rank: 1, ageMin: 18, ageMax: 24 },
+    { role: `${gang.tag} ${getRankLabel(gang, 1)}`, rank: 1, ageMin: 18, ageMax: 23 },
   ];
 
-  // Ensure leader exists in npcs if possible
-  const hasLeader = next.npcs.some((n) => n.alive && n.gangId === gId && n.name === gang.leaderName);
+  // Never resurrect a fallen or empty leader name
+  const canSeedLeaderName =
+    Boolean(gang.leaderName) &&
+    gang.leaderName !== next.player.name &&
+    !isFallenLeaderName(next, gang, gang.leaderName) &&
+    (gang.leaderDeaths ?? 0) === 0;
+  const hasLeader =
+    !canSeedLeaderName ||
+    next.npcs.some((n) => n.alive && n.gangId === gId && n.name.trim().toLowerCase() === gang.leaderName.trim().toLowerCase());
+  const usedNames = getUsedGangNames(next, gang);
   let needed = minMembers - next.npcs.filter((n) => n.alive && n.gangId === gId).length;
   let i = 0;
   while (needed > 0 && i < roles.length) {
@@ -52,24 +70,34 @@ export function ensureGangRoster(prev: GameState, createNpcFn: CreateNpcFn, minM
     const tile = turfTiles.length > 0 ? pick(turfTiles, rng).id : homeTile;
     const age = template.ageMin + Math.floor(rng() * (template.ageMax - template.ageMin));
     const useLeaderName = !hasLeader && i === 1;
-    const npc = createNpcFn(
-      uid('crew'),
-      template.role,
-      'crew',
-      gId,
-      tile,
-      age,
-      10 + Math.floor(rng() * 24),
-      rng,
-      {
-        gender: g,
-        crewRank: template.rank,
-        hairColor: pick(NATURAL_HAIR_COLORS, rng),
-        goldChain: template.rank >= 3 || rng() < 0.35,
-        ...(useLeaderName ? { name: gang.leaderName } : {}),
+    let npc: Npc | null = null;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const candidate = createNpcFn(
+        uid('crew'),
+        useLeaderName ? `${gang.tag} ${getRankLabel(gang, 5)}` : template.role,
+        'crew',
+        gId,
+        tile,
+        age,
+        10 + Math.floor(rng() * 24),
+        rng,
+        {
+          gender: g,
+          crewRank: useLeaderName ? 5 : template.rank,
+          hairColor: pick(NATURAL_HAIR_COLORS, rng),
+          goldChain: template.rank >= 3 || rng() < 0.35,
+          ...(useLeaderName ? { name: gang.leaderName } : {}),
+        }
+      );
+      if (useLeaderName || !usedNames.has(candidate.name.trim().toLowerCase())) {
+        npc = candidate;
+        break;
       }
-    );
-    next.npcs.unshift(npc);
+    }
+    if (npc) {
+      next.npcs.unshift(npc);
+      usedNames.add(npc.name.trim().toLowerCase());
+    }
     needed -= 1;
   }
 
@@ -79,6 +107,7 @@ export function ensureGangRoster(prev: GameState, createNpcFn: CreateNpcFn, minM
 export function meetNewGangMember(prev: GameState, createNpcFn: CreateNpcFn): { state: GameState; ok: boolean; msg: string } {
   const gId = prev.player.gangId;
   if (!gId) return { state: prev, ok: false, msg: 'Join a gang first.' };
+  if (prev.prison) return { state: prev, ok: false, msg: 'Meet crew members outside County.' };
   if (!canUseTurnAction(prev, 'gang:meet_member', 1)) {
     return { state: prev, ok: false, msg: 'Already linked up with a crew member this month.' };
   }
@@ -90,13 +119,24 @@ export function meetNewGangMember(prev: GameState, createNpcFn: CreateNpcFn): { 
   const turfTiles = next.tiles.filter((t) => !t.isRoad && t.gangId === gId);
   const tile = turfTiles.length > 0 ? pick(turfTiles, rng).id : next.player.homeTileId;
   const g: Gender = rng() < 0.65 ? 'man' : rng() < 0.92 ? 'woman' : 'non-binary';
-  const role = pick([`${gang.tag} Soldier`, `${gang.tag} Runner`, `${gang.tag} Lookout`, `${gang.tag} Plug`], rng);
-  const npc = createNpcFn(uid('crew'), role, 'crew', gId, tile, 18 + Math.floor(rng() * 14), 16, rng, {
-    gender: g,
-    crewRank: 1 + Math.floor(rng() * 2),
-    hairColor: pick(NATURAL_HAIR_COLORS, rng),
-    goldChain: rng() < 0.3,
-  });
+  const startRank = 1 + Math.floor(rng() * 2);
+  const role = `${gang.tag} ${getRankLabel(gang, startRank)}`;
+  const usedNames = getUsedGangNames(next, gang);
+  let npc: Npc | null = null;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const candidate = createNpcFn(uid('crew'), role, 'crew', gId, tile, 18 + Math.floor(rng() * 14), 16, rng, {
+      gender: g,
+      crewRank: startRank,
+      hairColor: pick(NATURAL_HAIR_COLORS, rng),
+      goldChain: rng() < 0.3,
+    });
+    if (!usedNames.has(candidate.name.trim().toLowerCase())) {
+      npc = candidate;
+      break;
+    }
+    if (attempt === 7) npc = candidate;
+  }
+  if (!npc) return { state: prev, ok: false, msg: 'No one around to link with.' };
   next.npcs.unshift(npc);
   next.feed.unshift({
     id: uid('f'),
@@ -180,6 +220,10 @@ export type GangOpId =
   | 'request_mission'
   | 'execute_mission'
   | 'hit_turf'
+  | 'claim_block'
+  | 'boss_hit'
+  | 'crew_boss_hit'
+  | 'squad_shakedown'
   | 'collect_cut'
   | 'donate_treasury'
   | 'cool_heat'
@@ -193,17 +237,67 @@ export type GangOpId =
   | 'call_cavalry'
   | 'kick_member';
 
+export function isClaimableOpenTile(t: Tile): boolean {
+  return Boolean(
+    !t.isRoad &&
+      !t.isWater &&
+      t.isWalkable &&
+      !t.gangId &&
+      !t.turfOwnerId &&
+      t.zone !== 'suburbs' &&
+      t.zone !== 'park' &&
+      t.landmark !== 'precinct' &&
+      t.landmark !== 'courthouse' &&
+      t.landmark !== 'bank' &&
+      t.landmark !== 'park' &&
+      t.landmark !== 'transit_hub' &&
+      t.landmark !== 'clinic'
+  );
+}
+
+export function getDiplomacyAccess(
+  state: GameState,
+  gang: Gang
+): {
+  isBoss: boolean;
+  canDiplo: boolean;
+  canBloodWar: boolean;
+  requiredRankLabel: string;
+  rankIndex: number;
+} {
+  const rankIndex = state.player.streetRankIndex ?? 0;
+  const isBoss = gang.leaderName === state.player.name;
+  const canDiplo = isBoss || rankIndex >= 4;
+  const canBloodWar = isBoss;
+  return {
+    isBoss,
+    canDiplo,
+    canBloodWar,
+    requiredRankLabel: STREET_RANKS[4]?.title ?? 'Lieutenant',
+    rankIndex,
+  };
+}
+
 export function runGangOperation(
   prev: GameState,
   op: GangOpId,
   targetGangId?: GangId,
-  targetNpcId?: string
+  targetNpcId?: string,
+  targetTileId?: string
 ): { state: GameState; ok: boolean; msg: string } {
   const gId = prev.player.gangId;
   if (!gId) return { state: prev, ok: false, msg: 'Join a gang first.' };
   if (prev.prison) return { state: prev, ok: false, msg: 'Handle street gang ops outside county.' };
 
-  const next = cloneGameState(prev);
+  const mutatesTiles =
+    op === 'hit_turf' ||
+    op === 'order_crew_hit' ||
+    op === 'claim_block' ||
+    op === 'execute_mission' ||
+    op === 'merge_set' ||
+    op === 'boss_hit' ||
+    op === 'crew_boss_hit';
+  const next = cloneGameState(prev, mutatesTiles ? { tiles: true } : undefined);
   const p = next.player;
   const gang = next.gangs.find((g) => g.id === gId);
   if (!gang) return { state: prev, ok: false, msg: 'Crew not found.' };
@@ -219,7 +313,7 @@ export function runGangOperation(
     if (leader) leader.bond = clamp(leader.bond + delta, -100, 100);
   };
 
-  if (op === 'order_crew_hit' || op === 'call_cavalry' || op === 'kick_member') {
+  if (op === 'order_crew_hit' || op === 'call_cavalry' || op === 'kick_member' || op === 'crew_boss_hit' || op === 'squad_shakedown') {
     if (gang.leaderName !== p.name) {
       return { state: prev, ok: false, msg: 'Shot Caller seat required.' };
     }
@@ -246,10 +340,16 @@ export function runGangOperation(
           t.landmark !== 'transit_hub'
       );
       const rivalTiles = allRivalTiles.filter((t) => {
-        const tr = t.gangId ? getPairTreaty(gang, t.gangId).status : 'neutral';
+        const rg = next.gangs.find((g) => g.id === t.gangId && g.isActive);
+        if (!rg) return false;
+        const tr = getPairTreaty(gang, rg.id).status;
         return tr !== 'truce' && tr !== 'ceasefire' && tr !== 'alliance' && tr !== 'allied';
       });
-      const target = rivalTiles.length > 0 ? pick(rivalTiles, rng) : null;
+      const targetedTile = targetTileId ? rivalTiles.find((t) => t.id === targetTileId) : null;
+      const gangScoped = targetGangId ? rivalTiles.filter((t) => t.gangId === targetGangId) : [];
+      const target =
+        targetedTile ??
+        (gangScoped.length > 0 ? pick(gangScoped, rng) : rivalTiles.length > 0 ? pick(rivalTiles, rng) : null);
       if (!target) {
         return {
           state: prev,
@@ -322,6 +422,145 @@ export function runGangOperation(
       return { state: next, ok: false, msg: `Crew hit failed on ${target.label}!` };
     }
 
+    if (op === 'crew_boss_hit') {
+      if (!canUseTurnAction(prev, 'gang:boss_hit', 1)) {
+        return { state: prev, ok: false, msg: 'Already authorized a leadership hit this month.' };
+      }
+      const rival = next.gangs.find((g) => g.id === targetGangId && g.id !== gId && g.isActive);
+      if (!rival) return { state: prev, ok: false, msg: 'Select an active rival gang first.' };
+      const freeCrew = next.npcs.filter((n) => n.alive && !n.inPrison && n.gangId === gId);
+      if (freeCrew.length < 2) {
+        return { state: prev, ok: false, msg: 'Need at least 2 active soldiers outside County.' };
+      }
+      if ((gang.treasury ?? 0) < 220) {
+        return { state: prev, ok: false, msg: 'Crew treasury needs $220 for a boss hit squad.' };
+      }
+      const bossNpc =
+        (targetNpcId ? next.npcs.find((n) => n.id === targetNpcId && n.alive && n.gangId === rival.id) : null) ??
+        next.npcs.find((n) => n.alive && n.gangId === rival.id && n.name === rival.leaderName) ??
+        next.npcs.filter((n) => n.alive && n.gangId === rival.id).sort((a, b) => b.crewRank - a.crewRank)[0] ??
+        null;
+      const bossLabel = bossNpc?.name ?? (rival.leaderName || `${rival.tag} leadership`);
+      if (!bossNpc && !rival.leaderName) {
+        return { state: prev, ok: false, msg: `${rival.name} has no active leader to hit right now.` };
+      }
+      recordTurnAction(next, 'gang:boss_hit');
+      gang.treasury = Math.max(0, (gang.treasury ?? 0) - 220);
+      const pointMan = pick(freeCrew, rng);
+      const odds = clamp(0.36 + freeCrew.length * 0.06 + (gang.cavalryActive ? 0.1 : 0) + streetBonus * 0.6, 0.25, 0.84);
+      setPairTreaty(gang, rival, 'blood', next.turn, { score: -92, disrespect: 96, reason: 'Ordered leadership hit' });
+      rival.grudge = 'blood';
+      rival.relation = clamp(rival.relation - 45, -100, 100);
+      if (rng() < odds) {
+        const elim = eliminateGangLeader(next, rival, bossNpc ?? bossLabel, `Assassinated by ${gang.name} hit squad.`);
+        const turfTile = next.tiles.find((t) => !t.isRoad && t.gangId === rival.id);
+        if (turfTile) {
+          next.memorials.push({
+            id: uid('mur'),
+            name: elim.name,
+            tileId: turfTile.id,
+            col: turfTile.col,
+            row: turfTile.row,
+            yearDied: next.timeline_year,
+            cause: `Hit ordered by ${gang.name}`,
+            rank: bossNpc?.role ?? `${rival.tag} Shot Caller`,
+          });
+        }
+        p.clout += elim.wasBoss ? 28 : 16;
+        gang.heat = clamp(gang.heat + 22, 0, 100);
+        gang.strength = clamp(gang.strength + 8, 10, 100);
+        next.banners.unshift({
+          id: uid('bn'),
+          title: elim.wipedOut ? `${rival.tag} Wiped Out!` : `${rival.tag} Boss Eliminated`,
+          detail: `${pointMan.name} & crew removed ${elim.name}.`,
+          tone: 'purple',
+        });
+        next.feed.unshift({
+          id: uid('f'),
+          turn: next.turn,
+          month: next.month,
+          year: next.timeline_year,
+          category: 'conflict',
+          location: turfTile?.label ?? `${rival.name} Turf`,
+          title: `Crew Hit Eliminated ${elim.name}`,
+          body: `${pointMan.name} led ${gang.tag} shooters on ${rival.name}'s top seat.${elim.wipedOut ? ` ${rival.name} collapsed off the map!` : ` ${rival.tag} is reeling in a power vacuum.`}`,
+          speakerName: pointMan.name,
+          speakerId: pointMan.id,
+          deltas: [
+            { label: `${rival.tag} -lead`, tone: 'purple' },
+            { label: `+$0 (-$220 box)`, tone: 'neg' },
+            { label: '+28 clout', tone: 'gold' },
+          ],
+        });
+        return {
+          state: next,
+          ok: true,
+          msg: elim.wipedOut ? `${elim.name} eliminated — ${rival.name} wiped out!` : `${elim.name} permanently eliminated from ${rival.tag}.`,
+        };
+      }
+      gang.heat = clamp(gang.heat + 20, 0, 100);
+      pointMan.bruises = Math.min(3, pointMan.bruises + 2);
+      if (rng() < 0.45) {
+        pointMan.inPrison = true;
+        pointMan.prisonMonths = 5 + Math.floor(rng() * 6);
+      }
+      next.feed.unshift({
+        id: uid('f'),
+        turn: next.turn,
+        month: next.month,
+        year: next.timeline_year,
+        category: 'conflict',
+        location: `${rival.name} Turf`,
+        title: `Boss Hit Missed (${bossLabel})`,
+        body: `${rival.name}'s security spotted ${pointMan.name} early. Blood war is officially lit.`,
+        speakerName: pointMan.name,
+        speakerId: pointMan.id,
+        deltas: [{ label: '-$220 box', tone: 'neg' }, { label: 'blood war', tone: 'heat' }],
+      });
+      return { state: next, ok: false, msg: `Boss hit on ${bossLabel} missed — blood war started!` };
+    }
+
+    if (op === 'squad_shakedown') {
+      if (!canUseTurnAction(prev, 'gang:squad_shakedown', 1)) {
+        return { state: prev, ok: false, msg: 'Already sent a shakedown squad this month.' };
+      }
+      const rival = next.gangs.find((g) => g.id === targetGangId && g.id !== gId && g.isActive);
+      if (!rival) return { state: prev, ok: false, msg: 'Select an active rival gang to shake down.' };
+      const freeCrew = next.npcs.filter((n) => n.alive && !n.inPrison && n.gangId === gId);
+      if (freeCrew.length < 1) return { state: prev, ok: false, msg: 'Need at least 1 active crew member.' };
+      recordTurnAction(next, 'gang:squad_shakedown');
+      const rivalTurf = next.tiles.filter((t) => !t.isRoad && t.gangId === rival.id);
+      const haul = 140 + Math.min(220, rivalTurf.length * 28) + Math.floor(rng() * 90);
+      const boxCut = Math.round(haul * 0.55);
+      const playerCut = haul - boxCut;
+      gang.treasury = (gang.treasury ?? 0) + boxCut;
+      p.cash += playerCut;
+      p.peakCash = Math.max(p.peakCash, p.cash + p.bank);
+      p.clout += 10;
+      p.heat = clamp(p.heat + 12, 0, 100);
+      gang.heat = clamp(gang.heat + 12, 0, 100);
+      const curTr = getPairTreaty(gang, rival.id);
+      const nextScore = clamp(curTr.score - 16, -100, 100);
+      const nextStatus = curTr.status === 'blood' || nextScore <= -72 ? 'blood' : 'beef';
+      setPairTreaty(gang, rival, nextStatus, next.turn, {
+        score: nextScore,
+        disrespect: clamp(curTr.disrespect + 22, 0, 100),
+        reason: 'Corner shakedown tax',
+      });
+      next.feed.unshift({
+        id: uid('f'),
+        turn: next.turn,
+        month: next.month,
+        year: next.timeline_year,
+        category: 'gang',
+        location: rivalTurf[0]?.label ?? `${rival.name} Strip`,
+        title: `Shook Down ${rival.tag} Corners`,
+        body: `Your crew taxed ${rival.name}'s border strip for $${haul} without burning a full blood war.`,
+        deltas: [{ label: `+$${playerCut} cash`, tone: 'pos' }, { label: `+$${boxCut} box`, tone: 'gold' }, { label: '+22 disresp', tone: 'heat' }],
+      });
+      return { state: next, ok: true, msg: `Collected $${haul} shakedown tax from ${rival.tag}!` };
+    }
+
     if (op === 'call_cavalry') {
       if (gang.cavalryActive) {
         return { state: prev, ok: false, msg: 'Cavalry convoy is already mobilized!' };
@@ -360,10 +599,12 @@ export function runGangOperation(
     target.gangId = null;
     target.group = 'homie';
     target.crewRank = 0;
+    target.role = `Ex-${gang.tag} Member`;
     target.bond = clamp(target.bond - 40, -100, 100);
     target.grudge = 'beef';
     target.grudgeScore = clamp(Math.max(target.grudgeScore ?? 0, 55), 0, 100);
     gang.cohesion = clamp((gang.cohesion ?? 0.8) - 0.05, 0.2, 1);
+    syncGangLeadersFromNpcs(next, gang, rng);
     next.feed.unshift({
       id: uid('f'),
       turn: next.turn,
@@ -483,6 +724,138 @@ export function runGangOperation(
     return { state: next, ok: false, msg: `Mission failed (-${dmg} HP).` };
   }
 
+  if (op === 'claim_block') {
+    if (!canUseTurnAction(prev, 'gang:claim_block', 1)) {
+      return { state: prev, ok: false, msg: 'Already claimed an open block this month.' };
+    }
+    const fee = 60;
+    if (p.cash + p.bank < fee) {
+      return { state: prev, ok: false, msg: `Need $${fee} for paint, lookout fees, and corner buy-in.` };
+    }
+    const openTiles = next.tiles.filter(isClaimableOpenTile);
+    const targeted = targetTileId ? openTiles.find((t) => t.id === targetTileId) : null;
+    if (targetTileId && !targeted) {
+      return { state: prev, ok: false, msg: 'That block cannot be claimed (civic, water, or already held).' };
+    }
+    const ownTiles = next.tiles.filter((t) => !t.isRoad && t.gangId === gId);
+    const adjacentOpen = openTiles.filter((t) =>
+      ownTiles.some((o) => Math.abs(t.col - o.col) + Math.abs(t.row - o.row) <= 2)
+    );
+    const target = targeted ?? (adjacentOpen.length > 0 ? pick(adjacentOpen, rng) : openTiles.length > 0 ? pick(openTiles, rng) : null);
+    if (!target) {
+      return { state: prev, ok: false, msg: 'No unclaimed blocks left on the map!' };
+    }
+    recordTurnAction(next, 'gang:claim_block');
+    const fromBank = Math.min(p.bank, fee);
+    p.bank -= fromBank;
+    p.cash -= fee - fromBank;
+    target.gangId = gId;
+    target.turfOwnerId = gId;
+    target.hasGraffiti = true;
+    gang.strength = clamp(gang.strength + 3, 10, 100);
+    gang.treasury = (gang.treasury ?? 0) + 120;
+    p.clout += 12;
+    p.heat = clamp(p.heat + 8, 0, 100);
+    boostLeaderBond(8);
+    next.banners.unshift({ id: uid('bn'), title: `Claimed ${target.label}`, detail: `Expanded ${gang.tag} turf!`, tone: 'purple' });
+    next.feed.unshift({
+      id: uid('f'),
+      turn: next.turn,
+      month: next.month,
+      year: next.timeline_year,
+      category: 'gang',
+      location: target.label,
+      title: `Claimed Open Block: ${target.label}`,
+      body: `Put ${gang.tag} paint up on ${target.label} and posted lookouts along the avenue.`,
+      deltas: [{ label: `${gang.tag} +1 block`, tone: 'purple' }, { label: `-$${fee}`, tone: 'neg' }, { label: '+12 clout', tone: 'gold' }],
+    });
+    return { state: next, ok: true, msg: `Claimed ${target.label} for ${gang.name}!` };
+  }
+
+  if (op === 'boss_hit') {
+    if (!canUseTurnAction(prev, 'gang:boss_hit', 1)) {
+      return { state: prev, ok: false, msg: 'Already attempted a boss hit this month.' };
+    }
+    const rival = next.gangs.find((g) => g.id === targetGangId && g.id !== gId && g.isActive);
+    if (!rival) return { state: prev, ok: false, msg: 'Select an active rival gang.' };
+    const bossNpc =
+      (targetNpcId ? next.npcs.find((n) => n.id === targetNpcId && n.alive && n.gangId === rival.id) : null) ??
+      next.npcs.find((n) => n.alive && n.gangId === rival.id && n.name === rival.leaderName) ??
+      next.npcs.filter((n) => n.alive && n.gangId === rival.id).sort((a, b) => b.crewRank - a.crewRank)[0] ??
+      null;
+    const bossLabel = bossNpc?.name ?? (rival.leaderName || '');
+    if (!bossLabel) return { state: prev, ok: false, msg: `${rival.name} has no active boss right now.` };
+    recordTurnAction(next, 'gang:boss_hit');
+    p.karma = clamp((p.karma ?? 0) - 24, -100, 100);
+    recordPlayerCrime(p, 'murder');
+    if (carry && carry.kind !== 'melee') markCarryWeaponHot(next, 2);
+    markActiveVehicleHot(next);
+    setPairTreaty(gang, rival, 'blood', next.turn, { score: -95, disrespect: 98, reason: 'Player hit rival leadership' });
+    rival.grudge = 'blood';
+    rival.relation = clamp(rival.relation - 50, -100, 100);
+    const odds = clamp(0.32 + perc.fightBonus + wepBoost + streetBonus + allies * 0.05 + p.streetRankIndex * 0.04, 0.18, 0.85);
+    if (rng() < odds) {
+      const elim = eliminateGangLeader(next, rival, bossNpc ?? bossLabel, `Killed by ${p.name} in a targeted hit.`);
+      const turfTile = next.tiles.find((t) => !t.isRoad && t.gangId === rival.id);
+      if (turfTile) {
+        next.memorials.push({
+          id: uid('mur'),
+          name: elim.name,
+          tileId: turfTile.id,
+          col: turfTile.col,
+          row: turfTile.row,
+          yearDied: next.timeline_year,
+          cause: `Killed by ${p.name}`,
+          rank: bossNpc?.role ?? `${rival.tag} Shot Caller`,
+        });
+      }
+      p.kills += 1;
+      p.clout += elim.wasBoss ? 34 : 18;
+      p.heat = clamp(p.heat + 34, 0, 100);
+      boostLeaderBond(16);
+      next.banners.unshift({
+        id: uid('bn'),
+        title: elim.wipedOut ? `${rival.tag} Wiped Out!` : `${rival.tag} Boss Down`,
+        detail: `${elim.name} permanently eliminated.`,
+        tone: 'brick',
+      });
+      next.feed.unshift({
+        id: uid('f'),
+        turn: next.turn,
+        month: next.month,
+        year: next.timeline_year,
+        category: 'conflict',
+        location: turfTile?.label ?? `${rival.name} Turf`,
+        title: `Eliminated ${elim.name} (${rival.tag})`,
+        body: elim.wipedOut
+          ? `Dropped ${elim.name} and broke the back of ${rival.name} — their banner is off the map.`
+          : `Dropped ${elim.name} permanently. ${rival.name} dropped into a leadership vacuum.`,
+        deltas: [{ label: `${rival.tag} boss wiped`, tone: 'purple' }, { label: '+34 clout', tone: 'gold' }, { label: '+34 heat', tone: 'heat' }],
+      });
+      return {
+        state: next,
+        ok: true,
+        msg: elim.wipedOut ? `Eliminated ${elim.name} and wiped out ${rival.name}!` : `Permanently eliminated ${elim.name} from ${rival.tag}.`,
+      };
+    }
+    const dmg = 22 + Math.floor(rng() * 18);
+    p.hp = clamp(p.hp - dmg, 1, p.maxHp);
+    p.heat = clamp(p.heat + 32, 0, 100);
+    p.bruises = Math.min(3, p.bruises + 2);
+    next.feed.unshift({
+      id: uid('f'),
+      turn: next.turn,
+      month: next.month,
+      year: next.timeline_year,
+      category: 'conflict',
+      location: `${rival.name} Turf`,
+      title: `Boss Hit Failed on ${bossLabel}`,
+      body: `Security returned heavy fire and drove you off the block. ${rival.name} is on sight.`,
+      deltas: [{ label: `-${dmg} hp`, tone: 'neg' }, { label: '+32 heat', tone: 'heat' }],
+    });
+    return { state: next, ok: false, msg: `Boss hit failed on ${bossLabel} (-${dmg} HP).` };
+  }
+
   if (op === 'hit_turf') {
     if (!canUseTurnAction(prev, 'gang:hit_turf', 1)) {
       return { state: prev, ok: false, msg: 'Already ran a turf hit this month.' };
@@ -501,10 +874,16 @@ export function runGangOperation(
         t.landmark !== 'transit_hub'
     );
     const rivals = allRivals.filter((t) => {
-      const tr = t.gangId ? getPairTreaty(gang, t.gangId).status : 'neutral';
+      const rg = next.gangs.find((g) => g.id === t.gangId && g.isActive);
+      if (!rg) return false;
+      const tr = getPairTreaty(gang, rg.id).status;
       return tr !== 'truce' && tr !== 'ceasefire' && tr !== 'alliance' && tr !== 'allied';
     });
-    const target = rivals.length > 0 ? pick(rivals, rng) : null;
+    const targetedTile = targetTileId ? rivals.find((t) => t.id === targetTileId) : null;
+    const gangScoped = targetGangId ? rivals.filter((t) => t.gangId === targetGangId) : [];
+    const target =
+      targetedTile ??
+      (gangScoped.length > 0 ? pick(gangScoped, rng) : rivals.length > 0 ? pick(rivals, rng) : null);
     if (!target) {
       return {
         state: prev,
@@ -513,6 +892,8 @@ export function runGangOperation(
       };
     }
     recordTurnAction(next, 'gang:hit_turf');
+    if (carry && carry.kind !== 'melee') markCarryWeaponHot(next, 1);
+    markActiveVehicleHot(next);
     const rival = next.gangs.find((g) => g.id === target.gangId);
     const winChance = clamp(0.42 + perc.fightBonus + wepBoost + streetBonus + allies * 0.06 + (p.streetRankIndex * 0.04), 0.28, 0.9);
     if (rng() < winChance) {
@@ -551,6 +932,11 @@ export function runGangOperation(
     p.hp = clamp(p.hp - dmg, 1, p.maxHp);
     p.bruises = Math.min(3, p.bruises + 1);
     p.heat = clamp(p.heat + 20, 0, 100);
+    if (rival) {
+      rival.grudge = 'beef';
+      rival.relation = clamp(rival.relation - 14, -100, 100);
+      setPairTreaty(gang, rival, 'beef', next.turn, { disrespect: 25, reason: 'Failed hit on rival block' });
+    }
     next.feed.unshift({
       id: uid('f'),
       turn: next.turn,
@@ -692,6 +1078,24 @@ export function runGangOperation(
   ) {
     const other = next.gangs.find((g) => g.id === targetGangId && g.isActive);
     if (!other) return { state: prev, ok: false, msg: 'Target gang not found.' };
+    const diploAccess = getDiplomacyAccess(prev, gang);
+    if (!diploAccess.canDiplo) {
+      return {
+        state: prev,
+        ok: false,
+        msg: `${diploAccess.requiredRankLabel} rank (Rank 4+) or Shot Caller seat required for Street Diplomacy.`,
+      };
+    }
+    if ((op === 'declare_blood' || op === 'merge_set') && !diploAccess.canBloodWar) {
+      return {
+        state: prev,
+        ok: false,
+        msg:
+          op === 'merge_set'
+            ? 'Shot Caller seat required to merge factions.'
+            : 'Shot Caller seat required to declare Blood War.',
+      };
+    }
     if (!canUseTurnAction(prev, `gang:diplo:${other.id}`, 1)) {
       return { state: prev, ok: false, msg: `Already shifted diplomacy with ${other.tag} this month.` };
     }
@@ -826,3 +1230,130 @@ export function runGangOperation(
 
   return { state: prev, ok: false, msg: 'Operation unavailable.' };
 }
+
+/* ============================================================================
+   PROTECTION RACKETS
+   ============================================================================ */
+
+export function isRacketEligibleTile(t: Tile): boolean {
+  if (t.isRoad || t.isWater || !t.isWalkable) return false;
+  if (t.landmark === 'precinct' || t.landmark === 'courthouse' || t.landmark === 'bank' || t.landmark === 'clinic' || t.landmark === 'park') {
+    return false;
+  }
+  return t.zone === 'commercial' || t.zone === 'downtown' || t.zone === 'industrial' || Boolean(t.landmark);
+}
+
+export function establishRacket(
+  prev: GameState,
+  tileId: string
+): { state: GameState; ok: boolean; msg: string } {
+  if (prev.prison) return { state: prev, ok: false, msg: 'Cannot run protection rackets from County.' };
+  if (!canUseTurnAction(prev, 'racket:setup', 1)) {
+    return { state: prev, ok: false, msg: 'Already leaned on a storefront this month.' };
+  }
+  const tile = prev.tiles.find((t) => t.id === tileId);
+  if (!tile || !isRacketEligibleTile(tile)) {
+    return { state: prev, ok: false, msg: 'That block has no commercial storefront to tax.' };
+  }
+  const existing = prev.rackets ?? [];
+  if (existing.some((r) => r.tileId === tileId)) {
+    return { state: prev, ok: false, msg: 'Already running a protection racket on this block.' };
+  }
+  if (existing.length >= 4) {
+    return { state: prev, ok: false, msg: 'Max 4 active protection rackets at once.' };
+  }
+  const ownerGang = tile.turfOwnerId ?? tile.gangId ?? null;
+  if (ownerGang && ownerGang !== prev.player.gangId) {
+    return { state: prev, ok: false, msg: 'Block is held by a rival gang — flip it first.' };
+  }
+
+  const next = cloneGameState(prev);
+  recordTurnAction(next, 'racket:setup');
+  const p = next.player;
+  const monthlyCut = clamp(Math.round(55 + (tile.footTraffic ?? 45) * 0.85 + (tile.zone === 'downtown' ? 28 : 0)), 65, 165);
+  const rec: RacketRecord = {
+    tileId: tile.id,
+    label: tile.label,
+    zone: tile.zone,
+    gangId: next.player.gangId ?? null,
+    monthlyCut,
+    heatPerTurn: 3,
+    heat: 10,
+    establishedTurn: next.turn,
+    monthsActive: 0,
+  };
+  next.rackets = [...(next.rackets ?? []), rec];
+  p.karma = clamp((p.karma ?? 0) - 10, -100, 100);
+  p.clout += 10;
+  p.heat = clamp(p.heat + 12, 0, 100);
+  recordPlayerCrime(p, 'robbery');
+  next.feed.unshift({
+    id: uid('f'),
+    turn: next.turn,
+    month: next.month,
+    year: next.timeline_year,
+    category: 'money',
+    location: tile.label,
+    title: `Protection Racket Set: ${tile.label}`,
+    body: `Walked the counter and locked down a $${monthlyCut}/mo envelope for keeping windows intact.`,
+    deltas: [{ label: `+$${monthlyCut}/mo`, tone: 'gold' }, { label: '+10 clout', tone: 'gold' }, { label: '+12 heat', tone: 'heat' }],
+  });
+  return { state: next, ok: true, msg: `Locked in $${monthlyCut}/mo racket at ${tile.label}.` };
+}
+
+export function squeezeRacket(
+  prev: GameState,
+  tileId: string
+): { state: GameState; ok: boolean; msg: string } {
+  if (prev.prison) return { state: prev, ok: false, msg: 'Cannot squeeze shops from County.' };
+  if (!canUseTurnAction(prev, 'racket:squeeze', 1)) {
+    return { state: prev, ok: false, msg: 'Already squeezed a racket this month.' };
+  }
+  const r = (prev.rackets ?? []).find((x) => x.tileId === tileId);
+  if (!r) return { state: prev, ok: false, msg: 'Racket not found.' };
+  const next = cloneGameState(prev);
+  recordTurnAction(next, 'racket:squeeze');
+  const nr = (next.rackets ?? []).find((x) => x.tileId === tileId)!;
+  const payout = Math.round(nr.monthlyCut * 1.45);
+  next.player.cash += payout;
+  next.player.peakCash = Math.max(next.player.peakCash, next.player.cash + next.player.bank);
+  next.player.heat = clamp(next.player.heat + 14, 0, 100);
+  nr.heat = clamp(nr.heat + 18, 0, 100);
+  recordPlayerCrime(next.player, 'robbery');
+  next.feed.unshift({
+    id: uid('f'),
+    turn: next.turn,
+    month: next.month,
+    year: next.timeline_year,
+    category: 'money',
+    location: nr.label,
+    title: `Squeezed ${nr.label} Early`,
+    body: `Pulled an extra $${payout} envelope ahead of month-end. Owners looked rattled.`,
+    deltas: [{ label: `+$${payout}`, tone: 'gold' }, { label: '+14 heat', tone: 'heat' }],
+  });
+  return { state: next, ok: true, msg: `Squeezed $${payout} from ${nr.label} (+14 heat).` };
+}
+
+export function dropRacket(
+  prev: GameState,
+  tileId: string
+): { state: GameState; ok: boolean; msg: string } {
+  const r = (prev.rackets ?? []).find((x) => x.tileId === tileId);
+  if (!r) return { state: prev, ok: false, msg: 'Racket not found.' };
+  const next = cloneGameState(prev);
+  next.rackets = (next.rackets ?? []).filter((x) => x.tileId !== tileId);
+  next.player.heat = clamp(next.player.heat - 4, 0, 100);
+  next.feed.unshift({
+    id: uid('f'),
+    turn: next.turn,
+    month: next.month,
+    year: next.timeline_year,
+    category: 'life',
+    location: r.label,
+    title: `Dropped Racket: ${r.label}`,
+    body: `Walked away from ${r.label} before patrol cameras pinned you to the register.`,
+    deltas: [{ label: '-4 heat', tone: 'pos' }],
+  });
+  return { state: next, ok: true, msg: `Dropped protection racket at ${r.label}.` };
+}
+

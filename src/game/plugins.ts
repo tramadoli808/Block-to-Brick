@@ -176,12 +176,46 @@ export const economyPlugin: GamePlugin = {
     }
 
     if (totalRent > 0) p.cash += totalRent;
+
+    // Protection rackets monthly collection
+    let racketPay = 0;
+    if (Array.isArray(state.rackets) && state.rackets.length > 0 && !jailed) {
+      const kept: typeof state.rackets = [];
+      for (const r of state.rackets) {
+        const tile = state.tiles.find((t) => t.id === r.tileId);
+        const ownerGang = tile?.turfOwnerId ?? tile?.gangId ?? null;
+        if (!tile || (ownerGang && ownerGang !== p.gangId && !p.gangId)) {
+          continue;
+        }
+        if (ownerGang && p.gangId && ownerGang !== p.gangId) {
+          addFeed({
+            category: 'gang',
+            location: r.label,
+            title: `Lost Racket: ${r.label}`,
+            body: `Rival turf pushed your collectors off ${r.label}.`,
+            deltas: [{ label: 'racket lost', tone: 'neg' }],
+          });
+          continue;
+        }
+        const payout = Math.round(r.monthlyCut * recMod);
+        racketPay += payout;
+        r.monthsActive = (r.monthsActive ?? 0) + 1;
+        kept.push(r);
+      }
+      state.rackets = kept;
+      if (racketPay > 0) {
+        p.cash += racketPay;
+        p.heat = clamp(p.heat + Math.min(6, kept.length * 2), 0, 100);
+      }
+    }
+
     p.peakCash = Math.max(p.peakCash, p.cash + p.bank);
 
-    if (totalRent > 0 || jobPay > 0 || streetCut > 0 || frontHeatCool > 0) {
+    if (totalRent > 0 || jobPay > 0 || streetCut > 0 || racketPay > 0 || frontHeatCool > 0) {
       const deltas: Array<{ label: string; tone: 'pos' | 'gold' | 'blue' }> = [];
       if (jobPay > 0) deltas.push({ label: `+$${jobPay} bank`, tone: 'blue' });
       if (totalRent > 0) deltas.push({ label: `+$${totalRent} rent`, tone: 'pos' });
+      if (racketPay > 0) deltas.push({ label: `+$${racketPay} rackets`, tone: 'gold' });
       if (streetCut > 0) deltas.push({ label: `+$${streetCut} cut`, tone: 'gold' });
       if (interest > 0) deltas.push({ label: `+$${interest} int`, tone: 'blue' });
       if (frontHeatCool > 0) deltas.push({ label: `-${frontHeatCool} heat (front)`, tone: 'pos' });
@@ -190,7 +224,7 @@ export const economyPlugin: GamePlugin = {
         category: 'money',
         location: jobPay > 0 ? jobName : 'Your Blocks',
         title: 'Monthly Cash Flow',
-        body: `Books closed.${jobPay > 0 ? ` Paycheck from ${jobName} cleared.` : ''}${totalRent > 0 ? ` Rent collected across ${state.properties.length} block${state.properties.length === 1 ? '' : 's'}.` : ''}${frontHeatCool > 0 ? ` Business front receipts cooled heat by ${frontHeatCool}.` : ''}`,
+        body: `Books closed.${jobPay > 0 ? ` Paycheck from ${jobName} cleared.` : ''}${totalRent > 0 ? ` Rent collected across ${state.properties.length} block${state.properties.length === 1 ? '' : 's'}.` : ''}${racketPay > 0 ? ` Envelopes picked up from ${(state.rackets ?? []).length} protection racket${(state.rackets ?? []).length === 1 ? '' : 's'}.` : ''}${frontHeatCool > 0 ? ` Business front receipts cooled heat by ${frontHeatCool}.` : ''}`,
         deltas,
       });
     }
@@ -338,14 +372,17 @@ export const policeAndPrisonPlugin: GamePlugin = {
 
     const sweepBonus = state.city.activeModifier === 'taskforce' ? 0.14 : 0;
     const carryWep = p.carryWeaponId ? p.weapons.find((w) => w.id === p.carryWeaponId) : undefined;
+    const activeVehPre = p.activeVehicleId ? p.vehicles.find((v) => v.id === p.activeVehicleId && !v.impounded) : undefined;
     const wepHeat = carryWep && carryWep.illegal ? 0.12 : 0;
+    const hotWepRisk = carryWep?.hot ? 0.1 : 0;
+    const hotVehRisk = activeVehPre?.hot ? 0.08 : 0;
     const karmaMod = (p.karma ?? 0) >= 30 ? -0.08 : (p.karma ?? 0) <= -30 ? 0.06 : 0;
     const arrestThreshold = p.wantedFugitive ? 30 : 72;
 
     state.city.policeSweepActive = state.city.heatLevel > 48 || state.city.activeModifier === 'taskforce';
     state.city.heatLevel = clamp(Math.round(p.heat * 0.65 + (state.city.policeSweepActive ? 14 : 6)), 10, 95);
 
-    if (p.heat >= arrestThreshold && rng() < clamp((p.heat - arrestThreshold + 18) / 100 + sweepBonus + wepHeat + karmaMod, 0.05, 0.88)) {
+    if (p.heat >= arrestThreshold && rng() < clamp((p.heat - arrestThreshold + 18) / 100 + sweepBonus + wepHeat + hotWepRisk + hotVehRisk + karmaMod, 0.05, 0.92)) {
       // High-heat armed raid shootout risk (fugitive or heat >= 85 with illegal firearm)
       if ((p.heat >= 85 || p.wantedFugitive) && carryWep && carryWep.illegal && carryWep.kind !== 'melee' && rng() < 0.14) {
         const fatal = rng() < 0.45 || p.hp <= 42;
@@ -375,7 +412,7 @@ export const policeAndPrisonPlugin: GamePlugin = {
 
       const activeVeh = p.activeVehicleId ? p.vehicles.find((v) => v.id === p.activeVehicleId && !v.impounded) : undefined;
       let impoundedVehName: string | undefined;
-      if (activeVeh && rng() < 0.48) {
+      if (activeVeh && rng() < (activeVeh.hot ? 0.78 : 0.48)) {
         activeVeh.impounded = true;
         impoundedVehName = activeVeh.name;
         const backup = p.vehicles.find((v) => !v.impounded && v.id !== activeVeh.id);

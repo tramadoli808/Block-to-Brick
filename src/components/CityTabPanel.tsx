@@ -64,7 +64,7 @@ export const CityTabPanel: React.FC<CityTabPanelProps> = ({
                     </span>
                   </div>
                   <p className="mt-0.5 text-[10px] text-[#9896a3]">
-                    Lead: {g.leaderName} · {INITIATION_LABELS[g.initiationType].name} · {g.lastMove}
+                    Lead: {g.leaderName || 'Vacant'} · {INITIATION_LABELS[g.initiationType].name} · {g.lastMove}
                   </p>
                   {(wars.length > 0 || truces.length > 0) && (
                     <div className="mt-1 flex flex-wrap gap-2 text-[9px]">

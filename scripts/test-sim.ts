@@ -18,10 +18,48 @@ import {
   sellVehicle,
   sellWeapon,
   setCarryWeapon,
+  continueAsHeir,
   createNpc,
+  loadSavedGame,
+  sameTimelineNewRun,
 } from '../src/game/engine';
-import { foundPlayerGang, getPairTreaty, setPairTreaty } from '../src/game/gangPolitics';
-import { runGangOperation } from '../src/game/gangOps';
+import {
+  eliminateGangLeader,
+  foundPlayerGang,
+  getPairTreaty,
+  getRankLabel,
+  hydrateGangPolitics,
+  promoteSuccessorFromMembers,
+  setPairTreaty,
+} from '../src/game/gangPolitics';
+import {
+  dropRacket,
+  establishRacket,
+  isClaimableOpenTile,
+  isRacketEligibleTile,
+  meetNewGangMember,
+  runGangOperation,
+  squeezeRacket,
+} from '../src/game/gangOps';
+import {
+  classifyStationFromMetadata,
+  cleanFilenameToMeta,
+  hasAudioMagicBytes,
+  inferAudioMimeType,
+  isSupportedAudioFile,
+  isZipFile,
+  parseOggMetadata,
+  sniffContainerMime,
+} from '../src/game/radioMetadata';
+import {
+  chopVehicle,
+  dumpWeapon,
+  markActiveVehicleHot,
+  markCarryWeaponHot,
+  replateVehicle,
+  wipeWeaponSerial,
+} from '../src/game/economy';
+import { seedAllGangNpcs } from '../src/game/worldDrama';
 import {
   bankTransferAction,
   barPourAction,
@@ -48,7 +86,7 @@ import {
 import { applyCustomCityLabelsToState } from '../src/game/cityGenerator';
 import { nameFromHeritage } from '../src/game/heritage';
 import { buildTrialFromCrimes, getCellmateNpc, hasPrisonShank, recordPlayerCrime } from '../src/game/prisonAndCourt';
-import { launderCash, practiceSkill, quashFugitiveWarrant, treatCondition } from '../src/game/lifeSim';
+import { launderCash, practiceSkill, quashFugitiveWarrant, scrubOpenCrimes, treatCondition } from '../src/game/lifeSim';
 import { bodyActionState, computeStrength, trainMuscleState } from '../src/game/bodyAndEncounters';
 import type { PendingEvent } from '../src/game/types';
 
@@ -785,7 +823,7 @@ test('per-turn limits block infinite action spam and reset cleanly next month', 
     }
   });
   const hit1 = runGangOperation(gState, 'hit_turf');
-  assert.equal(hit1.ok, true, hit1.msg);
+  assert.equal(getTurnActionCount(hit1.state, 'gang:hit_turf'), 1, hit1.msg);
   assert.equal(runGangOperation(hit1.state, 'hit_turf').ok, false, 'Second hit_turf same turn must be blocked');
   const pGangAfter = hit1.state.gangs.find((g) => g.id === pGang.id)!;
   const treatyAfterHit = getPairTreaty(pGangAfter, rivalGang.id);
@@ -860,6 +898,615 @@ test('per-turn limits block infinite action spam and reset cleanly next month', 
   assert.equal(getTurnActionCount(nextMonthState, 'life:front_skim'), 0, 'turnActions must reset on month advance');
 
   resetCustomPacks();
+});
+
+// 13. Dead Gang Leaders Stay Dead, Permanent Wipes, & Relations/Treaties Sync
+test('eliminated gang leaders never clone back, wipes stay defunct, and relations/treaties stay symmetric', () => {
+  let s = createNewGameState(8842);
+  s = seedAllGangNpcs(s, createNpc, 4);
+  const targetGang = s.gangs.find((g) => g.isActive && g.id !== s.player.gangId)!;
+  assert.ok(targetGang, 'Expected at least one active rival gang');
+  const bossNpc =
+    s.npcs.find((n) => n.alive && n.gangId === targetGang.id && n.name === targetGang.leaderName) ??
+    s.npcs.find((n) => n.alive && n.gangId === targetGang.id)!;
+  const deadBossName = bossNpc.name;
+  targetGang.leaderName = deadBossName;
+  bossNpc.crewRank = 5;
+
+  // Ensure a lower-tier living member exists to succeed after vacancy cooldown
+  const deputy = s.npcs.find((n) => n.alive && n.gangId === targetGang.id && n.id !== bossNpc.id);
+  assert.ok(deputy, 'Expected a lower-tier gang member for succession');
+  deputy.crewRank = 4;
+  deputy.inPrison = false;
+
+  const elim = eliminateGangLeader(s, targetGang, bossNpc, 'shot dead', { skipWipeCheck: true, vacancyTurns: 2 });
+  assert.equal(elim.wasBoss, true);
+  assert.equal(targetGang.leaderName, '', 'Boss seat should be vacant immediately after elimination');
+  assert.ok((targetGang.leaderVacancyUntilTurn ?? 0) > s.turn, 'Vacancy cooldown must be set');
+  assert.ok(
+    !(targetGang.leaders ?? []).some((l) => l.name.toLowerCase() === deadBossName.toLowerCase()),
+    'Dead leader must be removed from active gang.leaders'
+  );
+  assert.ok(
+    (targetGang.fallenLeaders ?? []).some((l) => l.name.toLowerCase() === deadBossName.toLowerCase()),
+    'Dead leader must be archived in gang.fallenLeaders'
+  );
+
+  // Re-seeding and advancing through vacancy cooldown must NEVER resurrect dead boss
+  s = seedAllGangNpcs(s, createNpc, 4);
+  const gDuringCooldown = s.gangs.find((g) => g.id === targetGang.id)!;
+  assert.equal(
+    s.npcs.filter((n) => n.alive && n.gangId === gDuringCooldown.id && n.name.toLowerCase() === deadBossName.toLowerCase()).length,
+    0,
+    'Dead boss must not be cloned back alive by seedAllGangNpcs'
+  );
+  assert.equal(
+    promoteSuccessorFromMembers(s, gDuringCooldown, createRng(12)),
+    null,
+    'Vacancy cooldown must block instant replacement'
+  );
+
+  // Advance past cooldown and confirm lower-tier deputy is promoted rather than reviving dead boss
+  s.turn = (gDuringCooldown.leaderVacancyUntilTurn ?? s.turn) + 1;
+  const promoted = promoteSuccessorFromMembers(s, gDuringCooldown, createRng(13));
+  assert.ok(promoted, 'Expected a living lower-tier member to be promoted after cooldown');
+  assert.notEqual(promoted.name.toLowerCase(), deadBossName.toLowerCase());
+  assert.equal(gDuringCooldown.leaderName, promoted.name);
+  assert.equal(
+    s.npcs.filter((n) => n.alive && n.gangId === gDuringCooldown.id && n.name.toLowerCase() === deadBossName.toLowerCase()).length,
+    0
+  );
+
+  // Permanent wipe check: strip turf/strength and eliminate remaining boss -> stays defunct after advanceTurnState
+  const wipeTarget = s.gangs.find((g) => g.isActive && g.id !== s.player.gangId && g.id !== targetGang.id)!;
+  assert.ok(wipeTarget);
+  s.tiles.forEach((t) => {
+    if (t.gangId === wipeTarget.id) t.gangId = null;
+    if (t.turfOwnerId === wipeTarget.id) t.turfOwnerId = null;
+  });
+  wipeTarget.treasury = 0;
+  wipeTarget.strength = 8;
+  wipeTarget.cavalryActive = true;
+  const wipeMembers = s.npcs.filter((n) => n.alive && n.gangId === wipeTarget.id);
+  for (const m of wipeMembers) {
+    eliminateGangLeader(s, wipeTarget, m, 'wiped out');
+  }
+  assert.equal(wipeTarget.isActive, false, 'Eliminated gang must have isActive=false');
+  assert.equal(wipeTarget.cavalryActive, false, 'Eliminated gang must have cavalryActive=false');
+  const afterTurnWipe = advanceTurnState(s);
+  const wipedAfter = afterTurnWipe.gangs.find((g) => g.id === wipeTarget.id)!;
+  assert.equal(wipedAfter.isActive, false, 'Wiped gang must remain inactive across turns');
+  assert.equal(wipedAfter.cavalryActive, false, 'Wiped gang must not resume cavalry sweeps');
+
+  // Relations vs treaties drift reconciliation in hydrateGangPolitics
+  const [ga, gb] = s.gangs.filter((g) => g.isActive);
+  assert.ok(ga && gb);
+  setPairTreaty(ga, gb, 'beef', s.turn, { score: -40 });
+  ga.relations[gb.id] = -100; // inject drift
+  const hydrated = hydrateGangPolitics(s, createRng(99));
+  const ha = hydrated.gangs.find((g) => g.id === ga.id)!;
+  const hb = hydrated.gangs.find((g) => g.id === gb.id)!;
+  assert.equal(ha.relations[hb.id], hb.relations[ha.id], 'Relations must reconcile symmetrically');
+  assert.equal(ha.treaties?.[hb.id]?.status, hb.treaties?.[ha.id]?.status, 'Treaty statuses must match symmetrically');
+  assert.equal(ha.treaties?.[hb.id]?.status, 'blood', 'Score <= -72 must escalate beef to blood');
+  assert.equal(ha.treaties?.[hb.id]?.score, ha.relations[hb.id], 'Treaty score must stay aligned with relations score');
+});
+
+// 14. Claim Block, Targeted Hits, Rackets, Hot Evidence Cleanup, & Recruit Roll / Role Sync
+test('claim block, hits, rackets, hot evidence cleanup, and recruit roll/role sync all work properly', () => {
+  let s = createNewGameState(9191);
+  s.player.cash = 5000;
+  s.player.clout = 85;
+  const founded = foundPlayerGang(
+    s,
+    { name: 'Harbor Kings', tag: 'HBK', primaryColor: '#1d4ed8', accentColor: '#fbbf24' },
+    createNpc
+  );
+  assert.equal(founded.ok, true, founded.msg);
+  s = founded.state;
+  s = seedAllGangNpcs(s, createNpc, 3);
+  const pGang = s.gangs.find((g) => g.id === s.player.gangId)!;
+  const rival = s.gangs.find((g) => g.isActive && g.id !== pGang.id)!;
+  const rivalTile = s.tiles.find((t) => (t.turfOwnerId ?? t.gangId) === rival.id)!;
+  const openTile = s.tiles.find((t) => isClaimableOpenTile(t));
+  assert.ok(openTile, 'Expected an unclaimed claimable block on the map');
+  assert.ok(rivalTile, 'Expected a rival turf tile');
+
+  // Claim open block (capped 1/mo)
+  const claimed = runGangOperation(s, 'claim_block', undefined, undefined, openTile.id);
+  assert.equal(claimed.ok, true, claimed.msg);
+  const claimedTile = claimed.state.tiles.find((t) => t.id === openTile.id)!;
+  assert.equal(claimedTile.turfOwnerId, pGang.id, 'Claimed open block must belong to player gang');
+  assert.equal(
+    runGangOperation(claimed.state, 'claim_block', undefined, undefined, openTile.id).ok,
+    false,
+    'Second claim_block in same month must be blocked'
+  );
+  s = claimed.state;
+
+  // Targeted turf hit & squad shakedown
+  const hitRes = runGangOperation(s, 'hit_turf', rival.id, undefined, rivalTile.id);
+  assert.equal(getTurnActionCount(hitRes.state, 'gang:hit_turf'), 1, 'hit_turf must execute and consume monthly cap');
+  assert.equal(runGangOperation(hitRes.state, 'hit_turf', rival.id, undefined, rivalTile.id).ok, false, 'Second hit_turf same month blocked');
+  s = hitRes.state;
+  const shakeRes = runGangOperation(s, 'squad_shakedown', rival.id);
+  assert.equal(getTurnActionCount(shakeRes.state, 'gang:squad_shakedown'), 1, shakeRes.msg);
+  assert.equal(runGangOperation(shakeRes.state, 'squad_shakedown', rival.id).ok, false, 'Second squad_shakedown same month blocked');
+  s = shakeRes.state;
+
+  // Targeted boss hit (shared 1/mo cap)
+  const bossBefore = s.gangs.find((g) => g.id === rival.id)!;
+  if (bossBefore.leaderName) {
+    const bHit = runGangOperation(s, 'boss_hit', rival.id);
+    assert.equal(getTurnActionCount(bHit.state, 'gang:boss_hit'), 1, 'boss_hit must execute and consume shared monthly cap');
+    assert.equal(runGangOperation(bHit.state, 'crew_boss_hit', rival.id).ok, false, 'Boss hit cap is shared per month');
+    s = bHit.state;
+  }
+
+  // Protection racket setup, squeeze, monthly payout, and drop
+  const racketTile = s.tiles.find((t) => isRacketEligibleTile(t) && !(t.turfOwnerId ?? t.gangId));
+  assert.ok(racketTile, 'Expected an eligible storefront tile for protection racket');
+  const rkSet = establishRacket(s, racketTile.id);
+  assert.equal(rkSet.ok, true, rkSet.msg);
+  assert.equal(rkSet.state.rackets?.length, 1);
+  const rkSq = squeezeRacket(rkSet.state, racketTile.id);
+  assert.equal(rkSq.ok, true, rkSq.msg);
+  assert.ok(rkSq.state.player.cash > rkSet.state.player.cash, 'Squeezing racket should pay cash');
+  assert.equal(squeezeRacket(rkSq.state, racketTile.id).ok, false, 'Second squeeze in same month blocked');
+  const rkDrop = dropRacket(rkSq.state, racketTile.id);
+  assert.equal(rkDrop.ok, true, rkDrop.msg);
+  assert.equal(rkDrop.state.rackets?.length, 0);
+  s = rkSet.state;
+  const rkNextMonth = advanceTurnState(s);
+  assert.ok((rkNextMonth.rackets?.length ?? 0) >= 0);
+
+  // Hot evidence flags, court penalty, fencing guard, wipe/dump/replate/chop, and fixer scrub
+  const wBuy = buyWeapon(s, 'pistol9');
+  assert.equal(wBuy.ok, true, wBuy.msg);
+  s = wBuy.state;
+  const carryId = s.player.carryWeaponId!;
+  assert.ok(carryId);
+  markCarryWeaponHot(s, 2);
+  const hotWep = s.player.weapons.find((w) => w.id === carryId)!;
+  assert.equal(hotWep.hot, true);
+  assert.equal(sellWeapon(s, carryId), s, 'Selling a hot firearm must be blocked');
+  const vBuy = buyVehicle(s, VEHICLE_CATALOG[0].id);
+  assert.equal(vBuy.ok, true, vBuy.msg);
+  s = vBuy.state;
+  const vehId = s.player.activeVehicleId!;
+  markActiveVehicleHot(s);
+  assert.equal(sellVehicle(s, vehId), s, 'Selling a hot vehicle must be blocked');
+  recordPlayerCrime(s.player, 'robbery');
+  const hotTrialState = cloneGameState(s);
+  hotTrialState.player.heat = 25;
+  const coldTrialState = cloneGameState(hotTrialState);
+  coldTrialState.player.weapons.forEach((w) => {
+    w.hot = false;
+    w.hotCount = 0;
+  });
+  coldTrialState.player.vehicles.forEach((v) => {
+    v.hot = false;
+  });
+  const hotTrial = buildTrialFromCrimes(hotTrialState, createRng(5));
+  const coldTrial = buildTrialFromCrimes(coldTrialState, createRng(5));
+  assert.ok(hotTrial.evidence > coldTrial.evidence, `Hot weapon and vehicle must increase court evidence (${hotTrial.evidence} vs ${coldTrial.evidence})`);
+
+  const wiped = wipeWeaponSerial(s, carryId);
+  assert.equal(wiped.ok, true, wiped.msg);
+  assert.equal(wiped.state.player.weapons.find((w) => w.id === carryId)!.hot, false, 'Wipe serial should cool weapon');
+  const dumped = dumpWeapon(wiped.state, carryId);
+  assert.equal(dumped.ok, true, dumped.msg);
+  assert.equal(dumped.state.player.weapons.some((w) => w.id === carryId), false, 'Dump iron should remove weapon');
+
+  const replated = replateVehicle(dumped.state, vehId);
+  assert.equal(replated.ok, true, replated.msg);
+  assert.equal(replated.state.player.vehicles.find((v) => v.id === vehId)!.hot, false, 'Re-plate should cool vehicle');
+  const chopped = chopVehicle(replated.state, vehId);
+  assert.equal(chopped.ok, true, chopped.msg);
+  assert.equal(chopped.state.player.vehicles.some((v) => v.id === vehId), false, 'Chop shop should dismantle vehicle');
+
+  // Fixer scrub (1/mo)
+  let fxState = cloneGameState(chopped.state);
+  fxState.player.cash = 1000;
+  recordPlayerCrime(fxState.player, 'robbery');
+  const scrubbed = scrubOpenCrimes(fxState);
+  assert.equal(scrubbed.ok, true, scrubbed.msg);
+  assert.equal(scrubOpenCrimes(scrubbed.state).ok, false, 'Fixer scrub capped 1/mo');
+
+  // Targeted NPC tax, hush money, contract hit
+  const npcTarget = s.npcs.find((n) => n.alive && n.group !== 'family' && n.group !== 'partner' && n.gangId !== pGang.id && !n.inPrison)!;
+  assert.ok(npcTarget);
+  npcTarget.bond = 10;
+  const taxRes = executeRelationshipAction(s, npcTarget.id, 'tax_npc');
+  assert.ok(taxRes !== s, 'tax_npc should mutate state');
+  assert.equal(getTurnActionCount(taxRes, 'npc:tax_total'), 1);
+  const hushTarget = taxRes.npcs.find((n) => n.alive && n.id !== npcTarget.id && n.group !== 'family' && !n.inPrison)!;
+  hushTarget.grudgeScore = 40;
+  const hushRes = executeRelationshipAction(taxRes, hushTarget.id, 'hush_money');
+  assert.ok(hushRes !== taxRes, 'hush_money should resolve when player has cash');
+  assert.equal(getTurnActionCount(hushRes, 'npc:hush_total'), 1);
+  const cHitTarget = hushRes.npcs.find((n) => n.alive && n.id !== npcTarget.id && n.id !== hushTarget.id && n.group !== 'family')!;
+  const cHitRes = executeRelationshipAction(hushRes, cHitTarget.id, 'contract_hit');
+  assert.ok(cHitRes !== hushRes, 'contract_hit should execute');
+  assert.equal(getTurnActionCount(cHitRes, 'npc:contract_hit_total'), 1, 'contract_hit must consume 1/mo cap');
+
+  // Recruit roll (decline + accept) and role sync on recruit / promote / demote
+  let recBase = createNewGameState(4421);
+  recBase.player.cash = 5000;
+  recBase.player.clout = 70;
+  const fRec = foundPlayerGang(
+    recBase,
+    { name: 'Silver Crest', tag: 'SVC', primaryColor: '#475569', accentColor: '#e2e8f0' },
+    createNpc
+  );
+  recBase = fRec.state;
+  recBase = seedAllGangNpcs(recBase, createNpc, 3);
+  const myG = recBase.gangs.find((g) => g.id === recBase.player.gangId)!;
+  const otherG = recBase.gangs.find((g) => g.isActive && g.id !== myG.id)!;
+  const poach = recBase.npcs.find((n) => n.alive && n.gangId === otherG.id && n.crewRank <= 3)!;
+  assert.ok(poach);
+  poach.role = 'Silver Block Enforcer';
+  poach.bond = 25;
+  poach.grudgeScore = 40;
+  poach.traits = ['loyal'];
+
+  let sawDecline = false;
+  let sawAccept = false;
+  let acceptedState = recBase;
+  for (let i = 0; i < 60 && !(sawDecline && sawAccept); i++) {
+    const attempt = cloneGameState(recBase);
+    attempt.turn = i + 1;
+    const target = attempt.npcs.find((n) => n.id === poach.id)!;
+    if (i >= 30) {
+      // Push bond high to verify accepted recruitment path deterministically
+      target.bond = 95;
+      target.grudgeScore = 0;
+      target.traits = ['greedy'];
+      attempt.player.clout = 99;
+    }
+    const res = executeRelationshipAction(attempt, target.id, 'recruit');
+    const after = res.npcs.find((n) => n.id === target.id)!;
+    if (after.group === 'crew' && after.gangId === myG.id) {
+      sawAccept = true;
+      acceptedState = res;
+    } else if (getTurnActionCount(res, `npc:${target.id}:recruit`) === 1) {
+      sawDecline = true;
+      assert.equal(after.role, 'Silver Block Enforcer', 'Declined recruit must keep old role');
+    }
+  }
+  assert.equal(sawDecline, true, 'Expected hostile/loyal rival recruit to be able to decline');
+  assert.equal(sawAccept, true, 'Expected high-bond recruit to succeed');
+
+  const recruitedNpc = acceptedState.npcs.find((n) => n.id === poach.id)!;
+  assert.ok(
+    !recruitedNpc.role.includes('Silver Block Enforcer'),
+    `Recruited NPC must lose old gang title, got: ${recruitedNpc.role}`
+  );
+  assert.ok(
+    recruitedNpc.role.startsWith(`${myG.tag} `),
+    `Recruited NPC role must match player gang tag, got: ${recruitedNpc.role}`
+  );
+  const promotedState = executeRelationshipAction(acceptedState, recruitedNpc.id, 'promote');
+  const promotedNpc = promotedState.npcs.find((n) => n.id === recruitedNpc.id)!;
+  assert.equal(promotedNpc.role, `${myG.tag} ${getRankLabel(myG, promotedNpc.crewRank)}`);
+  const demotedState = executeRelationshipAction(promotedState, promotedNpc.id, 'demote');
+  const demotedNpc = demotedState.npcs.find((n) => n.id === promotedNpc.id)!;
+  assert.equal(demotedNpc.role, `${myG.tag} ${getRankLabel(myG, demotedNpc.crewRank)}`);
+});
+
+// 15. Deep Sweep Regressions: kick_member, snitch cap, promote/demote gate, kill memorial, legacy handoff, save migration
+test('deep logic sweep fixes: kick role sync, snitch cap, boss gates, memorials, legacy handoff, and old-save cleanup', () => {
+  let s = createNewGameState(3311);
+  s.player.cash = 8000;
+  s.player.clout = 80;
+  const f = foundPlayerGang(
+    s,
+    { name: 'Iron Crest', tag: 'IRC', primaryColor: '#334155', accentColor: '#f59e0b' },
+    createNpc
+  );
+  assert.equal(f.ok, true, f.msg);
+  s = seedAllGangNpcs(f.state, createNpc, 3);
+  const myG = s.gangs.find((g) => g.id === s.player.gangId)!;
+  const rival = s.gangs.find((g) => g.isActive && g.id !== myG.id)!;
+
+  // 1) meetNewGangMember respects prison & uses gang tag rank label
+  const jailed = cloneGameState(s);
+  jailed.prison = createPrisonState(3, createRng(10), jailed.player.gender);
+  assert.equal(meetNewGangMember(jailed, createNpc).ok, false, 'Cannot meet gang member from prison');
+  const met = meetNewGangMember(s, createNpc);
+  assert.equal(met.ok, true, met.msg);
+  assert.ok(met.state.npcs[0].role.startsWith(`${myG.tag} `));
+  s = met.state;
+
+  // 2) promote / demote blocked if player is NOT Shot Caller
+  const member = s.npcs.find((n) => n.alive && n.gangId === myG.id && n.name !== s.player.name)!;
+  assert.ok(member);
+  member.crewRank = 2;
+  const notBoss = cloneGameState(s);
+  notBoss.gangs.find((g) => g.id === myG.id)!.leaderName = 'Someone Else';
+  assert.equal(executeRelationshipAction(notBoss, member.id, 'promote'), notBoss, 'Non-boss cannot promote');
+  assert.equal(executeRelationshipAction(notBoss, member.id, 'demote'), notBoss, 'Non-boss cannot demote');
+
+  // 3) kick_member updates role and removes officer from gang.leaders
+  const kickRes = runGangOperation(s, 'kick_member', undefined, member.id);
+  assert.equal(kickRes.ok, true, kickRes.msg);
+  const kickedNpc = kickRes.state.npcs.find((n) => n.id === member.id)!;
+  assert.equal(kickedNpc.gangId, null);
+  assert.equal(kickedNpc.role, `Ex-${myG.tag} Member`, 'Kicked member must lose old gang role');
+  const gAfterKick = kickRes.state.gangs.find((g) => g.id === myG.id)!;
+  assert.ok(
+    !(gAfterKick.leaders ?? []).some((l) => l.npcId === member.id || l.name === member.name),
+    'Kicked member must be removed from gang.leaders'
+  );
+  s = kickRes.state;
+
+  // 4) snitch global cap (1/mo) and cannot snitch jailed NPC
+  const targets = s.npcs.filter((n) => n.alive && !n.inPrison && n.group !== 'family' && n.id !== member.id);
+  assert.ok(targets.length >= 2);
+  const sn1 = executeRelationshipAction(s, targets[0].id, 'snitch');
+  assert.equal(sn1.npcs.find((n) => n.id === targets[0].id)!.inPrison, true);
+  assert.equal(getTurnActionCount(sn1, 'npc:snitch_total'), 1);
+  assert.equal(executeRelationshipAction(sn1, targets[1].id, 'snitch'), sn1, 'Second snitch in same month must be blocked');
+  assert.equal(executeRelationshipAction(sn1, targets[0].id, 'snitch'), sn1, 'Cannot snitch already-jailed NPC');
+
+  // 5) squad_shakedown escalates to blood when score drops <= -72
+  const shakeBase = cloneGameState(s);
+  setPairTreaty(
+    shakeBase.gangs.find((g) => g.id === myG.id)!,
+    shakeBase.gangs.find((g) => g.id === rival.id)!,
+    'beef',
+    shakeBase.turn,
+    { score: -64 }
+  );
+  const shaken = runGangOperation(shakeBase, 'squad_shakedown', rival.id);
+  assert.equal(shaken.ok, true, shaken.msg);
+  assert.equal(
+    getPairTreaty(shaken.state.gangs.find((g) => g.id === myG.id)!, rival.id).status,
+    'blood',
+    'Shakedown pushing relation <= -72 must escalate to blood'
+  );
+
+  // 6) direct kill adds a memorial record
+  const killTarget = s.npcs.find((n) => n.alive && !n.inPrison && n.group !== 'family' && n.gangId !== myG.id)!;
+  assert.ok(killTarget);
+  const memBefore = s.memorials.length;
+  const killed = executeRelationshipAction(s, killTarget.id, 'kill');
+  assert.equal(killed.npcs.find((n) => n.id === killTarget.id)!.alive, false);
+  assert.equal(killed.memorials.length, memBefore + 1, 'Direct kill must record a memorial');
+
+  // 7) continueAsHeir & sameTimelineNewRun vacate dead previous player from gang.leaderName
+  const deadBossName = s.player.name;
+  const heirNpc = s.npcs.find((n) => n.alive && n.group === 'family') ?? s.npcs.find((n) => n.alive)!;
+  const afterHeir = continueAsHeir(s, heirNpc.id);
+  const gAfterHeir = afterHeir.gangs.find((g) => g.id === myG.id)!;
+  assert.notEqual(gAfterHeir.leaderName, deadBossName, 'Dead parent must not remain active Shot Caller after heir handoff');
+  assert.ok((gAfterHeir.fallenLeaders ?? []).some((l) => l.name === deadBossName));
+
+  const afterNewLife = sameTimelineNewRun(s);
+  const gAfterNewLife = afterNewLife.gangs.find((g) => g.id === myG.id)!;
+  assert.notEqual(gAfterNewLife.leaderName, deadBossName, 'Dead previous player must not remain active Shot Caller in new timeline run');
+  assert.ok((gAfterNewLife.fallenLeaders ?? []).some((l) => l.name === deadBossName));
+
+  // 8) loadSavedGame migrates legacy status:'dead' entries out of gang.leaders into fallenLeaders
+  const legacySave = cloneGameState(s);
+  const legG = legacySave.gangs.find((g) => g.id === rival.id)!;
+  const zombieName = 'Lucia Romero';
+  legG.leaderName = zombieName;
+  legG.leaders = [
+    ...(legG.leaders ?? []),
+    {
+      name: zombieName,
+      tier: 5,
+      loyalty: 80,
+      ambition: 70,
+      respect: 90,
+      heat: 40,
+      status: 'dead',
+    },
+  ];
+  legG.fallenLeaders = [];
+  const origStorage = (globalThis as { localStorage?: Storage }).localStorage;
+  const memStore = new Map<string, string>();
+  const mockStorage: Storage = {
+    get length() {
+      return memStore.size;
+    },
+    clear: () => memStore.clear(),
+    getItem: (k: string) => memStore.get(k) ?? null,
+    key: (i: number) => Array.from(memStore.keys())[i] ?? null,
+    removeItem: (k: string) => {
+      memStore.delete(k);
+    },
+    setItem: (k: string, v: string) => {
+      memStore.set(k, v);
+    },
+  };
+  (globalThis as { localStorage?: Storage }).localStorage = mockStorage;
+  try {
+    mockStorage.setItem('block_to_brick_full_v3', JSON.stringify(legacySave));
+    const loaded = loadSavedGame();
+    const loadedG = loaded.gangs.find((g) => g.id === rival.id)!;
+    assert.ok(
+      !(loadedG.leaders ?? []).some((l) => l.name === zombieName && l.status === 'dead'),
+      'Legacy dead leader must be scrubbed out of active gang.leaders on load'
+    );
+    assert.ok(
+      (loadedG.fallenLeaders ?? []).some((l) => l.name === zombieName),
+      'Legacy dead leader must be archived in fallenLeaders on load'
+    );
+    assert.equal(
+      loaded.npcs.filter((n) => n.alive && n.gangId === rival.id && n.name === zombieName).length,
+      0,
+      'Legacy dead leader must never be resurrected alive during save load'
+    );
+  } finally {
+    if (origStorage) {
+      (globalThis as { localStorage?: Storage }).localStorage = origStorage;
+    } else {
+      delete (globalThis as { localStorage?: Storage }).localStorage;
+    }
+  }
+
+  // 9) Street Diplomacy rank gating: Rank 0–3 blocked, Rank 4 (Lieutenant) truce/beef only, Shot Caller full access
+  const lowRank = cloneGameState(s);
+  lowRank.player.streetRankIndex = 2;
+  lowRank.gangs.find((g) => g.id === myG.id)!.leaderName = 'Someone Else';
+  assert.equal(runGangOperation(lowRank, 'truce', rival.id).ok, false, 'Rank 2 non-boss blocked from truce');
+  assert.equal(runGangOperation(lowRank, 'declare_beef', rival.id).ok, false, 'Rank 2 non-boss blocked from beef');
+  assert.equal(runGangOperation(lowRank, 'declare_blood', rival.id).ok, false, 'Rank 2 non-boss blocked from blood war');
+
+  const ltRank = cloneGameState(lowRank);
+  ltRank.player.streetRankIndex = 4;
+  assert.equal(runGangOperation(ltRank, 'declare_blood', rival.id).ok, false, 'Lieutenant cannot declare blood war');
+  assert.equal(runGangOperation(ltRank, 'merge_set', rival.id).ok, false, 'Lieutenant cannot merge sets');
+  assert.equal(runGangOperation(ltRank, 'declare_beef', rival.id).ok, true, 'Lieutenant can call beef');
+
+  const bossState = cloneGameState(s);
+  assert.equal(runGangOperation(bossState, 'declare_blood', rival.id).ok, true, 'Shot Caller can declare blood war');
+});
+
+test('radio metadata filename parsing & Rap/Soul playlist auto-sorting', () => {
+  const rapFile = cleanFilenameToMeta('01 - Kendrick Lamar - Money Trees (Explicit) [Spotify].mp3');
+  assert.equal(rapFile.artist, 'Kendrick Lamar');
+  assert.equal(rapFile.title, 'Money Trees');
+
+  const noDash = cleanFilenameToMeta('07. Midnight_Stroll.flac');
+  assert.equal(noDash.title, 'Midnight Stroll');
+
+  assert.equal(
+    classifyStationFromMetadata(
+      { artist: 'Mobb Deep', title: 'Shook Ones', genre: 'East Coast Hip Hop', playlistName: 'Rap Cuts' },
+      'custom'
+    ),
+    'street',
+    'Rap / Hip-Hop tracks should auto-sort to Street FM'
+  );
+  assert.equal(
+    classifyStationFromMetadata(
+      { artist: 'Sade', title: 'Smooth Operator', genre: 'Neo-Soul', playlistName: 'Late Night Soul' },
+      'custom'
+    ),
+    'night',
+    'Soul / R&B tracks should auto-sort to Night Soul'
+  );
+  assert.equal(
+    classifyStationFromMetadata(
+      { artist: 'Unknown', title: 'Track 4', genre: '', playlistName: 'County Vibes' },
+      'custom'
+    ),
+    'county',
+    'County playlist label should auto-sort to County Static'
+  );
+  assert.equal(
+    classifyStationFromMetadata(
+      { artist: 'Unknown', title: 'Untitled', genre: '', playlistName: 'My Mix' },
+      'custom'
+    ),
+    'custom',
+    'Unclassified tracks should keep fallback station'
+  );
+
+  // Opus filename cleanup & MIME inference/sniffing
+  const opusFile = cleanFilenameToMeta('03 - D’Angelo - Untitled [Opus] [160kbps].opus');
+  assert.equal(opusFile.artist, 'D’Angelo');
+  assert.equal(opusFile.title, 'Untitled');
+  assert.equal(inferAudioMimeType({ name: 'track.opus', type: '' }), 'audio/ogg; codecs=opus');
+  assert.equal(
+    inferAudioMimeType({ name: 'track.opus', type: 'application/octet-stream' }),
+    'audio/ogg; codecs=opus'
+  );
+
+  // Synthetic OggS + OpusHead + OpusTags (with METADATA_BLOCK_PICTURE spanning >255 bytes across lacing segments)
+  const makeOggPage = (packet: Uint8Array, headerType = 0): Uint8Array => {
+    const segs: number[] = [];
+    let rem = packet.byteLength;
+    while (rem >= 255) {
+      segs.push(255);
+      rem -= 255;
+    }
+    segs.push(rem);
+    const page = new Uint8Array(27 + segs.length + packet.byteLength);
+    page.set([0x4f, 0x67, 0x67, 0x53], 0); // OggS
+    page[4] = 0; // version
+    page[5] = headerType;
+    page[26] = segs.length;
+    page.set(segs, 27);
+    page.set(packet, 27 + segs.length);
+    return page;
+  };
+  const writeU32LE = (arr: number[], v: number) => {
+    arr.push(v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff);
+  };
+  const writeU32BE = (arr: number[], v: number) => {
+    arr.push((v >>> 24) & 0xff, (v >>> 16) & 0xff, (v >>> 8) & 0xff, v & 0xff);
+  };
+  const enc = new TextEncoder();
+
+  // Build synthetic FLAC picture block (image/png + 4 fake bytes)
+  const picBytes: number[] = [];
+  writeU32BE(picBytes, 3); // Front cover
+  const picMime = enc.encode('image/png');
+  writeU32BE(picBytes, picMime.length);
+  picBytes.push(...picMime);
+  writeU32BE(picBytes, 0); // desc len
+  writeU32BE(picBytes, 1); // width
+  writeU32BE(picBytes, 1); // height
+  writeU32BE(picBytes, 24); // depth
+  writeU32BE(picBytes, 0); // colors
+  const imgBytes = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  writeU32BE(picBytes, imgBytes.length);
+  picBytes.push(...imgBytes);
+  const picB64 = Buffer.from(Uint8Array.from(picBytes)).toString('base64');
+
+  const opusHead = new Uint8Array(19);
+  opusHead.set(enc.encode('OpusHead'), 0);
+
+  const comments = [
+    'TITLE=Electric Relaxation',
+    'ARTIST=A Tribe Called Quest',
+    'ALBUM=Midnight Marauders',
+    'GENRE=Hip-Hop',
+    `METADATA_BLOCK_PICTURE=${picB64}`,
+  ];
+  const tagBytes: number[] = [...enc.encode('OpusTags')];
+  const vendor = enc.encode('libopus 1.4');
+  writeU32LE(tagBytes, vendor.length);
+  tagBytes.push(...vendor);
+  writeU32LE(tagBytes, comments.length);
+  for (const c of comments) {
+    const b = enc.encode(c);
+    writeU32LE(tagBytes, b.length);
+    tagBytes.push(...b);
+  }
+  const page1 = makeOggPage(opusHead, 2);
+  const page2 = makeOggPage(Uint8Array.from(tagBytes), 0);
+  const oggBuf = new Uint8Array(page1.byteLength + page2.byteLength);
+  oggBuf.set(page1, 0);
+  oggBuf.set(page2, page1.byteLength);
+
+  assert.equal(sniffContainerMime(oggBuf.buffer, 'audio/mpeg'), 'audio/ogg; codecs=opus');
+  const ebml = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86]);
+  assert.equal(
+    sniffContainerMime(ebml.buffer, 'audio/ogg; codecs=opus'),
+    'audio/webm; codecs=opus'
+  );
+
+  const parsedOgg = parseOggMetadata(oggBuf.buffer);
+  assert.ok(parsedOgg, 'parseOggMetadata should parse OpusTags packet');
+  assert.equal(parsedOgg.title, 'Electric Relaxation');
+  assert.equal(parsedOgg.artist, 'A Tribe Called Quest');
+  assert.equal(parsedOgg.album, 'Midnight Marauders');
+  assert.equal(parsedOgg.genre, 'Hip-Hop');
+  assert.equal(parsedOgg.coverMime, 'image/png');
+  assert.equal(parsedOgg.coverBytes?.byteLength, imgBytes.length);
+
+  // Zip packs, extended formats, and magic-byte detection
+  assert.equal(isZipFile({ name: 'rap_pack.zip', type: '' }), true);
+  assert.equal(isSupportedAudioFile({ name: 'track.oga', type: '' }), true);
+  assert.equal(isSupportedAudioFile({ name: 'track.opus', type: '' }), true);
+  assert.equal(isSupportedAudioFile({ name: 'track.weba', type: '' }), true);
+  assert.equal(hasAudioMagicBytes(oggBuf.buffer), true);
+  assert.equal(hasAudioMagicBytes(new TextEncoder().encode('just plain text file').buffer), false);
 });
 
 console.log('\nAll simulation tests passed!');

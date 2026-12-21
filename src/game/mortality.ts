@@ -1,5 +1,5 @@
 import { createInjury } from './bodyAndEncounters';
-import { getPairTreaty, recordPoliticsEvent } from './gangPolitics';
+import { eliminateGangLeader, getPairTreaty, recordPoliticsEvent } from './gangPolitics';
 import type { FeedEntry, GameState, Gang, MilestoneBanner, Npc, Tile } from './types';
 import { clamp, pick, uid } from './utils';
 
@@ -98,8 +98,11 @@ export function killNpc(
     }
   }
 
-  if (gang && isBoss) {
-    gang.cohesion = clamp((gang.cohesion ?? 0.78) - 0.16, 0.2, 1);
+  if (gang && (isBoss || npc.crewRank >= 3)) {
+    const elim = eliminateGangLeader(state, gang, npc, opts.cause);
+    if (elim.wipedOut && addBanner) {
+      addBanner({ title: `${gang.tag} Wiped Out`, detail: `${gang.name} collapsed after losing leadership.`, tone: 'gold' });
+    }
   }
 }
 

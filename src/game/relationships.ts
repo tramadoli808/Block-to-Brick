@@ -16,7 +16,8 @@ import {
 } from './heritage';
 import { recordDeath } from './legacy';
 import { addHealthCondition, getPrimaryCommittedPartner } from './lifeSim';
-import { damageActiveVehicle, damageCarryWeapon, getCarryWeapon } from './economy';
+import { damageActiveVehicle, damageCarryWeapon, getCarryWeapon, markActiveVehicleHot, markCarryWeaponHot } from './economy';
+import { eliminateGangLeader, getPairTreaty, getRankLabel, shiftPairRelation, syncGangLeadersFromNpcs } from './gangPolitics';
 import { createPrisonState, recordPlayerCrime } from './prisonAndCourt';
 import { canUseTurnAction, clamp, cloneGameState, createRng, formatDate, pick, pronouns, recordTurnAction, uid } from './utils';
 import type { CreateNpcFn } from './gangOps';
@@ -59,7 +60,10 @@ export const RELATIONSHIP_ACTIONS: NpcActionMeta[] = [
   { id: 'intimidate', label: 'Intimidate', group: 'conflict' },
   { id: 'beat_up', label: 'Beat Up', group: 'conflict' },
   { id: 'rob', label: 'Rob', group: 'conflict' },
+  { id: 'tax_npc', label: 'Tax', group: 'conflict' },
   { id: 'set_up', label: 'Set Up', group: 'conflict', dangerous: true },
+  { id: 'hush_money', label: 'Hush ($95)', group: 'crew' },
+  { id: 'contract_hit', label: 'Contract Hit', group: 'conflict', dangerous: true },
   { id: 'kill', label: 'Kill', group: 'conflict', dangerous: true },
   { id: 'recruit', label: 'Recruit', group: 'crew' },
   { id: 'promote', label: 'Promote', group: 'crew' },
@@ -87,6 +91,9 @@ const REPEATABLE_NPC_ACTIONS = new Set<RelationshipActionId>([
   'intimidate',
   'beat_up',
   'rob',
+  'tax_npc',
+  'hush_money',
+  'recruit',
   'call_backup',
   'promote',
   'demote',
@@ -96,12 +103,16 @@ const GLOBAL_NPC_CAPS: Partial<Record<RelationshipActionId, { key: string; max: 
   intro: { key: 'npc:intro_total', max: 2, reason: 'Monthly intro limit (2/mo)' },
   ask_cash: { key: 'npc:ask_cash_total', max: 2, reason: 'Monthly cash ask limit (2/mo)' },
   rob: { key: 'npc:rob_total', max: 2, reason: 'Monthly shakedown limit (2/mo)' },
+  tax_npc: { key: 'npc:tax_total', max: 2, reason: 'Monthly tax limit (2/mo)' },
+  hush_money: { key: 'npc:hush_total', max: 2, reason: 'Monthly hush money limit (2/mo)' },
+  contract_hit: { key: 'npc:contract_hit_total', max: 1, reason: 'Already placed a contract hit this month' },
   intimidate: { key: 'npc:intimidate_total', max: 2, reason: 'Monthly pressure limit (2/mo)' },
   lay_low: { key: 'npc:lay_low_total', max: 1, reason: 'Already laid low this month' },
   crash_couch: { key: 'npc:crash_couch_total', max: 1, reason: 'Already crashed this month' },
   call_backup: { key: 'npc:call_backup_total', max: 1, reason: 'Already called backup this month' },
   job_plug: { key: 'npc:job_plug_total', max: 1, reason: 'Already took a job plug this month' },
   borrow_car: { key: 'npc:borrow_car_total', max: 1, reason: 'Already borrowed a whip this month' },
+  snitch: { key: 'npc:snitch_total', max: 1, reason: 'Already dropped a tip this month' },
 };
 
 export function getRelationshipActionRule(
@@ -260,6 +271,37 @@ function getBaseRelationshipActionRule(
   if (action === 'borrow_car') return { visible: true, enabled: !isBloodGrudge && npc.bond >= 25, label: baseLabel, reason: isBloodGrudge ? 'Blood grudge' : npc.bond < 25 ? 'Need +25 bond' : undefined };
   if (action === 'intro') return { visible: true, enabled: !isBloodGrudge && npc.bond >= 20, label: baseLabel, reason: isBloodGrudge ? 'Blood grudge' : npc.bond < 20 ? 'Need +20 bond' : undefined };
 
+  if (action === 'tax_npc') {
+    if (isFamily || npc.inPrison) return { visible: false, enabled: false };
+    return {
+      visible: true,
+      enabled: npc.bond < 50 && (p.clout >= 20 || Boolean(p.gangId)),
+      label: baseLabel,
+      reason: npc.bond >= 50 ? 'Too close to tax' : 'Need 20 clout or gang backing',
+    };
+  }
+  if (action === 'hush_money') {
+    if (isFamily || npc.inPrison) return { visible: false, enabled: false };
+    const needHush = npc.grudge !== 'none' || p.heat >= 15 || Boolean(state.pendingTrial);
+    return {
+      visible: needHush,
+      enabled: p.cash + p.bank >= 95,
+      label: baseLabel,
+      reason: p.cash + p.bank < 95 ? 'Need $95' : undefined,
+    };
+  }
+  if (action === 'contract_hit') {
+    if (isFamily) return { visible: false, enabled: false };
+    const isCrewed = Boolean(p.gangId);
+    const fee = isCrewed ? 140 : 320;
+    return {
+      visible: true,
+      enabled: !state.prison && (p.cash + p.bank >= fee),
+      label: `Contract Hit ($${fee})`,
+      reason: state.prison ? 'Inside County' : p.cash + p.bank < fee ? `Need $${fee}` : undefined,
+    };
+  }
+
   // Crew gates
   if (action === 'recruit') {
     if (!p.gangId || isFamily || npc.gangId === p.gangId) return { visible: false, enabled: false };
@@ -267,10 +309,20 @@ function getBaseRelationshipActionRule(
   }
   if (action === 'promote') {
     if (!p.gangId || npc.gangId !== p.gangId || npc.crewRank >= 4) return { visible: false, enabled: false };
+    const playerGang = state.gangs.find((g) => g.id === p.gangId);
+    const isBoss = Boolean(playerGang && playerGang.leaderName === p.name);
+    if (!isBoss || npc.name === playerGang?.leaderName) {
+      return { visible: true, enabled: false, label: baseLabel, reason: 'Shot Caller seat required' };
+    }
     return { visible: true, enabled: true, label: baseLabel };
   }
   if (action === 'demote') {
     if (!p.gangId || npc.gangId !== p.gangId || npc.crewRank <= 1) return { visible: false, enabled: false };
+    const playerGang = state.gangs.find((g) => g.id === p.gangId);
+    const isBoss = Boolean(playerGang && playerGang.leaderName === p.name);
+    if (!isBoss || npc.name === playerGang?.leaderName) {
+      return { visible: true, enabled: false, label: baseLabel, reason: 'Shot Caller seat required' };
+    }
     return { visible: true, enabled: true, label: baseLabel };
   }
   if (action === 'call_backup') {
@@ -854,6 +906,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       npc.bruises = Math.min(3, npc.bruises + 2);
       upgradeGrudge(npc, 36);
       if (carry && carry.maxAmmo > 0 && carry.ammo > 0) carry.ammo -= 1;
+      if (carry && carry.kind !== 'melee') markCarryWeaponHot(next, 1);
       const wear = damageCarryWeapon(next, 6, rng);
       if (wear.broke && wear.name) deltas.push({ label: `${wear.name} broke`, tone: 'neg' });
       if (dmg >= 10 && rng() < 0.35) {
@@ -890,9 +943,104 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       quote = 'When I walk out of county, remember this.';
       deltas.push({ label: `${npc.prisonMonths}m county`, tone: 'blue' }, { label: 'blood grudge', tone: 'neg' });
       break;
+    case 'tax_npc': {
+      category = 'money';
+      const haul = 45 + Math.floor(rng() * 75) + (npc.crewRank >= 3 ? 40 : 0) + (p.gangId ? 20 : 0);
+      p.cash += haul;
+      p.peakCash = Math.max(p.peakCash, p.cash + p.bank);
+      p.clout += 6;
+      p.heat = clamp(p.heat + 10, 0, 100);
+      npc.bond = clamp(npc.bond - 18, -100, 100);
+      upgradeGrudge(npc, 22);
+      recordPlayerCrime(p, 'robbery');
+      title = `Taxed ${npc.name}`;
+      body = `Collected $${haul} street tax off ${npc.name} near ${spot}.`;
+      deltas.push({ label: `+$${haul}`, tone: 'gold' }, { label: '+10 heat', tone: 'heat' }, { label: '-18 bond', tone: 'neg' });
+      break;
+    }
+    case 'hush_money': {
+      category = 'law';
+      const fee = 95;
+      if (p.cash + p.bank < fee) return prev;
+      const fromBank = Math.min(p.bank, fee);
+      p.bank -= fromBank;
+      p.cash -= fee - fromBank;
+      npc.bond = clamp(npc.bond + 10, -100, 100);
+      npc.grudgeScore = clamp(npc.grudgeScore - 26, 0, 100);
+      if (npc.grudgeScore < 16) npc.grudge = 'none';
+      else if (npc.grudgeScore < 42) npc.grudge = 'tension';
+      else if (npc.grudgeScore < 75) npc.grudge = 'beef';
+      p.heat = clamp(p.heat - 10, 0, 100);
+      if (next.pendingTrial) {
+        next.pendingTrial.evidence = clamp(next.pendingTrial.evidence - 10, 12, 98);
+      }
+      title = `Paid Hush Money to ${npc.name}`;
+      body = `Slid $${fee} to keep ${npc.name}'s lips zipped when detectives roll through ${spot}.`;
+      quote = 'Didn’t see a thing.';
+      deltas.push({ label: `-$${fee}`, tone: 'neg' }, { label: '-10 heat', tone: 'pos' }, { label: '-grudge', tone: 'pos' });
+      break;
+    }
+    case 'contract_hit': {
+      category = 'conflict';
+      const isCrewed = Boolean(p.gangId);
+      const fee = isCrewed ? 140 : 320;
+      if (p.cash + p.bank < fee) return prev;
+      const fromBank = Math.min(p.bank, fee);
+      p.bank -= fromBank;
+      p.cash -= fee - fromBank;
+      p.karma = clamp((p.karma ?? 0) - 24, -100, 100);
+      p.heat = clamp(p.heat + 20, 0, 100);
+      recordPlayerCrime(p, 'murder');
+      const odds = clamp((isCrewed ? 0.62 : 0.52) + (p.skills?.street ?? 12) * 0.002 + p.clout * 0.001, 0.35, 0.88);
+      if (rng() < odds) {
+        npc.alive = false;
+        npc.hp = 0;
+        npc.married = false;
+        npc.engaged = false;
+        if (p.partnerNpcId === npc.id) p.partnerNpcId = null;
+        p.clout += 22;
+        if (gang) {
+          const elim = eliminateGangLeader(next, gang, npc, `Contract hit paid by ${p.name}.`);
+          if (elim.wipedOut) {
+            deltas.push({ label: `${gang.tag} wiped out`, tone: 'purple' });
+          }
+          const playerGang = p.gangId ? next.gangs.find((g) => g.id === p.gangId) : null;
+          if (playerGang && gang.id !== playerGang.id) {
+            shiftPairRelation(playerGang, gang, -45, next.turn, { reason: 'Contract hit on member' });
+          }
+          gang.grudge = 'blood';
+          gang.relation = clamp(gang.relation - 35, -100, 100);
+        }
+        const refTile = next.tiles.find((t) => t.id === npc.tileId) ?? next.tiles.find((t) => t.id === p.homeTileId);
+        if (refTile) {
+          next.memorials.push({
+            id: uid('mur'),
+            name: npc.name,
+            tileId: refTile.id,
+            col: refTile.col,
+            row: refTile.row,
+            yearDied: next.timeline_year,
+            cause: 'Contract hit',
+            rank: npc.role,
+          });
+        }
+        title = `Contract Fulfilled: ${npc.name}`;
+        body = `Paid $${fee} (${isCrewed ? 'crew runner' : 'solo broker'}) — ${npc.name} never made it home from ${spot}.`;
+        deltas.push({ label: `-$${fee}`, tone: 'neg' }, { label: '+22 clout', tone: 'gold' }, { label: '+20 heat', tone: 'heat' });
+      } else {
+        upgradeGrudge(npc, 70);
+        p.heat = clamp(p.heat + 10, 0, 100);
+        title = `Contract Hit Botched (${npc.name})`;
+        body = `${npc.name} dodged the setup outside ${spot} and knows someone put money on ${pr.poss} head.`;
+        deltas.push({ label: `-$${fee}`, tone: 'neg' }, { label: 'blood grudge', tone: 'neg' }, { label: '+30 heat', tone: 'heat' });
+      }
+      break;
+    }
     case 'kill': {
       category = 'conflict';
       if (carry && carry.maxAmmo > 0 && carry.ammo > 0) carry.ammo -= 1;
+      if (carry && carry.kind !== 'melee') markCarryWeaponHot(next, 2);
+      markActiveVehicleHot(next);
       damageCarryWeapon(next, 9, rng);
       npc.alive = false;
       npc.hp = 0;
@@ -906,6 +1054,14 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       p.clout += 28;
       p.heat = clamp(p.heat + 38, 0, 100);
       if (gang) {
+        const elim = eliminateGangLeader(next, gang, npc, `Killed by ${p.name} outside ${spot}.`);
+        if (elim.wipedOut) {
+          deltas.push({ label: `${gang.tag} wiped out`, tone: 'purple' });
+        }
+        const playerGang = p.gangId ? next.gangs.find((g) => g.id === p.gangId) : null;
+        if (playerGang && gang.id !== playerGang.id) {
+          shiftPairRelation(playerGang, gang, -50, next.turn, { reason: `Player killed ${npc.name}` });
+        }
         gang.grudge = 'blood';
         gang.relation = clamp(gang.relation - 50, -100, 100);
         for (const o of next.npcs) {
@@ -918,38 +1074,123 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       if (rng() < 0.25) {
         addHealthCondition(next, 'ptsd');
       }
+      {
+        const refTile = next.tiles.find((t) => t.id === npc.tileId) ?? next.tiles.find((t) => t.id === p.homeTileId);
+        if (refTile) {
+          next.memorials.push({
+            id: uid('mur'),
+            name: npc.name,
+            tileId: refTile.id,
+            col: refTile.col,
+            row: refTile.row,
+            yearDied: next.timeline_year,
+            cause: `Killed by ${p.name}`,
+            rank: npc.role,
+          });
+        }
+      }
       title = `${npc.name} Dead`;
       body = `Cold silence swept ${spot} after taillights vanished.`;
       quote = '…';
       deltas.push({ label: '+1 kill', tone: 'neg' }, { label: '+38 heat', tone: 'heat' }, { label: 'crew: blood', tone: 'neg' });
       break;
     }
-    case 'recruit':
-      if (!p.gangId || npc.bond < 20 || npc.group === 'family') return prev;
-      npc.group = 'crew';
-      npc.gangId = p.gangId;
-      p.clout += 12;
-      title = `Recruited ${npc.name}`;
-      body = `Tied the bandana around ${pr.poss} collar behind ${spot}.`;
-      deltas.push({ label: '+1 crew', tone: 'purple' });
+    case 'recruit': {
+      if (!p.gangId || npc.bond < 20 || npc.group === 'family' || npc.gangId === p.gangId) return prev;
+      const playerGang = next.gangs.find((g) => g.id === p.gangId);
+      if (!playerGang) return prev;
+      const oldGang = npc.gangId ? next.gangs.find((g) => g.id === npc.gangId) ?? null : null;
+      const isLoyal = Boolean(npc.traits?.includes('loyal'));
+      const isGreedy = Boolean(npc.traits?.includes('greedy'));
+      const isHothead = Boolean(npc.traits?.includes('hothead'));
+      const oldTreaty = oldGang ? getPairTreaty(playerGang, oldGang.id).status : 'neutral';
+
+      let odds = 0.58 + (npc.bond - 20) * 0.008 + p.clout * 0.002 + p.streetRankIndex * 0.05;
+      if (oldGang) {
+        odds -= 0.26;
+        if (npc.name === oldGang.leaderName) odds -= 0.35;
+        else if (npc.crewRank >= 4) odds -= 0.18;
+        else if (npc.crewRank >= 3) odds -= 0.12;
+        if (oldTreaty === 'beef') odds -= 0.1;
+        if (oldTreaty === 'blood' || oldTreaty === 'war') odds -= 0.24;
+      }
+      if (isLoyal) odds += oldGang ? -0.18 : 0.1;
+      if (isGreedy) odds += p.clout >= 40 || p.streetRankIndex >= 2 ? 0.12 : -0.08;
+      if (isHothead) odds -= 0.08;
+      odds -= npc.grudgeScore * 0.006;
+      odds = clamp(odds, 0.12, 0.92);
+
+      if (rng() < odds) {
+        const oldRoleLabel = npc.role;
+        const oldGangTag = oldGang?.tag;
+        if (oldGang) {
+          if (oldGang.leaderName === npc.name) {
+            oldGang.leaderName = '';
+            oldGang.leaderVacancyUntilTurn = next.turn + 1;
+          }
+          oldGang.cohesion = clamp((oldGang.cohesion ?? 0.78) - 0.08, 0.2, 1);
+          shiftPairRelation(playerGang, oldGang, -14, next.turn, { reason: `Poached ${npc.name}` });
+        }
+        const startRank = oldGang ? clamp(Math.max(1, Math.min(2, npc.crewRank - 1)), 1, 2) : 1;
+        npc.group = 'crew';
+        npc.gangId = p.gangId;
+        npc.crewRank = startRank;
+        npc.role = `${playerGang.tag} ${getRankLabel(playerGang, startRank)}`;
+        npc.bond = clamp(npc.bond + 10, -100, 100);
+        p.clout += oldGang ? 18 : 12;
+        if (oldGang) syncGangLeadersFromNpcs(next, oldGang, rng);
+        syncGangLeadersFromNpcs(next, playerGang, rng);
+        title = `Recruited ${npc.name}`;
+        body = oldGang
+          ? `Flipped ${npc.name} (ex-${oldGangTag} ${oldRoleLabel}) — now running as ${npc.role} under ${playerGang.name}.`
+          : `Tied the bandana around ${pr.poss} collar behind ${spot}. Now repping ${npc.role}.`;
+        deltas.push({ label: npc.role, tone: 'purple' }, { label: `+${oldGang ? 18 : 12} clout`, tone: 'gold' });
+      } else {
+        npc.bond = clamp(npc.bond - (oldGang ? 10 : 6), -100, 100);
+        if (oldGang) upgradeGrudge(npc, 10);
+        const reason = oldGang
+          ? isLoyal
+            ? `Refused to flip on ${oldGang.tag} — stays loyal to ${pr.poss} old set.`
+            : npc.crewRank >= 3
+              ? `Not trading ${pr.poss} rank in ${oldGang.tag} for a fresh stripe.`
+              : `Turned down the offer to leave ${oldGang.tag} right now.`
+          : isGreedy
+            ? `Shrugged off the pitch — wants more clout and money behind ${playerGang.tag} first.`
+            : `Passed on wearing ${playerGang.tag} colors for now.`;
+        title = `${npc.name} Declined Recruit`;
+        body = `${reason} (${Math.round(odds * 100)}% odds)`;
+        quote = oldGang ? `I already rep ${oldGang.tag}.` : 'Not ready to tie my name to a set yet.';
+        deltas.push({ label: 'declined', tone: 'neg' }, { label: `${oldGang ? '-10' : '-6'} bond`, tone: 'neg' });
+      }
       break;
-    case 'promote':
+    }
+    case 'promote': {
       if (npc.gangId !== p.gangId || !p.gangId || npc.crewRank >= 4) return prev;
-      npc.crewRank += 1;
+      const playerGang = next.gangs.find((g) => g.id === p.gangId);
+      if (!playerGang || playerGang.leaderName !== p.name || npc.name === playerGang.leaderName) return prev;
+      npc.crewRank = clamp(npc.crewRank + 1, 1, 4);
+      npc.role = `${playerGang.tag} ${getRankLabel(playerGang, npc.crewRank)}`;
       npc.bond = clamp(npc.bond + 18, -100, 100);
+      syncGangLeadersFromNpcs(next, playerGang, rng);
       title = `Promoted ${npc.name}`;
-      body = `Bumped ${pr.obj} up a stripe.`;
-      deltas.push({ label: `rank ${npc.crewRank}`, tone: 'gold' });
+      body = `Bumped ${pr.obj} up to ${npc.role}.`;
+      deltas.push({ label: npc.role, tone: 'gold' });
       break;
-    case 'demote':
+    }
+    case 'demote': {
       if (npc.gangId !== p.gangId || !p.gangId || npc.crewRank <= 1) return prev;
-      npc.crewRank -= 1;
+      const playerGang = next.gangs.find((g) => g.id === p.gangId);
+      if (!playerGang || playerGang.leaderName !== p.name || npc.name === playerGang.leaderName) return prev;
+      npc.crewRank = clamp(npc.crewRank - 1, 1, 4);
+      npc.role = `${playerGang.tag} ${getRankLabel(playerGang, npc.crewRank)}`;
       npc.bond = clamp(npc.bond - 24, -100, 100);
       upgradeGrudge(npc, 26);
+      syncGangLeadersFromNpcs(next, playerGang, rng);
       title = `Demoted ${npc.name}`;
-      body = `Pulled ${pr.poss} corner keys.`;
-      deltas.push({ label: `rank ${npc.crewRank}`, tone: 'neg' });
+      body = `Pulled ${pr.poss} corner keys — knocked back to ${npc.role}.`;
+      deltas.push({ label: npc.role, tone: 'neg' });
       break;
+    }
     case 'call_backup':
       if (npc.bond < 18) return prev;
       p.clout += 8;
@@ -959,10 +1200,14 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       deltas.push({ label: '+8 clout', tone: 'gold' });
       break;
     case 'snitch':
+      if (npc.inPrison) return prev;
       category = 'law';
       npc.inPrison = true;
       npc.prisonMonths = 6 + Math.floor(rng() * 6);
       upgradeGrudge(npc, 80);
+      if (gang) {
+        syncGangLeadersFromNpcs(next, gang, rng);
+      }
       p.heat = clamp(p.heat - 30, 0, 100);
       p.clout = Math.max(0, p.clout - 18);
       title = `Snitched on ${npc.name}`;

@@ -161,8 +161,17 @@ export function buildTrialFromCrimes(
       baseMonths += 2;
       evidenceBonus = Math.max(evidenceBonus, 18);
     }
+    if (carryWep.hot) {
+      baseMonths += 1;
+      evidenceBonus += 16;
+    }
     p.weapons = p.weapons.filter((w) => w.id !== carryWep.id);
     p.carryWeaponId = null;
+  }
+
+  const activeVeh = p.activeVehicleId ? p.vehicles.find((v) => v.id === p.activeVehicleId && !v.impounded) : undefined;
+  if (activeVeh?.hot) {
+    evidenceBonus += 12;
   }
 
   const karmaEvMod = (p.karma ?? 0) >= 30 ? -10 : (p.karma ?? 0) <= -30 ? 8 : 0;

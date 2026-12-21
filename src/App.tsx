@@ -39,11 +39,14 @@ import { IsoCityCanvas } from './components/IsoCityCanvas';
 import { OverlaysAndModals } from './components/OverlaysAndModals';
 import { PixelPortrait } from './components/PixelPortrait';
 import { PrisonConsole } from './components/PrisonConsole';
+import { PWAInstallButton, OfflineIndicator } from './components/PWAControls';
+import { RadioMiniBar } from './components/RadioMiniBar';
 import { SelfGangTab } from './components/SelfGangTab';
 import { SelfLifeTab } from './components/SelfLifeTab';
 import { SettingsModal, type SettingsModalTab } from './components/SettingsModal';
 import { TypewriterText } from './components/TypewriterText';
 import { playSfx } from './game/audio';
+import { DEFAULT_RADIO_SETTINGS, radioEngine } from './game/radioEngine';
 import { applyCustomCityLabelsToState } from './game/cityGenerator';
 import {
   type CustomPacksBundle,
@@ -129,6 +132,9 @@ import {
   playGambling,
   pronouns,
   reclaimImpound,
+  replateVehicle,
+  chopVehicle,
+  scrubOpenCrimes,
   recordDeath,
   RELATIONSHIP_ACTIONS,
   reloadWeapon,
@@ -148,7 +154,17 @@ import {
 } from './game/engine';
 import { logAssetManifestToConsole } from './game/assetRegistry';
 import type { LifeActivityId, PrisonActionId } from './game/engine';
-import { ensureGangRoster, meetNewGangMember, runGangOperation, type GangOpId } from './game/gangOps';
+import {
+  dropRacket,
+  ensureGangRoster,
+  establishRacket,
+  isClaimableOpenTile,
+  isRacketEligibleTile,
+  meetNewGangMember,
+  runGangOperation,
+  squeezeRacket,
+  type GangOpId,
+} from './game/gangOps';
 import {
   checkJobEligibility,
   enrollProgram,
@@ -280,6 +296,7 @@ export default function App() {
   const [selectedNpcId, setSelectedNpcId] = useState<string | null>(null);
   const [feedFilter, setFeedFilter] = useState<'all' | FeedCategory>('all');
   const [peopleFilter, setPeopleFilter] = useState<'all' | NpcGroup | 'prison'>('all');
+  const [peopleCloseness, setPeopleCloseness] = useState<'all' | 'close' | 'not_close'>('all');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsModalTab>('general');
   const [remindersOpen, setRemindersOpen] = useState(false);
@@ -958,13 +975,17 @@ export default function App() {
     playSfx(res.ok ? 'milestone' : 'click', state.settings.muted);
   };
 
-  const handleGangOp = (op: GangOpId, targetGangId?: GangId, targetNpcId?: string) => {
-    const res = runGangOperation(state, op, targetGangId, targetNpcId);
+  const handleGangOp = (op: GangOpId, targetGangId?: GangId, targetNpcId?: string, targetTileId?: string) => {
+    const res = runGangOperation(state, op, targetGangId, targetNpcId, targetTileId);
     setState(res.state);
     setToast(res.msg);
     playSfx(
       res.ok
         ? op === 'hit_turf' ||
+          op === 'claim_block' ||
+          op === 'boss_hit' ||
+          op === 'crew_boss_hit' ||
+          op === 'squad_shakedown' ||
           op === 'execute_mission' ||
           op === 'challenge_leader' ||
           op === 'order_crew_hit' ||
@@ -974,6 +995,34 @@ export default function App() {
         : 'click',
       state.settings.muted
     );
+  };
+
+  const handleEstablishRacket = (tileId: string) => {
+    const res = establishRacket(state, tileId);
+    setState(res.state);
+    setToast(res.msg);
+    playSfx(res.ok ? 'coin' : 'click', state.settings.muted);
+  };
+
+  const handleSqueezeRacket = (tileId: string) => {
+    const res = squeezeRacket(state, tileId);
+    setState(res.state);
+    setToast(res.msg);
+    playSfx(res.ok ? 'coin' : 'click', state.settings.muted);
+  };
+
+  const handleDropRacket = (tileId: string) => {
+    const res = dropRacket(state, tileId);
+    setState(res.state);
+    setToast(res.msg);
+    playSfx('click', state.settings.muted);
+  };
+
+  const handleScrubTrail = () => {
+    const res = scrubOpenCrimes(state);
+    setState(res.state);
+    setToast(res.msg);
+    playSfx(res.ok ? 'coin' : 'click', state.settings.muted);
   };
 
   const handleMeetCrew = () => {
@@ -1161,6 +1210,70 @@ export default function App() {
     setState((prev) => ({ ...prev, settings: { ...prev.settings, ...patch } }));
   };
 
+  const currentRadioSettings = useMemo(
+    () => ({ ...DEFAULT_RADIO_SETTINGS, ...(state.settings.radio ?? {}) }),
+    [state.settings.radio]
+  );
+
+  const handleUpdateRadio = useCallback((patch: Partial<typeof DEFAULT_RADIO_SETTINGS>) => {
+    setState((prev) => ({
+      ...prev,
+      settings: {
+        ...prev.settings,
+        radio: {
+          ...DEFAULT_RADIO_SETTINGS,
+          ...(prev.settings.radio ?? {}),
+          ...patch,
+        },
+      },
+    }));
+  }, []);
+
+  useEffect(() => {
+    radioEngine.applySettings(state.settings.radio);
+  }, [state.settings.radio]);
+
+  const inBloodWar = useMemo(() => {
+    if (!state.player.gangId) return false;
+    const pg = state.gangs.find((g) => g.id === state.player.gangId && g.isActive !== false);
+    if (!pg?.treaties) return false;
+    return Object.entries(pg.treaties).some(([otherId, t]) => {
+      if (t.status !== 'blood') return false;
+      const other = state.gangs.find((g) => g.id === otherId);
+      return Boolean(other && other.isActive !== false);
+    });
+  }, [state.gangs, state.player.gangId]);
+
+  const hasCombat = Boolean(state.pendingAmbush || state.pendingEncounter);
+  const hasTrial = Boolean(state.pendingTrial);
+  const hasModal = Boolean(state.pendingEvent || settingsOpen);
+  const inPrison = Boolean(state.prison);
+  const isDead = Boolean(state.player.dead);
+
+  useEffect(() => {
+    radioEngine.setMoodState({
+      dead: isDead,
+      inPrison,
+      hasCombat,
+      hasTrial,
+      hasModal,
+      inBloodWar,
+      onAutoStationChange: (station) => {
+        setState((prev) => {
+          const prevRadio = { ...DEFAULT_RADIO_SETTINGS, ...(prev.settings.radio ?? {}) };
+          if (prevRadio.activeStation === station) return prev;
+          return {
+            ...prev,
+            settings: {
+              ...prev.settings,
+              radio: { ...prevRadio, activeStation: station },
+            },
+          };
+        });
+      },
+    });
+  }, [isDead, inPrison, hasCombat, hasTrial, hasModal, inBloodWar]);
+
   const togglePlugin = (pluginId: string) => {
     setState((prev) => {
       const current = prev.settings.enabledPlugins[pluginId] ?? true;
@@ -1183,7 +1296,10 @@ export default function App() {
         <div className="mx-auto my-auto w-full max-w-3xl shrink-0 border border-[#262632] bg-[#111115] p-4 sm:p-7">
           <div className="flex flex-row items-center justify-between gap-3 border-b border-[#262632] pb-4 sm:items-start sm:gap-4 sm:pb-5">
             <div className="min-w-0 flex-1">
-              <h1 className="font-pixel text-3xl leading-none text-[#ecebe4] sm:text-5xl">Block to Brick</h1>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h1 className="font-pixel text-3xl leading-none text-[#ecebe4] sm:text-5xl">Block to Brick</h1>
+                <PWAInstallButton />
+              </div>
               <p className="mt-1.5 text-[11px] leading-snug text-[#9896a3] sm:text-xs">
                 {state.city.gridSize ?? 24}×{state.city.gridSize ?? 24} living isometric city{state.city.geographyType ? ` · ${state.city.geographyType}` : ''} · seed {state.city.seed}
               </p>
@@ -1573,6 +1689,7 @@ export default function App() {
           onSyncCustomGangs={handleSyncCustomGangs}
           onCustomPacksChanged={handleCustomPacksChanged}
         />
+        <OfflineIndicator />
       </div>
     );
   }
@@ -1619,11 +1736,24 @@ export default function App() {
   /* ---------------- FILTERED LISTS ---------------- */
 
   const filteredFeed = state.feed.filter((f) => feedFilter === 'all' || f.category === feedFilter);
+  const isCloseNpc = (n: Npc) =>
+    n.group === 'family' ||
+    n.group === 'partner' ||
+    n.group === 'crew' ||
+    Boolean(n.isChild) ||
+    Boolean(n.married) ||
+    Boolean(n.engaged) ||
+    n.role === 'Ex-Cellmate' ||
+    n.role === 'Cellmate' ||
+    (n.alive && n.bond >= 25);
+
   const filteredNpcs = state.npcs.filter((n) => {
-    if (peopleFilter === 'all') return true;
     if (peopleFilter === 'prison') return n.alive && n.inPrison;
-    return n.group === peopleFilter;
+    if (peopleFilter !== 'all' && n.group !== peopleFilter) return false;
+    return true;
   });
+  const closeNpcs = filteredNpcs.filter(isCloseNpc);
+  const notCloseNpcs = filteredNpcs.filter((n) => !isCloseNpc(n));
 
   const renderTileInspector = (floating: boolean) => {
     if (!selectedTile) return null;
@@ -1807,6 +1937,67 @@ export default function App() {
                 </button>
               )}
 
+              {!tGang && state.player.gangId && isClaimableOpenTile(selectedTile) && (() => {
+                const pGang = state.gangs.find((g) => g.id === state.player.gangId);
+                const canClaim = canUseTurnAction(state, 'gang:claim_block', 1);
+                if (!pGang) return null;
+                return (
+                  <button
+                    type="button"
+                    disabled={!canClaim || state.player.cash + state.player.bank < 60}
+                    onClick={() => handleGangOp('claim_block', undefined, undefined, selectedTile.id)}
+                    className="col-span-2 h-9 border border-[#4fb477]/80 bg-[#132018] text-[11px] font-medium text-[#ecebe4] hover:border-[#ecebe4] disabled:opacity-40"
+                  >
+                    {canClaim ? `Claim Block for ${pGang.tag} ($60)` : 'Block Claimed (Done)'}
+                  </button>
+                );
+              })()}
+
+              {tGang && state.player.gangId && tGang.id !== state.player.gangId && (() => {
+                const pGang = state.gangs.find((g) => g.id === state.player.gangId);
+                const canHit = canUseTurnAction(state, 'gang:hit_turf', 1);
+                if (!pGang) return null;
+                return (
+                  <button
+                    type="button"
+                    disabled={!canHit}
+                    onClick={() => handleGangOp('hit_turf', tGang.id, undefined, selectedTile.id)}
+                    className="col-span-2 h-9 border border-[#b23a3a] bg-[#1f1313] text-[11px] font-medium text-[#f0a3a3] hover:border-[#d96363] disabled:opacity-40"
+                  >
+                    {canHit ? `Hit Block for ${pGang.tag}` : 'Turf Hit (Done)'}
+                  </button>
+                );
+              })()}
+
+              {isRacketEligibleTile(selectedTile) && (!tGang || tGang.id === state.player.gangId) && (() => {
+                const existingRacket = (state.rackets ?? []).find((r) => r.tileId === selectedTile.id);
+                const estCut = clamp(Math.round(55 + (selectedTile.footTraffic ?? 45) * 0.85 + (selectedTile.zone === 'downtown' ? 28 : 0)), 65, 165);
+                if (existingRacket) {
+                  const canSq = canUseTurnAction(state, 'racket:squeeze', 1);
+                  return (
+                    <button
+                      type="button"
+                      disabled={!canSq}
+                      onClick={() => handleSqueezeRacket(selectedTile.id)}
+                      className="col-span-2 h-8 border border-[#d6a754] bg-[#211a10] text-[10px] font-medium text-[#d6a754] disabled:opacity-40"
+                    >
+                      {canSq ? `Squeeze Racket Early (~$${Math.round(existingRacket.monthlyCut * 1.45)})` : `Racket Active (+$${existingRacket.monthlyCut}/mo)`}
+                    </button>
+                  );
+                }
+                const canSet = canUseTurnAction(state, 'racket:setup', 1) && (state.rackets ?? []).length < 4;
+                return (
+                  <button
+                    type="button"
+                    disabled={!canSet}
+                    onClick={() => handleEstablishRacket(selectedTile.id)}
+                    className="col-span-2 h-8 border border-[#c8963e]/70 bg-[#1a150e] text-[10px] font-medium text-[#d6a754] hover:border-[#ecebe4] disabled:opacity-40"
+                  >
+                    {canSet ? `Run Protection Racket (+$${estCut}/mo)` : (state.rackets ?? []).length >= 4 ? 'Rackets Full (4/4)' : 'Racket Setup (Done)'}
+                  </button>
+                );
+              })()}
+
               {tGang && state.player.gangId !== tGang.id && (
                 <button
                   type="button"
@@ -1881,6 +2072,36 @@ export default function App() {
                         Tune {activeVehicle.name} S{(activeVehicle.tuneLevel ?? 0) + 1} ($220)
                       </button>
                     )}
+                    {activeVehicle && activeVehicle.hot && (
+                      <button
+                        type="button"
+                        disabled={!canUseTurnAction(state, 'clean:replate', 1)}
+                        onClick={() => {
+                          const r = replateVehicle(state, activeVehicle.id);
+                          setState(r.state);
+                          setToast(r.msg);
+                          playSfx(r.ok ? 'metal' : 'click', state.settings.muted);
+                        }}
+                        className="col-span-2 h-8 border border-[#6fa2d4] bg-[#121c26] text-[10px] font-medium text-[#6fa2d4] disabled:opacity-40"
+                      >
+                        Re-Plate Hot {activeVehicle.name} ($110)
+                      </button>
+                    )}
+                    {activeVehicle && (
+                      <button
+                        type="button"
+                        disabled={!canUseTurnAction(state, 'clean:chop', 1)}
+                        onClick={() => {
+                          const r = chopVehicle(state, activeVehicle.id);
+                          setState(r.state);
+                          setToast(r.msg);
+                          playSfx(r.ok ? 'coin' : 'click', state.settings.muted);
+                        }}
+                        className="col-span-2 h-8 border border-[#c8963e]/70 bg-[#211a10] text-[10px] font-medium text-[#d6a754] disabled:opacity-40"
+                      >
+                        Chop {activeVehicle.name} (~${Math.max(40, Math.round(activeVehicle.value * 0.74 * clamp((activeVehicle.condition ?? 100) / 100, 0.45, 1)))})
+                      </button>
+                    )}
                     {impCar && (
                       <button
                         type="button"
@@ -1905,6 +2126,17 @@ export default function App() {
                   {canUseTurnAction(state, 'life:launder', 2)
                     ? `Launder Street Cash ($120 · ${2 - getTurnActionCount(state, 'life:launder')}/2)`
                     : 'Laundered 2/2 This Month'}
+                </button>
+              )}
+
+              {(selectedTile.landmark === 'courthouse' || selectedTile.landmark === 'stash_house') && (
+                <button
+                  type="button"
+                  disabled={!canUseTurnAction(state, 'clean:fixer', 1)}
+                  onClick={handleScrubTrail}
+                  className="col-span-2 flex h-8 items-center justify-center gap-1 border border-[#6fa2d4] bg-[#121c26] text-[10px] font-medium text-[#6fa2d4] disabled:opacity-40"
+                >
+                  {canUseTurnAction(state, 'clean:fixer', 1) ? 'Scrub Open Trail — Fixer ($180)' : 'Fixer Used (Done)'}
                 </button>
               )}
 
@@ -2244,6 +2476,14 @@ export default function App() {
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
+              <PWAInstallButton compact />
+              <RadioMiniBar
+                radioSettings={currentRadioSettings}
+                sfxMuted={state.settings.muted}
+                onUpdateRadio={handleUpdateRadio}
+                onToggleSfxMute={() => updateSettings({ muted: !state.settings.muted })}
+                onOpenRadioSettings={() => openSettingsModal('radio')}
+              />
               <button
                 type="button"
                 onClick={() => setRemindersOpen((v) => !v)}
@@ -2662,8 +2902,29 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-                  {filteredNpcs.map((npc) => {
+                <div className="flex flex-wrap items-center gap-1.5 border-b border-[#262632] pb-2">
+                  {([
+                    { id: 'all', label: `All (${filteredNpcs.length})` },
+                    { id: 'close', label: `Close (${closeNpcs.length})` },
+                    { id: 'not_close', label: `Not Close (${notCloseNpcs.length})` },
+                  ] as const).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setPeopleCloseness(tab.id)}
+                      className={`h-7 border px-2.5 text-[10px] font-semibold ${
+                        peopleCloseness === tab.id
+                          ? 'border-[#d6a754] bg-[#211a10] text-[#d6a754]'
+                          : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3] hover:text-[#ecebe4]'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+
+                {(() => {
+                  const renderNpcCard = (npc: Npc) => {
                     const gColor = npc.gangId ? state.gangs.find((g) => g.id === npc.gangId)?.color ?? null : null;
                     return (
                       <button
@@ -2720,8 +2981,41 @@ export default function App() {
                         </div>
                       </button>
                     );
-                  })}
-                </div>
+                  };
+
+                  return (
+                    <div className="space-y-4">
+                      {(peopleCloseness === 'all' || peopleCloseness === 'close') && (
+                        <section className="space-y-2">
+                          <h3 className="text-[11px] font-semibold uppercase tracking-wide text-[#4fb477]">
+                            Close · {closeNpcs.length}
+                          </h3>
+                          {closeNpcs.length === 0 ? (
+                            <p className="text-[11px] text-[#6c6a76]">No close contacts matching this filter.</p>
+                          ) : (
+                            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                              {closeNpcs.map(renderNpcCard)}
+                            </div>
+                          )}
+                        </section>
+                      )}
+                      {(peopleCloseness === 'all' || peopleCloseness === 'not_close') && (
+                        <section className="space-y-2">
+                          <h3 className="text-[11px] font-semibold uppercase tracking-wide text-[#9896a3]">
+                            Not Close · {notCloseNpcs.length}
+                          </h3>
+                          {notCloseNpcs.length === 0 ? (
+                            <p className="text-[11px] text-[#6c6a76]">No distant contacts or rivals matching this filter.</p>
+                          ) : (
+                            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                              {notCloseNpcs.map(renderNpcCard)}
+                            </div>
+                          )}
+                        </section>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             </div>
 
@@ -3202,6 +3496,8 @@ export default function App() {
                       }}
                       onMeetCrew={handleMeetCrew}
                       onGangOp={handleGangOp}
+                      onSqueezeRacket={handleSqueezeRacket}
+                      onDropRacket={handleDropRacket}
                       onOpenNpc={handleOpenNpc}
                       onJumpToTile={jumpToTile}
                       onSyncRoster={handleSyncRoster}
@@ -3819,6 +4115,7 @@ export default function App() {
           </nav>
         </div>
       </footer>
+      <OfflineIndicator />
     </div>
   );
 }

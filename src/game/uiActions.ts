@@ -1,7 +1,7 @@
 import { createInjury, defaultBodyState, getPerceptionBonus } from './bodyAndEncounters';
 import { getFallbackHomeTileId, getPoiTile } from './cityGenerator';
 import { HAIR_COLORS, STREET_RANKS, ZONE_META } from './data';
-import { damageActiveVehicle, damageCarryWeapon, getCarryWeapon } from './economy';
+import { damageActiveVehicle, damageCarryWeapon, getCarryWeapon, markActiveVehicleHot, markCarryWeaponHot } from './economy';
 import { recordDeath } from './legacy';
 import type { CreateNpcFn } from './gangOps';
 import { setPairTreaty } from './gangPolitics';
@@ -33,6 +33,8 @@ export function resolveAmbushAction(
     const hasLoaded = w && (w.maxAmmo === 0 || w.ammo > 0);
     const wepBonus = hasLoaded ? Math.min(0.32, w.damage * 0.0055) : 0;
     if (w && w.maxAmmo > 0 && w.ammo > 0) w.ammo -= 1;
+    if (w && w.kind !== 'melee') markCarryWeaponHot(next, 1);
+    if (v && Math.random() < 0.5) markActiveVehicleHot(next);
     const wear = damageCarryWeapon(next, 7, () => Math.random());
 
     const win =

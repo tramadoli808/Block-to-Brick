@@ -14,6 +14,10 @@ export type SfxKind =
   | 'reload'
   | 'metal';
 
+export function getSharedAudioContext(): AudioContext | null {
+  return ensureCtx();
+}
+
 function ensureCtx(): AudioContext | null {
   if (typeof window === 'undefined') return null;
   try {

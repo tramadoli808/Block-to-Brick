@@ -264,6 +264,113 @@ function drawPixelDisc(
   }
 }
 
+interface CloudCacheEntry {
+  key: string;
+  sprites: HTMLCanvasElement[];
+}
+
+interface SkylineCacheEntry {
+  key: string;
+  farCanvas: HTMLCanvasElement;
+  nearCanvas: HTMLCanvasElement;
+  spanW: number;
+  baseH: number;
+}
+
+interface VignetteCacheEntry {
+  key: string;
+  canvas: HTMLCanvasElement;
+}
+
+let cloudCache: CloudCacheEntry | null = null;
+let skylineCache: SkylineCacheEntry | null = null;
+let vignetteCache: VignetteCacheEntry | null = null;
+
+function getCloudSprites(timeOfDay: TimeOfDay, pal: SkyPalette): HTMLCanvasElement[] {
+  if (cloudCache && cloudCache.key === timeOfDay) return cloudCache.sprites;
+  const sprites: HTMLCanvasElement[] = [];
+  for (const c of CLOUDS) {
+    const rows = c.pattern;
+    const w = rows[0].length * PIX;
+    const h = rows.length * PIX;
+    const cvs = document.createElement('canvas');
+    cvs.width = w;
+    cvs.height = h;
+    const cctx = cvs.getContext('2d');
+    if (cctx) {
+      for (let ry = 0; ry < rows.length; ry++) {
+        const line = rows[ry];
+        for (let rx = 0; rx < line.length; rx++) {
+          const ch = line[rx];
+          if (ch === '.') continue;
+          cctx.fillStyle = ch === '1' ? pal.cloudTop : ch === '2' ? pal.cloudMid : pal.cloudShade;
+          cctx.fillRect(rx * PIX, ry * PIX, PIX, PIX);
+        }
+      }
+    }
+    sprites.push(cvs);
+  }
+  cloudCache = { key: timeOfDay, sprites };
+  return sprites;
+}
+
+function getSkylineLayerCache(
+  timeOfDay: TimeOfDay,
+  pal: SkyPalette,
+  width: number,
+  height: number
+): SkylineCacheEntry {
+  const spanW = Math.max(width, 960);
+  const farExtra = Math.round(height * 0.06);
+  const nearExtra = Math.round(height * 0.02);
+  const maxBh = SKYLINE.reduce((m, b) => Math.max(m, b.hPx * PIX), 120);
+  const baseH = maxBh + farExtra + 48;
+  const padX = 160;
+  const key = `${timeOfDay}:${Math.round(spanW / 64)}:${Math.round(height / 64)}`;
+  if (skylineCache && skylineCache.key === key) return skylineCache;
+
+  const makeLayer = (layerIdx: 0 | 1, extraH: number): HTMLCanvasElement => {
+    const cvs = document.createElement('canvas');
+    cvs.width = spanW + padX * 2;
+    cvs.height = baseH;
+    const lctx = cvs.getContext('2d');
+    if (!lctx) return cvs;
+    const bottomY = baseH;
+    for (const b of SKYLINE) {
+      if (b.layer !== layerIdx) continue;
+      const bx = Math.round((b.nx * spanW) / PIX) * PIX + padX;
+      const bw = b.wPx * PIX;
+      const bh = b.hPx * PIX + extraH;
+      const by = bottomY - bh;
+      lctx.fillStyle = layerIdx === 0 ? pal.skylineFar : pal.skylineNear;
+      lctx.fillRect(bx, by, bw, bh);
+      if (b.spire) {
+        lctx.fillRect(bx + Math.floor(b.wPx / 2) * PIX, by - 4 * PIX, PIX, 4 * PIX);
+      }
+      const cols = Math.floor((b.wPx - 2) / 2);
+      const rows = Math.floor((bh / PIX - 2) / 2);
+      for (let r = 0; r < rows; r++) {
+        for (let col = 0; col < cols; col++) {
+          const roll = hash01(b.seed * 13.7 + r * 31.1 + col * 7.9);
+          if (roll > pal.windowChance) continue;
+          lctx.fillStyle = roll < pal.windowChance * 0.65 ? pal.windowWarm : pal.windowCool;
+          lctx.fillRect(bx + (1 + col * 2) * PIX, by + (2 + r * 2) * PIX, PIX, PIX);
+        }
+      }
+    }
+    return cvs;
+  };
+
+  skylineCache = {
+    key,
+    farCanvas: makeLayer(0, farExtra),
+    nearCanvas: makeLayer(1, nearExtra),
+    spanW,
+    baseH,
+  };
+  return skylineCache;
+}
+
 export function drawPixelSkybox(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -343,7 +450,6 @@ export function drawPixelSkybox(
   if (timeOfDay === 'day') {
     drawPixelDisc(ctx, bodyX, bodyY, 6, '#fff3b0');
     drawPixelDisc(ctx, bodyX, bodyY, 4, '#fffce0');
-    // Subtle twinkling pixel sun rays
     const rayOffset = Math.sin(now * 0.002) > 0 ? 8 : 9;
     const gx = Math.round(bodyX / PIX) * PIX;
     const gy = Math.round(bodyY / PIX) * PIX;
@@ -355,7 +461,6 @@ export function drawPixelSkybox(
   } else if (timeOfDay === 'dusk') {
     drawPixelDisc(ctx, bodyX, bodyY, 8, '#ffe082', '#ff8547');
   } else {
-    // Pixel crescent moon with soft crater speckles
     drawPixelDisc(ctx, bodyX, bodyY, 6, '#e8eefc');
     drawPixelDisc(ctx, bodyX + 3 * PIX, bodyY - 2 * PIX, 5, '#090b1a');
     ctx.fillStyle = '#b4c2e0';
@@ -365,21 +470,15 @@ export function drawPixelSkybox(
     ctx.fillRect(mx - 2 * PIX, my - 2 * PIX, PIX, PIX);
   }
 
-  // 4. Slow-drifting pixel clouds
-  for (const c of CLOUDS) {
+  // 4. Slow-drifting cached pixel cloud sprites (1 drawImage per cloud)
+  const cloudSprites = getCloudSprites(timeOfDay, pal);
+  for (let i = 0; i < CLOUDS.length; i++) {
+    const c = CLOUDS[i];
+    const sprite = cloudSprites[i];
     const rawX = ((c.nx + now * c.speed) % 1.28) - 0.14;
     const baseX = Math.round((rawX * width + camX * 0.03) / PIX) * PIX;
     const baseY = Math.round((c.ny * height) / PIX) * PIX;
-    const rows = c.pattern;
-    for (let ry = 0; ry < rows.length; ry++) {
-      const line = rows[ry];
-      for (let rx = 0; rx < line.length; rx++) {
-        const ch = line[rx];
-        if (ch === '.') continue;
-        ctx.fillStyle = ch === '1' ? pal.cloudTop : ch === '2' ? pal.cloudMid : pal.cloudShade;
-        ctx.fillRect(baseX + rx * PIX, baseY + ry * PIX, PIX, PIX);
-      }
-    }
+    ctx.drawImage(sprite, baseX, baseY);
   }
 
   // 5. Stepped horizon light haze (city glow at night, sunset band at dusk)
@@ -388,37 +487,26 @@ export function drawPixelSkybox(
   ctx.fillRect(0, horizonY - 12 * PIX, width, 14 * PIX);
   ctx.fillRect(0, horizonY - 5 * PIX, width, 8 * PIX);
 
-  // 6. Subtle parallax pixel skyline silhouette along the bottom edge
-  const parallaxBase = Math.round((camY * 0.015) / PIX) * PIX;
+  // 6. Cached parallax pixel skyline layers (2 drawImages + blinking spire beacons)
+  const slCache = getSkylineLayerCache(timeOfDay, pal, width, height);
+  const parallaxBase = Math.max(-16, Math.min(16, Math.round((camY * 0.015) / PIX) * PIX));
   const baseBottom = Math.round(height / PIX) * PIX;
-  for (const b of SKYLINE) {
-    const parallaxX = b.layer === 0 ? camX * 0.035 : camX * 0.065;
-    const bx = Math.round((b.nx * Math.max(width, 960) + parallaxX) / PIX) * PIX;
-    const bw = b.wPx * PIX;
-    const bh = b.hPx * PIX + (b.layer === 0 ? Math.round(height * 0.06) : Math.round(height * 0.02));
-    if (bx + bw < -16 || bx > width + 16) continue;
-    const by = baseBottom - bh + Math.max(-16, Math.min(16, parallaxBase));
+  const farX = Math.round((camX * 0.035) / PIX) * PIX - 160;
+  const nearX = Math.round((camX * 0.065) / PIX) * PIX - 160;
+  const layerY = baseBottom - slCache.baseH + parallaxBase;
+  ctx.drawImage(slCache.farCanvas, farX, layerY);
+  ctx.drawImage(slCache.nearCanvas, nearX, layerY);
 
-    ctx.fillStyle = b.layer === 0 ? pal.skylineFar : pal.skylineNear;
-    ctx.fillRect(bx, by, bw, baseBottom - by + 24);
-    if (b.spire) {
-      ctx.fillRect(bx + Math.floor(b.wPx / 2) * PIX, by - 4 * PIX, PIX, 4 * PIX);
-      if (timeOfDay !== 'day' && Math.sin(now * 0.004 + b.seed) > 0.25) {
-        ctx.fillStyle = '#ff5757';
-        ctx.fillRect(bx + Math.floor(b.wPx / 2) * PIX, by - 5 * PIX, PIX, PIX);
-      }
-    }
-
-    // Lit pixel windows in silhouette
-    const cols = Math.floor((b.wPx - 2) / 2);
-    const rows = Math.floor((bh / PIX - 2) / 2);
-    for (let r = 0; r < rows; r++) {
-      for (let col = 0; col < cols; col++) {
-        const roll = hash01(b.seed * 13.7 + r * 31.1 + col * 7.9);
-        if (roll > pal.windowChance) continue;
-        ctx.fillStyle = roll < pal.windowChance * 0.65 ? pal.windowWarm : pal.windowCool;
-        ctx.fillRect(bx + (1 + col * 2) * PIX, by + (2 + r * 2) * PIX, PIX, PIX);
-      }
+  if (timeOfDay !== 'day') {
+    ctx.fillStyle = '#ff5757';
+    for (const b of SKYLINE) {
+      if (!b.spire) continue;
+      if (Math.sin(now * 0.004 + b.seed) <= 0.25) continue;
+      const parallaxX = b.layer === 0 ? camX * 0.035 : camX * 0.065;
+      const bx = Math.round((b.nx * slCache.spanW + parallaxX) / PIX) * PIX;
+      const bh = b.hPx * PIX + (b.layer === 0 ? Math.round(height * 0.06) : Math.round(height * 0.02));
+      const by = baseBottom - bh + parallaxBase;
+      ctx.fillRect(bx + Math.floor(b.wPx / 2) * PIX, by - 5 * PIX, PIX, PIX);
     }
   }
 
@@ -432,25 +520,33 @@ export function drawTimeOfDayTint(
   timeOfDay: TimeOfDay
 ): void {
   const pal = PALETTES[timeOfDay];
-  ctx.save();
+  const rw = Math.max(1, Math.round(width));
+  const rh = Math.max(1, Math.round(height));
+  const key = `${timeOfDay}:${rw}x${rh}`;
 
-  // Gentle ambient atmospheric wash over the isometric city
-  ctx.fillStyle = pal.tintColor;
-  ctx.fillRect(0, 0, width, height);
+  if (!vignetteCache || vignetteCache.key !== key) {
+    const cvs = document.createElement('canvas');
+    cvs.width = rw;
+    cvs.height = rh;
+    const vctx = cvs.getContext('2d');
+    if (vctx) {
+      vctx.fillStyle = pal.tintColor;
+      vctx.fillRect(0, 0, rw, rh);
+      const rad = vctx.createRadialGradient(
+        rw * 0.5,
+        rh * 0.5,
+        Math.min(rw, rh) * 0.28,
+        rw * 0.5,
+        rh * 0.5,
+        Math.max(rw, rh) * 0.72
+      );
+      rad.addColorStop(0, 'rgba(0,0,0,0)');
+      rad.addColorStop(1, pal.vignetteColor);
+      vctx.fillStyle = rad;
+      vctx.fillRect(0, 0, rw, rh);
+    }
+    vignetteCache = { key, canvas: cvs };
+  }
 
-  // Subtle corner vignette for depth so lights and YOU pin pop sharply
-  const rad = ctx.createRadialGradient(
-    width * 0.5,
-    height * 0.5,
-    Math.min(width, height) * 0.28,
-    width * 0.5,
-    height * 0.5,
-    Math.max(width, height) * 0.72
-  );
-  rad.addColorStop(0, 'rgba(0,0,0,0)');
-  rad.addColorStop(1, pal.vignetteColor);
-  ctx.fillStyle = rad;
-  ctx.fillRect(0, 0, width, height);
-
-  ctx.restore();
+  ctx.drawImage(vignetteCache.canvas, 0, 0, width, height);
 }

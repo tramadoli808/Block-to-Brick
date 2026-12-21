@@ -167,7 +167,10 @@ export type RelationshipActionId =
   | 'divorce'
   | 'break_up'
   | 'post_bail'
-  | 'breakout_npc';
+  | 'breakout_npc'
+  | 'tax_npc'
+  | 'contract_hit'
+  | 'hush_money';
 
 export type EducationLevel = 'none' | 'ged' | 'trade' | 'college' | 'law';
 export type SkillKey = 'tech' | 'business' | 'music' | 'law' | 'street';
@@ -250,6 +253,8 @@ export interface WeaponInstance {
   durability: number;
   resale: number;
   origin: 'pawn' | 'plug' | 'crafted' | 'loot';
+  hot?: boolean;
+  hotCount?: number;
 }
 
 export interface VehicleDef {
@@ -274,6 +279,7 @@ export interface VehicleRecord {
   condition: number;
   tuneLevel?: number;
   impounded?: boolean;
+  hot?: boolean;
 }
 
 export interface ActiveInitiation {
@@ -466,6 +472,8 @@ export interface GangLeaderRecord {
   heat: number; // 0..100
   status: GangLeaderStatus;
   assignedDistrictId?: string;
+  diedTurn?: number;
+  cause?: string;
 }
 
 export interface GangPoliticsEvent {
@@ -523,6 +531,9 @@ export interface Gang {
   palette?: GangPalette;
   rankLabels?: Record<GangRankTier, string>;
   leaders?: GangLeaderRecord[];
+  fallenLeaders?: GangLeaderRecord[];
+  leaderVacancyUntilTurn?: number;
+  leaderDeaths?: number;
   splinterCount?: number;
   foundedTurn?: number;
   foundedReason?: 'origin' | 'vacuum' | 'splinter' | 'player' | 'merge';
@@ -591,6 +602,18 @@ export interface PropertyRecord {
   upgradeLevel: 0 | 1 | 2 | 3;
   isFront: boolean;
   acquiredTurn: number;
+}
+
+export interface RacketRecord {
+  tileId: string;
+  label: string;
+  zone: ZoneType;
+  gangId: GangId | null;
+  monthlyCut: number;
+  heatPerTurn: number;
+  heat: number;
+  monthsActive: number;
+  establishedTurn: number;
 }
 
 export interface FeedEntry {
@@ -781,6 +804,21 @@ export interface PlayerState {
   activeMission?: GangMission | null;
 }
 
+export type RadioStationId = 'street' | 'night' | 'county' | 'custom';
+
+export interface RadioSettings {
+  musicVolume: number;
+  musicMuted: boolean;
+  activeStation: RadioStationId;
+  autoSwitchStation: boolean;
+  includeBuiltInBeats: boolean;
+  crossfadeSeconds: number;
+  shuffle: boolean;
+  repeatMode: 'station' | 'one';
+  autoSortUploads: boolean;
+  autoFetchOnlineMeta: boolean;
+}
+
 export interface GameSettings {
   textSpeed: 'instant' | 'snappy' | 'typewriter';
   autoFollowCamera: boolean;
@@ -792,6 +830,7 @@ export interface GameSettings {
   colorBlindPatterns: boolean;
   muted: boolean;
   enabledPlugins: Record<string, boolean>;
+  radio?: RadioSettings;
 }
 
 export interface CityMeta {
@@ -820,6 +859,7 @@ export interface GameState {
   gangPoliticsLog?: GangPoliticsEvent[];
   npcs: Npc[];
   properties: PropertyRecord[];
+  rackets?: RacketRecord[];
   player: PlayerState;
   prison: PrisonState | null;
   pendingTrial: PendingTrial | null;

@@ -37,10 +37,13 @@ import {
 import { assignStreetNickname, generateHeritage, nameFromHeritage } from '../game/heritage';
 import { ALL_PLUGINS } from '../game/plugins';
 import { createRng } from '../game/utils';
-import type { GameSettings, GameState, Gang } from '../game/types';
+import { DEFAULT_RADIO_SETTINGS, type RadioSnapshot, radioEngine } from '../game/radioEngine';
+import type { GameSettings, GameState, Gang, RadioSettings } from '../game/types';
 import { GangCustomizerPanel } from './GangCustomizerPanel';
+import { PWAInstallButton } from './PWAControls';
+import { RadioSettingsPanel } from './RadioSettingsPanel';
 
-export type SettingsModalTab = 'general' | 'custom' | 'saves';
+export type SettingsModalTab = 'general' | 'radio' | 'custom' | 'saves';
 
 interface SettingsModalProps {
   open: boolean;
@@ -137,6 +140,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [copiedPack, setCopiedPack] = useState(false);
   const [testSample, setTestSample] = useState<string | null>(null);
   const [testGangSample, setTestGangSample] = useState<string | null>(null);
+  const [radioSnap, setRadioSnap] = useState<RadioSnapshot>(() => radioEngine.getSnapshot());
+
+  useEffect(() => {
+    if (!open || activeTab !== 'radio') return;
+    setRadioSnap(radioEngine.getSnapshot());
+    void radioEngine.ensureLibraryLoaded();
+    return radioEngine.subscribe(setRadioSnap);
+  }, [open, activeTab]);
 
   useEffect(() => {
     if (open) {
@@ -357,10 +368,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         {/* Primary Tabs */}
-        <div className="grid shrink-0 grid-cols-3 border-b border-[#262632] bg-[#0d0d11]">
+        <div className="grid shrink-0 grid-cols-4 border-b border-[#262632] bg-[#0d0d11]">
           {(
             [
               { id: 'general', label: 'Gameplay & Look' },
+              { id: 'radio', label: 'Radio' },
               { id: 'custom', label: 'Custom Tings' },
               { id: 'saves', label: 'Plugins & Saves' },
             ] as const
@@ -576,6 +588,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   </div>
                 </div>
+              </section>
+
+              <section className="space-y-2.5 border-t border-[#262632] pt-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-semibold text-[#d8d4c8]">App Install &amp; Offline Play (PWA)</h3>
+                    <p className="text-[10px] text-[#9896a3]">
+                      Install directly on ChromeOS, Android, or iOS without GitHub or Android Studio.
+                    </p>
+                  </div>
+                </div>
+                <PWAInstallButton showStatusHint />
               </section>
             </>
           )}
@@ -1069,6 +1093,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </section>
               )}
             </div>
+          )}
+
+          {/* ===================== TAB 2: RADIO & SOUNDTRACK ===================== */}
+          {activeTab === 'radio' && (
+            <RadioSettingsPanel
+              snap={radioSnap}
+              radioSettings={{ ...DEFAULT_RADIO_SETTINGS, ...(s.radio ?? {}) }}
+              sfxMuted={s.muted}
+              onUpdateRadio={(patch: Partial<RadioSettings>) => {
+                const nextRadio: RadioSettings = {
+                  ...DEFAULT_RADIO_SETTINGS,
+                  ...(s.radio ?? {}),
+                  ...patch,
+                };
+                onUpdateSettings({ radio: nextRadio });
+              }}
+              onToggleSfxMute={() => onUpdateSettings({ muted: !s.muted })}
+            />
           )}
 
           {/* ===================== TAB 3: PLUGINS, MANIFEST & SAVES ===================== */}

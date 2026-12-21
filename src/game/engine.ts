@@ -47,7 +47,7 @@ import {
   getTurfValueScore,
 } from './cityGenerator';
 import { buildBasePalette, exportGangPoliticsJson, getGangPoliticsSummary, hydrateGangPolitics } from './gangPolitics';
-import { addHealthCondition, defaultSkills, ensureLifeFields, getPrimaryCommittedPartner, tickAgingBillsAndHealth } from './lifeSim';
+import { addHealthCondition, defaultSkills, ensureLifeFields, getPrimaryCommittedPartner, scrubOpenCrimes, tickAgingBillsAndHealth } from './lifeSim';
 import { ALL_PLUGINS, isPluginActive, runTurnPlugins } from './plugins';
 import { tickNpcMortality, tickPlayerLethalRisks } from './mortality';
 import { resolveWorldDramaChoice, seedAllGangNpcs, tickLivingGangWars } from './worldDrama';
@@ -68,20 +68,26 @@ import {
 import {
   buyVehicle,
   buyWeapon,
+  chopVehicle,
   createWeaponInstance,
   damageActiveVehicle,
   damageCarryWeapon,
+  dumpWeapon,
   getCarryWeapon,
   getKarmaPrice,
+  markActiveVehicleHot,
+  markCarryWeaponHot,
   reclaimImpound,
   reloadWeapon,
   repairVehicle,
   repairWeapon,
+  replateVehicle,
   sellVehicle,
   sellWeapon,
   setCarryWeapon,
   togglePropertyFront,
   tuneVehicle,
+  wipeWeaponSerial,
 } from './economy';
 import {
   createPrisonState,
@@ -164,6 +170,8 @@ export {
   buyWeapon,
   repairWeapon,
   sellWeapon,
+  wipeWeaponSerial,
+  dumpWeapon,
   reloadWeapon,
   setCarryWeapon,
   buyVehicle,
@@ -171,6 +179,11 @@ export {
   tuneVehicle,
   reclaimImpound,
   sellVehicle,
+  replateVehicle,
+  chopVehicle,
+  markCarryWeaponHot,
+  markActiveVehicleHot,
+  scrubOpenCrimes,
   togglePropertyFront,
   createPrisonState,
   resolveCourtTrial,
@@ -196,6 +209,18 @@ export function defaultSettings(): GameSettings {
     colorBlindPatterns: false,
     muted: false,
     enabledPlugins,
+    radio: {
+      musicVolume: 0.45,
+      musicMuted: false,
+      activeStation: 'street',
+      autoSwitchStation: true,
+      includeBuiltInBeats: true,
+      crossfadeSeconds: 1.8,
+      shuffle: false,
+      repeatMode: 'station',
+      autoSortUploads: true,
+      autoFetchOnlineMeta: false,
+    },
   };
 }
 
@@ -437,6 +462,7 @@ export function createNewGameState(
     gangs,
     npcs,
     properties: [],
+    rackets: [],
     player: {
       name: look.name,
       gender: startGender,
@@ -937,6 +963,7 @@ export function executeLifeActivity(prev: GameState, act: LifeActivityId): GameS
         p.cash += haul;
         p.heat = clamp(p.heat + 26, 0, 100);
         p.clout += 16;
+        markActiveVehicleHot(next);
         if (p.skills) p.skills.tech = clamp((p.skills.tech ?? 8) + 2, 0, 100);
         title = 'Boosted & Chopped a Whip';
         body = 'Bypassed the key fob signal and moved plates through a back bay off Main St.';
@@ -1040,6 +1067,8 @@ export function executeLifeActivity(prev: GameState, act: LifeActivityId): GameS
       p.karma = clamp(k - 22, -100, 100);
       recordPlayerCrime(p, 'robbery');
       if (carry.ammo > 0) carry.ammo = Math.max(0, carry.ammo - Math.min(3, carry.ammo));
+      markCarryWeaponHot(next, 1);
+      markActiveVehicleHot(next);
       const wear = damageCarryWeapon(next, 14, rng);
       const odds = clamp(0.38 + wepBonus + streetBonus + techBonus * 0.6 + (p.hasCar ? 0.1 : 0) - (wear.jammed ? 0.2 : 0), 0.15, 0.86);
       if (!wear.jammed && rng() < odds) {
