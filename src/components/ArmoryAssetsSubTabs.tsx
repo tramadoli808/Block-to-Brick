@@ -1,6 +1,6 @@
 import React from 'react';
 import { Car } from 'lucide-react';
-import { VEHICLE_CATALOG, WEAPON_CATALOG } from '../game/data';
+import { VEHICLE_COLORS, WEAPON_CATALOG } from '../game/data';
 import {
   buyVehicle,
   buyWeapon,
@@ -8,7 +8,9 @@ import {
   clamp,
   dumpWeapon,
   fortifySinglePropertyState,
+  getCurrentAutoLot,
   getKarmaPrice,
+  refreshAutoLot,
   reloadWeapon,
   repairVehicle,
   repairWeapon,
@@ -252,7 +254,20 @@ export const AssetsSubTab: React.FC<AssetsSubTabProps> = ({
               >
                 <div>
                   <div className="flex flex-wrap items-center gap-1.5 font-semibold text-[#ecebe4]">
-                    <span>{v.name}</span>
+                    {v.color && (
+                      <span
+                        className="inline-block h-2.5 w-2.5 shrink-0 border border-[#3a3a48]"
+                        title={v.color}
+                        style={{
+                          backgroundColor: VEHICLE_COLORS.find((c) => c.name === v.color)?.swatch ?? '#6c6a76',
+                        }}
+                      />
+                    )}
+                    <span>
+                      {v.color ? `${v.color} ` : ''}
+                      {v.year ? `${v.year} ` : ''}
+                      {v.name}
+                    </span>
                     {tune > 0 && <span className="text-[10px] text-[#d6a754]">[Stage {tune}]</span>}
                     {v.hot && (
                       <span className="border border-[#d96363] bg-[#2a1515] px-1 py-0.5 text-[9px] font-semibold uppercase text-[#f0a3a3]">
@@ -262,7 +277,7 @@ export const AssetsSubTab: React.FC<AssetsSubTabProps> = ({
                     {v.impounded && <span className="text-[10px] font-semibold text-[#d96363]">[IMPOUNDED]</span>}
                   </div>
                   <div className="text-[10px] text-[#9896a3] tabular-nums">
-                    +{v.escapeBonus}% escape · +{v.cloutBonus} clout · Cond{' '}
+                    +{v.speedBonus} spd · +{v.escapeBonus}% escape · +{v.cloutBonus} clout · Cond{' '}
                     <span className={cond <= 20 ? 'font-semibold text-[#d96363]' : cond < 45 ? 'text-[#d96363]' : 'text-[#4fb477]'}>
                       {cond}%{cond <= 20 && !v.impounded ? ' (Crash risk!)' : ''}
                     </span>
@@ -366,27 +381,84 @@ export const AssetsSubTab: React.FC<AssetsSubTabProps> = ({
       )}
 
       <div className="space-y-1.5 border-t border-[#262632] pt-3">
-        <div className="text-[11px] font-semibold text-[#d8d4c8]">Main St Auto Lot</div>
-        {VEHICLE_CATALOG.map((def) => (
-          <div key={def.id} className="flex items-center justify-between gap-2 border border-[#262632] bg-[#0a0a0c] p-2 text-xs">
-            <div className="min-w-0">
-              <div className="font-semibold text-[#ecebe4]">{def.name}</div>
-              <div className="truncate text-[10px] text-[#9896a3]">{def.blurb}</div>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                const r = buyVehicle(state, def.id);
-                onSetState(r.state);
-                onToast(r.msg);
-                playSfx(r.ok ? 'coin' : 'click', state.settings.muted);
-              }}
-              className="h-8 shrink-0 border border-[#6fa2d4] bg-[#141d26] px-2.5 text-[11px] text-[#ecebe4] tabular-nums"
-            >
-              ${def.price}
-            </button>
-          </div>
-        ))}
+        <div className="flex items-center justify-between gap-2">
+          <div className="text-[11px] font-semibold text-[#d8d4c8]">Main St Auto Lot · Rotates Monthly</div>
+          {(() => {
+            const canRefresh = canUseTurnAction(state, 'auto:reroll', 2);
+            const used = getTurnActionCount(state, 'auto:reroll');
+            return (
+              <button
+                type="button"
+                disabled={!canRefresh}
+                onClick={() => {
+                  const r = refreshAutoLot(state);
+                  onSetState(r.state);
+                  onToast(r.msg);
+                  playSfx(r.ok ? 'coin' : 'click', state.settings.muted);
+                }}
+                className="h-6 border border-[#262632] bg-[#0a0a0c] px-2 text-[10px] text-[#9896a3] hover:border-[#6fa2d4] hover:text-[#ecebe4] disabled:opacity-40"
+              >
+                {canRefresh ? `New Stock $25 (${2 - used} left)` : 'Lot Scouted (0/2)'}
+              </button>
+            );
+          })()}
+        </div>
+        {(() => {
+          const lot = getCurrentAutoLot(state);
+          if (lot.length === 0) {
+            return (
+              <p className="border border-[#262632] bg-[#0a0a0c] p-2.5 text-[11px] text-[#9896a3]">
+                Lot sold out this month. Scout a new shipment or advance the turn.
+              </p>
+            );
+          }
+          return lot.map((listing) => {
+            const swatch = VEHICLE_COLORS.find((c) => c.name === listing.color)?.swatch ?? '#6c6a76';
+            const tagColor =
+              listing.tag === 'Showroom'
+                ? 'text-[#d6a754]'
+                : listing.tag === 'Sleeper'
+                  ? 'text-[#6fa2d4]'
+                  : listing.tag === 'Mint'
+                    ? 'text-[#4fb477]'
+                    : listing.tag === 'Beater'
+                      ? 'text-[#c8963e]'
+                      : 'text-[#9896a3]';
+            return (
+              <div key={listing.id} className="flex items-center justify-between gap-2 border border-[#262632] bg-[#0a0a0c] p-2 text-xs">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5 font-semibold text-[#ecebe4]">
+                    <span
+                      className="inline-block h-2.5 w-2.5 shrink-0 border border-[#3a3a48]"
+                      title={listing.color}
+                      style={{ backgroundColor: swatch }}
+                    />
+                    <span className="truncate">
+                      {listing.color} {listing.year} {listing.name}
+                    </span>
+                    {listing.tag && <span className={`text-[9px] uppercase ${tagColor}`}>[{listing.tag}]</span>}
+                  </div>
+                  <div className="truncate text-[10px] text-[#9896a3] tabular-nums">
+                    +{listing.speedBonus} spd · +{listing.escapeBonus}% esc · +{listing.cloutBonus} clout · {listing.condition}% cond
+                  </div>
+                  <div className="truncate text-[10px] text-[#6c6a76]">{listing.blurb}</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const r = buyVehicle(state, listing.id);
+                    onSetState(r.state);
+                    onToast(r.msg);
+                    playSfx(r.ok ? 'coin' : 'click', state.settings.muted);
+                  }}
+                  className="h-8 shrink-0 border border-[#6fa2d4] bg-[#141d26] px-2.5 text-[11px] font-semibold text-[#ecebe4] tabular-nums hover:border-[#ecebe4]"
+                >
+                  ${listing.price}
+                </button>
+              </div>
+            );
+          });
+        })()}
       </div>
     </section>
 

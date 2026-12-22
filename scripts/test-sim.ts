@@ -11,8 +11,10 @@ import {
   executePrisonAction,
   executeRelationshipAction,
   exportGangPoliticsJson,
+  getCurrentAutoLot,
   getGangPoliticsSummary,
   playGambling,
+  refreshAutoLot,
   reloadWeapon,
   repairWeapon,
   resolveCourtTrial,
@@ -747,16 +749,18 @@ test('per-turn limits block infinite action spam and reset cleanly next month', 
   assert.ok(afterTher1 !== afterDoc1);
   assert.equal(executeLifeActivity(afterTher1, 'therapy'), afterTher1, 'Second therapy same turn must be blocked');
 
-  // 2) Body training max 2/turn + rest/cardio_bag 1/turn
+  // 2) Body training max 5/turn + rest/cardio_bag 1/turn
   let bState = afterTher1;
-  const tr1 = trainMuscleState(bState, 'chest', 'form');
-  assert.ok(tr1.state !== bState);
-  bState = tr1.state;
-  const tr2 = trainMuscleState(bState, 'arms', 'form');
-  assert.ok(tr2.state !== bState);
-  bState = tr2.state;
-  const tr3 = trainMuscleState(bState, 'legs', 'form');
-  assert.equal(tr3.state, bState, 'Third muscle set in same turn must be blocked');
+  const muscleSeq: Array<'chest' | 'lats' | 'arms' | 'legs' | 'core'> = ['chest', 'lats', 'arms', 'legs', 'core'];
+  for (const m of muscleSeq) {
+    bState.player.food = 90;
+    if (bState.player.body) bState.player.body.fatigue = 10;
+    const tr = trainMuscleState(bState, m, 'form');
+    assert.ok(tr.state !== bState, `Muscle set ${m} should succeed within 5-set monthly limit`);
+    bState = tr.state;
+  }
+  const tr6 = trainMuscleState(bState, 'chest', 'form');
+  assert.equal(tr6.state, bState, 'Sixth muscle set in same turn must be blocked');
 
   const bag1 = bodyActionState(bState, 'cardio_bag');
   assert.equal(bag1.ok, true);
@@ -890,18 +894,20 @@ test('per-turn limits block infinite action spam and reset cleanly next month', 
     assert.equal(afterSwitchNextMonth.player.clout, cloutBeforeSwitch, 'Switching gangs after already being in one should not farm +8 clout');
   }
 
-  // Yard cap: 3rd set must not grant +maxHp/+clout
+  // Yard cap: 6th set must not grant +maxHp/+clout
   let yState = createNewGameState(7773);
   yState.prison = createPrisonState(8, createRng(99), yState.player.gender);
   yState.player.prisonMonths = 8;
-  yState.player.food = 90;
-  yState = executePrisonAction(yState, 'yard_chest');
-  yState = executePrisonAction(yState, 'yard_arms');
-  const maxHpAt2 = yState.player.maxHp;
-  const cloutAt2 = yState.player.clout;
-  const after3rdYard = executePrisonAction(yState, 'yard_legs');
-  assert.equal(after3rdYard.player.maxHp, maxHpAt2, '3rd yard workout must not award +maxHp bypass');
-  assert.equal(after3rdYard.player.clout, cloutAt2, '3rd yard workout must not award +clout bypass');
+  for (const act of ['yard_chest', 'yard_lats', 'yard_arms', 'yard_legs', 'yard_core'] as const) {
+    yState.player.food = 90;
+    if (yState.player.body) yState.player.body.fatigue = 10;
+    yState = executePrisonAction(yState, act);
+  }
+  const maxHpAt5 = yState.player.maxHp;
+  const cloutAt5 = yState.player.clout;
+  const after6thYard = executePrisonAction(yState, 'yard_legs');
+  assert.equal(after6thYard.player.maxHp, maxHpAt5, '6th yard workout must not award +maxHp bypass');
+  assert.equal(after6thYard.player.clout, cloutAt5, '6th yard workout must not award +clout bypass');
 
   // 10) advanceTurnState resets turnActions cleanly
   assert.ok(getTurnActionCount(afterSkim1, 'life:front_skim') === 1);
@@ -1945,6 +1951,102 @@ test('friendly same-umbrella sets transfer safely when on good terms and turn st
   assert.equal(getSetTransferRelation(bB, bUmb).isOnGoodTerms, false, 'Unreconciled betrayal must not be friendly');
   setPairTreaty(bUmb, bB, 'truce', betrayedNeutral.turn, { score: 25, reason: 'reconciled' });
   assert.equal(getSetTransferRelation(bB, bUmb).isOnGoodTerms, true, 'Reconciled truce allows friendly set transfer again');
+});
+
+// 20. Randomized Main St Auto Lot (colors, years, condition, stat variance, unique buys & scout refresh)
+test('Main St Auto Lot generates randomized colored vehicles with varied stats and refreshes cleanly', () => {
+  let s = createNewGameState(8421);
+  s.player.cash = 15000;
+  const lot1 = getCurrentAutoLot(s);
+  assert.equal(lot1.length, 6, 'Auto lot should stock 6 randomized listings');
+  for (const item of lot1) {
+    assert.ok(item.color && item.color.length > 0, 'Listing must include textual color');
+    assert.ok(item.year <= s.timeline_year && item.year >= 1982, 'Listing year must be valid');
+    assert.ok(item.condition >= 58 && item.condition <= 100, 'Listing condition must be in realistic range');
+    assert.ok(item.price > 0 && item.escapeBonus > 0 && item.speedBonus >= 1);
+  }
+
+  // Buying a specific listing preserves its rolled color, year, condition, and stats & removes it from the lot
+  const pickItem = lot1[0];
+  const buyRes = buyVehicle(s, pickItem.id);
+  assert.equal(buyRes.ok, true, buyRes.msg);
+  const owned = buyRes.state.player.vehicles[buyRes.state.player.vehicles.length - 1];
+  assert.equal(owned.color, pickItem.color);
+  assert.equal(owned.year, pickItem.year);
+  assert.equal(owned.condition, pickItem.condition);
+  assert.equal(owned.escapeBonus, pickItem.escapeBonus);
+  assert.equal(owned.speedBonus, pickItem.speedBonus);
+  assert.equal(getCurrentAutoLot(buyRes.state).length, 5, 'Sold car should be removed from live lot');
+
+  // Refreshing stock charges $25 and swaps inventory (max 2/mo)
+  const r1 = refreshAutoLot(buyRes.state);
+  assert.equal(r1.ok, true, r1.msg);
+  assert.equal(getCurrentAutoLot(r1.state).length, 6);
+  assert.notEqual(getCurrentAutoLot(r1.state)[0].id, pickItem.id);
+  const r2 = refreshAutoLot(r1.state);
+  assert.equal(r2.ok, true);
+  const r3 = refreshAutoLot(r2.state);
+  assert.equal(r3.ok, false, 'Third auto lot refresh in same month must be blocked');
+});
+
+// 21. Calisthenics: Free ($0), low fatigue/food/stress relief, no clout flex, solitary-safe, shares MAX_GYM_SETS_PER_TURN
+test('calisthenics works broke, gives low-fatigue stimulus with stress relief and no clout, bypasses solitary, and shares monthly cap', () => {
+  let s = createNewGameState(9104);
+  s.player.cash = 0;
+  s.player.food = 80;
+  s.player.stress = 50;
+  s.player.clout = 10;
+  if (s.player.body) {
+    s.player.body.fatigue = 10;
+    s.player.body.proteinBoost = 0;
+    s.player.body.creatineTurns = 0;
+  }
+
+  const caliRes = trainMuscleState(s, 'chest', 'cali');
+  assert.notEqual(caliRes.state, s, caliRes.msg);
+  assert.equal(caliRes.state.player.cash, 0, 'Calisthenics must cost $0');
+  assert.equal(caliRes.state.player.food, 76, 'Calisthenics must cost 4 food');
+  assert.equal(caliRes.state.player.body?.fatigue, 17, 'Calisthenics must add 7 fatigue');
+  assert.equal(caliRes.state.player.stress, 40, 'Calisthenics must relieve 10 stress');
+  assert.equal(caliRes.state.player.clout, 10, 'Calisthenics must grant +0 clout');
+  assert.ok(
+    Math.abs((caliRes.state.player.body?.pending.chest ?? 0) - 1.9) < 0.05,
+    `Expected ~1.9 queued stim, got ${caliRes.state.player.body?.pending.chest}`
+  );
+  assert.equal(getTurnActionCount(caliRes.state, 'body:train'), 1, 'Calisthenics must count toward shared monthly set cap');
+
+  // Shares the 5-set monthly cap with gym iron
+  let capped = caliRes.state;
+  capped.player.cash = 500;
+  for (const m of ['lats', 'arms', 'legs', 'core'] as const) {
+    capped.player.food = 80;
+    if (capped.player.body) capped.player.body.fatigue = 10;
+    const nxt = trainMuscleState(capped, m, 'cali');
+    assert.notEqual(nxt.state, capped, nxt.msg);
+    capped = nxt.state;
+  }
+  const overCapCali = trainMuscleState(capped, 'chest', 'cali');
+  assert.equal(overCapCali.state, capped, '6th calisthenics set must be blocked by shared cap');
+  const overCapGym = trainMuscleState(capped, 'chest', 'form');
+  assert.equal(overCapGym.state, capped, 'Gym set must also be blocked after 5 calisthenics sets');
+
+  // Solitary lockdown blocks yard iron but allows cell calisthenics
+  let ps = createNewGameState(9105);
+  ps.prison = createPrisonState(12, createRng(55), ps.player.gender);
+  ps.player.prisonMonths = 12;
+  ps.prison.solitaryMonths = 2;
+  ps.player.food = 80;
+  if (ps.player.body) ps.player.body.fatigue = 10;
+
+  const blockedYard = executePrisonAction(ps, 'yard_chest');
+  assert.equal(blockedYard.feed[0]?.title, 'Locked in Solitary', 'Yard iron must stay blocked in solitary lockdown');
+  assert.equal(getTurnActionCount(blockedYard, 'body:train'), 0, 'Blocked yard iron must not increment body:train');
+  assert.equal(blockedYard.player.food, 80, 'Blocked yard iron must not spend food');
+
+  const okCaliSolitary = executePrisonAction(ps, 'cali_chest');
+  assert.notEqual(okCaliSolitary, ps, 'Cell calisthenics must work inside solitary lockdown');
+  assert.equal(okCaliSolitary.player.food, 76, 'Solitary calisthenics must cost 4 food');
+  assert.equal(getTurnActionCount(okCaliSolitary, 'body:train'), 1, 'Solitary calisthenics must increment body:train cap');
 });
 
 console.log('\nAll simulation tests passed!');

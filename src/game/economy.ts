@@ -1,9 +1,11 @@
 import {
   VEHICLE_CATALOG,
+  VEHICLE_COLORS,
   WEAPON_CATALOG,
 } from './data';
-import { canUseTurnAction, clamp, cloneGameState, recordTurnAction, uid } from './utils';
+import { canUseTurnAction, clamp, cloneGameState, createRng, pick, recordTurnAction, uid } from './utils';
 import type {
+  AutoLotListing,
   GameState,
   VehicleRecord,
   WeaponInstance,
@@ -282,25 +284,171 @@ export function setCarryWeapon(prev: GameState, weaponId: string | null): GameSt
    VEHICLES GARAGE & BUSINESS FRONTS ENGINE
    ============================================================================ */
 
-export function buyVehicle(prev: GameState, defId: string): { state: GameState; ok: boolean; msg: string } {
-  if (prev.prison) return { state: prev, ok: false, msg: 'Cannot buy vehicles while locked up.' };
-  const def = VEHICLE_CATALOG.find((v) => v.id === defId);
-  if (!def) return { state: prev, ok: false, msg: 'Unknown vehicle.' };
-  const funds = prev.player.cash + prev.player.bank;
-  if (funds < def.price) return { state: prev, ok: false, msg: `Need $${def.price - funds} more.` };
+export function generateAutoLot(
+  seed: number,
+  turn: number,
+  currentYear: number,
+  rerollOffset = 0,
+  count = 6
+): AutoLotListing[] {
+  const rng = createRng(seed + turn * 313 + rerollOffset * 997);
+  const listings: AutoLotListing[] = [];
+  const usedKeys = new Set<string>();
+
+  for (let i = 0; i < count; i++) {
+    // Weighted slightly toward affordable street rides while always leaving high-end whips possible
+    const roll = rng();
+    let pool = VEHICLE_CATALOG;
+    if (i === 0) {
+      pool = VEHICLE_CATALOG.slice(0, 3);
+    } else if (i === count - 1 && roll < 0.72) {
+      pool = VEHICLE_CATALOG.slice(4);
+    }
+    const def = pick(pool, rng);
+    const colorObj = pick(VEHICLE_COLORS, rng);
+    const maxYear = Math.max(1992, currentYear);
+    const minYear = Math.max(1982, maxYear - (def.id === 'sedan' || def.id === 'muscle' || def.id === 'lowrider' ? 18 : 11));
+    const year = minYear + Math.floor(rng() * (maxYear - minYear + 1));
+
+    // Condition roll: beaters cheaper, showroom mint pricier
+    const condRoll = rng();
+    const condition =
+      condRoll < 0.22
+        ? 58 + Math.floor(rng() * 14) // Beater 58..71
+        : condRoll < 0.78
+          ? 74 + Math.floor(rng() * 16) // Clean 74..89
+          : 92 + Math.floor(rng() * 9); // Mint/Showroom 92..100
+
+    // Slight stat variance per physical car on the lot
+    const escapeVar = Math.floor(rng() * 7) - 3; // -3..+3
+    const cloutVar = Math.floor(rng() * 7) - 2; // -2..+4
+    const speedVar = rng() < 0.14 ? 1 : 0;
+
+    const speedBonus = clamp(def.speedBonus + speedVar, 1, 5);
+    const escapeBonus = clamp(def.escapeBonus + escapeVar, 5, 40);
+    const cloutBonus = clamp(def.cloutBonus + cloutVar, 1, 60);
+
+    const condMult = 0.76 + ((condition - 55) / 45) * 0.34;
+    const statMult = 1 + (speedVar * 0.12) + (escapeVar * 0.015) + (cloutVar * 0.012);
+    const price = Math.max(320, Math.round((def.price * condMult * statMult) / 10) * 10);
+    const resale = Math.max(180, Math.round((price * (def.resale / def.price)) / 10) * 10);
+
+    let tag: AutoLotListing['tag'] = 'Clean';
+    if (condition >= 96 && speedVar > 0) tag = 'Showroom';
+    else if (speedVar > 0 || escapeVar >= 2) tag = 'Sleeper';
+    else if (condition >= 92) tag = 'Mint';
+    else if (condition <= 70) tag = 'Beater';
+
+    const dedupe = `${def.id}:${colorObj.name}:${year}`;
+    const id = usedKeys.has(dedupe)
+      ? `lot_${turn}_${rerollOffset}_${i}_${Math.floor(rng() * 999)}`
+      : `lot_${turn}_${rerollOffset}_${i}_${def.id}`;
+    usedKeys.add(dedupe);
+
+    const blurb =
+      tag === 'Sleeper'
+        ? 'Stock exterior, tuned under the hood.'
+        : tag === 'Showroom'
+          ? 'Garage-kept paint, factory crisp pull.'
+          : tag === 'Beater'
+            ? 'Rough body & cheap tags — runs fine.'
+            : def.blurb;
+
+    listings.push({
+      id,
+      defId: def.id,
+      name: def.name,
+      color: colorObj.name,
+      year,
+      condition,
+      price,
+      resale,
+      speedBonus,
+      escapeBonus,
+      cloutBonus,
+      blurb,
+      tag,
+    });
+  }
+
+  return listings;
+}
+
+export function getCurrentAutoLot(state: GameState): AutoLotListing[] {
+  if (state.city.autoLot && state.city.autoLotTurn === state.turn) {
+    return state.city.autoLot;
+  }
+  return generateAutoLot(
+    state.city.seed,
+    state.turn,
+    state.timeline_year,
+    state.city.autoLotRerolls ?? 0
+  );
+}
+
+export function refreshAutoLot(prev: GameState): { state: GameState; ok: boolean; msg: string } {
+  if (prev.prison) return { state: prev, ok: false, msg: 'Cannot scout the lot from county.' };
+  if (!canUseTurnAction(prev, 'auto:reroll', 2)) {
+    return { state: prev, ok: false, msg: 'Lot scout limit reached this month (2/2).' };
+  }
+  const fee = 25;
+  if (prev.player.cash + prev.player.bank < fee) {
+    return { state: prev, ok: false, msg: `Need $${fee} to call in a fresh shipment.` };
+  }
   const next = cloneGameState(prev);
-  const fromBank = Math.min(next.player.bank, def.price);
+  recordTurnAction(next, 'auto:reroll');
+  const fromBank = Math.min(next.player.bank, fee);
   next.player.bank -= fromBank;
-  next.player.cash -= def.price - fromBank;
-  const vRec = {
+  next.player.cash -= fee - fromBank;
+  const nextReroll = (next.city.autoLotRerolls ?? 0) + 1;
+  next.city.autoLotRerolls = nextReroll;
+  next.city.autoLotTurn = next.turn;
+  next.city.autoLot = generateAutoLot(next.city.seed, next.turn, next.timeline_year, nextReroll);
+  return { state: next, ok: true, msg: 'Fresh shipment rolled onto Main St Auto Lot (-$25).' };
+}
+
+export function buyVehicle(prev: GameState, defOrListingId: string): { state: GameState; ok: boolean; msg: string } {
+  if (prev.prison) return { state: prev, ok: false, msg: 'Cannot buy vehicles while locked up.' };
+
+  const currentLot = getCurrentAutoLot(prev);
+  const listing = currentLot.find((l) => l.id === defOrListingId);
+  const def = listing
+    ? VEHICLE_CATALOG.find((v) => v.id === listing.defId)
+    : VEHICLE_CATALOG.find((v) => v.id === defOrListingId);
+  if (!def && !listing) return { state: prev, ok: false, msg: 'Unknown vehicle.' };
+
+  const price = listing ? listing.price : def!.price;
+  const resale = listing ? listing.resale : def!.resale;
+  const speedBonus = listing ? listing.speedBonus : def!.speedBonus;
+  const escapeBonus = listing ? listing.escapeBonus : def!.escapeBonus;
+  const cloutBonus = listing ? listing.cloutBonus : def!.cloutBonus;
+  const condition = listing ? listing.condition : 100;
+
+  const fallbackRng = createRng(prev.city.seed + prev.turn * 73 + prev.player.vehicles.length * 19);
+  const color = listing ? listing.color : pick(VEHICLE_COLORS, fallbackRng).name;
+  const year = listing
+    ? listing.year
+    : Math.max(1988, prev.timeline_year - Math.floor(fallbackRng() * 12));
+  const baseName = listing ? listing.name : def!.name;
+
+  const funds = prev.player.cash + prev.player.bank;
+  if (funds < price) return { state: prev, ok: false, msg: `Need $${price - funds} more.` };
+  const next = cloneGameState(prev);
+  const fromBank = Math.min(next.player.bank, price);
+  next.player.bank -= fromBank;
+  next.player.cash -= price - fromBank;
+
+  const vRec: VehicleRecord = {
     id: uid('veh'),
-    defId: def.id,
-    name: def.name,
-    value: def.resale,
-    speedBonus: def.speedBonus,
-    escapeBonus: def.escapeBonus,
-    cloutBonus: def.cloutBonus,
-    condition: 100,
+    defId: listing ? listing.defId : def!.id,
+    name: baseName,
+    color,
+    year,
+    value: resale,
+    speedBonus,
+    escapeBonus,
+    cloutBonus,
+    condition,
     tuneLevel: 0,
     impounded: false,
     hot: false,
@@ -308,8 +456,16 @@ export function buyVehicle(prev: GameState, defId: string): { state: GameState; 
   next.player.vehicles.push(vRec);
   next.player.activeVehicleId = vRec.id;
   next.player.hasCar = true;
-  next.player.clout += def.cloutBonus;
-  next.banners.unshift({ id: uid('bn'), title: 'New Whip', detail: def.name, tone: 'blue' });
+  next.player.clout += cloutBonus;
+
+  // Remove the unique sold vehicle from the live lot
+  if (listing) {
+    next.city.autoLotTurn = next.turn;
+    next.city.autoLot = currentLot.filter((l) => l.id !== listing.id);
+  }
+
+  const label = `${color} ${year} ${baseName}`;
+  next.banners.unshift({ id: uid('bn'), title: 'New Whip', detail: label, tone: 'blue' });
   next.feed.unshift({
     id: uid('f'),
     turn: next.turn,
@@ -317,11 +473,11 @@ export function buyVehicle(prev: GameState, defId: string): { state: GameState; 
     year: next.timeline_year,
     category: 'money',
     location: 'Main St Auto Shop',
-    title: `Bought ${def.name}`,
-    body: 'Picked up keys and fresh plates. Faster transit and stronger ambush escapes.',
-    deltas: [{ label: `-$${def.price}`, tone: 'neg' }, { label: `+${def.cloutBonus} clout`, tone: 'gold' }],
+    title: `Bought ${label}`,
+    body: `Picked up keys and fresh plates (${condition}% cond, +${escapeBonus}% escape, +${speedBonus} spd).`,
+    deltas: [{ label: `-$${price}`, tone: 'neg' }, { label: `+${cloutBonus} clout`, tone: 'gold' }],
   });
-  return { state: next, ok: true, msg: `Bought ${def.name}.` };
+  return { state: next, ok: true, msg: `Bought ${label}.` };
 }
 
 export function repairVehicle(prev: GameState, vehicleId: string): { state: GameState; ok: boolean; msg: string } {

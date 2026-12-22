@@ -63,6 +63,7 @@ import {
   FACIAL_HAIRS,
   FEMALE_HAIR_STYLES,
   GENDERS,
+  getHairSwatchBackground,
   HAIR_COLORS,
   hairPoolForGender,
   HERITAGE_META,
@@ -89,6 +90,7 @@ import {
   generateStreetEncounter,
   getPerceptionBonus,
   introduceThroughNpc,
+  MAX_GYM_SETS_PER_TURN,
   meetPersonAtVenue,
   resolveStreetEncounterState,
   trainMuscleState,
@@ -284,7 +286,7 @@ export default function App() {
   const [setupGender, setSetupGender] = useState<Gender>(state.player.gender ?? 'man');
   const [setupEarrings, setSetupEarrings] = useState<boolean>(state.player.earrings ?? false);
   const [setupGoldChain, setSetupGoldChain] = useState<boolean>(state.player.goldChain ?? false);
-  const [setupHairColor, setSetupHairColor] = useState<string>(state.player.hairColor ?? '#171414');
+  const [setupHairColor, setSetupHairColor] = useState<string>(state.player.hairColor ?? '#141213');
   const [setupHairDyed, setSetupHairDyed] = useState<boolean>(Boolean(state.player.hairDyed));
   const [setupTattoo, setSetupTattoo] = useState<boolean>(Boolean(state.player.tattoo));
   const [setupOrigin, setSetupOrigin] = useState<OriginType>(state.player.origin);
@@ -640,7 +642,7 @@ export default function App() {
     const dyedColors = HAIR_COLORS.filter((c) => c.dyed);
     const isDyed = rng() < 0.16 && dyedColors.length > 0;
     const leadCode = heritage[0]?.code ?? 'blk_us';
-    const darkNaturals = naturalColors.filter((c) => c.id === 'jet' || c.id === 'espresso');
+    const darkNaturals = naturalColors.filter((c) => c.id === 'jet' || c.id === 'soft_black' || c.id === 'espresso' || c.id === 'dark_brown');
     const hairChoice = isDyed
       ? dyedColors[Math.floor(rng() * dyedColors.length)]
       : leadCode !== 'wht_us' && darkNaturals.length > 0 && rng() < 0.78
@@ -713,7 +715,7 @@ export default function App() {
     setSetupGender(fresh.player.gender);
     setSetupEarrings(fresh.player.earrings);
     setSetupGoldChain(Boolean(fresh.player.goldChain));
-    setSetupHairColor(fresh.player.hairColor ?? '#171414');
+    setSetupHairColor(fresh.player.hairColor ?? '#141213');
     setSetupHairDyed(Boolean(fresh.player.hairDyed));
     setSetupTattoo(Boolean(fresh.player.tattoo));
     setSetupOrigin(fresh.player.origin);
@@ -1011,7 +1013,7 @@ export default function App() {
     setState((prev) => toggleTattooAction(prev, removing, cost));
   };
 
-  const handleTrainMuscle = (muscle: MuscleGroup, intensity: 'form' | 'heavy' | 'ego') => {
+  const handleTrainMuscle = (muscle: MuscleGroup, intensity: 'cali' | 'form' | 'heavy' | 'ego') => {
     const res = trainMuscleState(state, muscle, intensity);
     const injuredNow = (res.state.player.injuries?.length ?? 0) > (state.player.injuries?.length ?? 0);
     setState(res.state);
@@ -1640,8 +1642,13 @@ export default function App() {
             </div>
 
             <div className="space-y-1.5">
-              <span className="text-[11px] text-[#9896a3]">Hair color</span>
-              <div className="grid grid-cols-6 gap-1.5">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="text-[#9896a3]">Hair color</span>
+                <span className="text-[10px] text-[#d8d4c8]">
+                  {HAIR_COLORS.find((c) => c.hex === setupHairColor)?.label ?? 'Jet Black'}
+                </span>
+              </div>
+              <div className="grid grid-cols-7 gap-1.5">
                 {HAIR_COLORS.map((hc) => (
                   <button
                     key={hc.id}
@@ -1651,8 +1658,8 @@ export default function App() {
                       setSetupHairColor(hc.hex);
                       setSetupHairDyed(hc.dyed);
                     }}
-                    style={{ backgroundColor: hc.hex }}
-                    className={`h-7 border ${setupHairColor === hc.hex ? 'border-[#ecebe4] ring-1 ring-[#ecebe4]' : 'border-[#262632] opacity-85'}`}
+                    style={{ background: getHairSwatchBackground(hc) }}
+                    className={`h-7 border ${setupHairColor === hc.hex ? 'border-[#ecebe4] ring-1 ring-[#ecebe4]' : 'border-[#262632] opacity-90 hover:opacity-100'}`}
                   />
                 ))}
               </div>
@@ -1682,7 +1689,7 @@ export default function App() {
                 {setupGender !== 'woman' && (
                   <div>
                     <div className="mb-1 text-[9px] uppercase tracking-wider text-[#6c6a76]">Masculine</div>
-                    <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-7">
+                    <div className="grid grid-cols-5 gap-1.5">
                       {MALE_HAIR_STYLES.map((h) => (
                         <button
                           key={h}
@@ -1698,7 +1705,7 @@ export default function App() {
                 )}
                 <div>
                   <div className="mb-1 text-[9px] uppercase tracking-wider text-[#6c6a76]">Unisex</div>
-                  <div className="grid grid-cols-4 gap-1.5">
+                  <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
                     {UNISEX_HAIR_STYLES.map((h) => (
                       <button
                         key={h}
@@ -1714,7 +1721,7 @@ export default function App() {
                 {setupGender !== 'man' && (
                   <div>
                     <div className="mb-1 text-[9px] uppercase tracking-wider text-[#6c6a76]">Feminine</div>
-                    <div className="grid grid-cols-4 gap-1.5">
+                    <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-7">
                       {FEMALE_HAIR_STYLES.map((h) => (
                         <button
                           key={h}
@@ -3593,7 +3600,7 @@ export default function App() {
                             {state.player.gender !== 'woman' && (
                               <div>
                                 <div className="mb-1 text-[9px] uppercase tracking-wider text-[#6c6a76]">Masculine</div>
-                                <div className="grid grid-cols-4 gap-1">
+                                <div className="grid grid-cols-5 gap-1">
                                   {MALE_HAIR_STYLES.map((style) => (
                                     <button
                                       key={style}
@@ -3609,7 +3616,7 @@ export default function App() {
                             )}
                             <div>
                               <div className="mb-1 text-[9px] uppercase tracking-wider text-[#6c6a76]">Unisex</div>
-                              <div className="grid grid-cols-4 gap-1">
+                              <div className="grid grid-cols-3 gap-1 sm:grid-cols-6">
                                 {UNISEX_HAIR_STYLES.map((style) => (
                                   <button
                                     key={style}
@@ -3684,15 +3691,15 @@ export default function App() {
                                 {HAIR_COLORS.find((c) => c.hex === state.player.hairColor)?.label ?? 'Jet Black'}
                               </span>
                             </div>
-                            <div className="grid grid-cols-6 gap-1">
+                            <div className="grid grid-cols-7 gap-1">
                               {HAIR_COLORS.map((hc) => (
                                 <button
                                   key={hc.id}
                                   type="button"
                                   title={`${hc.label} ($35)`}
                                   onClick={() => handleDyeHair(hc.hex, hc.dyed)}
-                                  style={{ backgroundColor: hc.hex }}
-                                  className={`h-6 border ${state.player.hairColor === hc.hex ? 'border-[#ecebe4] ring-1 ring-[#ecebe4]' : 'border-[#262632] opacity-85 hover:opacity-100'}`}
+                                  style={{ background: getHairSwatchBackground(hc) }}
+                                  className={`h-6 border ${state.player.hairColor === hc.hex ? 'border-[#ecebe4] ring-1 ring-[#ecebe4]' : 'border-[#262632] opacity-90 hover:opacity-100'}`}
                                 />
                               ))}
                             </div>
@@ -3789,7 +3796,7 @@ export default function App() {
                     const perc = getPerceptionBonus(state.player);
                     const tankLow = state.player.food < 38;
                     const liftUsed = getTurnActionCount(state, 'body:train');
-                    const liftCapped = liftUsed >= 2 || b.fatigue >= 95;
+                    const liftCapped = liftUsed >= MAX_GYM_SETS_PER_TURN || b.fatigue >= 95;
                     const canBag = canUseTurnAction(state, 'body:cardio_bag', 1);
                     const mealLeft = Math.max(0, 2 - getTurnActionCount(state, 'body:quick_meal'));
                     const canMeal = mealLeft > 0 && !(state.player.food >= 100 && state.player.hp >= state.player.maxHp);
@@ -3812,7 +3819,7 @@ export default function App() {
                                 Frame: <span className="text-[#ecebe4] font-medium">{frameLabel(frame)}</span> · Strength{' '}
                                 <span className="text-[#4fb477] font-semibold tabular-nums">{str}/100</span> · Intimidate{' '}
                                 <span className="text-[#d6a754] tabular-nums">{perc.intimidateBonus >= 0 ? `+${perc.intimidateBonus}` : perc.intimidateBonus}</span>{' '}
-                                · Gym sets left <span className="text-[#ecebe4] tabular-nums">{Math.max(0, 2 - liftUsed)}/2</span>
+                                · Gym sets left <span className="text-[#ecebe4] tabular-nums">{Math.max(0, MAX_GYM_SETS_PER_TURN - liftUsed)}/{MAX_GYM_SETS_PER_TURN}</span>
                               </p>
                               {perc.reactionHint && <p className="mt-1 text-[10px] italic text-[#c8963e]">{perc.reactionHint}</p>}
                             </div>
@@ -3858,44 +3865,52 @@ export default function App() {
                             return (
                               <section key={m.id} className="border border-[#262632] bg-[#111115] p-3 space-y-2">
                                 <div className="flex items-baseline justify-between gap-2">
-                                  <div>
-                                    <div className="text-xs font-semibold text-[#ecebe4]">{m.label}</div>
-                                    <div className="text-[10px] text-[#6c6a76]">{m.exercise}</div>
+                                    <div>
+                                      <div className="text-xs font-semibold text-[#ecebe4]">{m.label}</div>
+                                      <div className="text-[10px] text-[#6c6a76]">{m.exercise} · {m.caliExercise}</div>
+                                    </div>
+                                    <div className="text-right tabular-nums">
+                                      <div className="text-xs font-semibold text-[#4fb477]">{val.toFixed(1)}</div>
+                                      {pend > 0 && <div className="text-[9px] text-[#d6a754]">+{pend.toFixed(1)} queued</div>}
+                                    </div>
                                   </div>
-                                  <div className="text-right tabular-nums">
-                                    <div className="text-xs font-semibold text-[#4fb477]">{val.toFixed(1)}</div>
-                                    {pend > 0 && <div className="text-[9px] text-[#d6a754]">+{pend.toFixed(1)} queued</div>}
+                                  <div className="h-2 bg-[#0a0a0c] border border-[#262632]/70">
+                                    <div className="h-full bg-[#4fb477]" style={{ width: `${Math.min(100, val)}%` }} />
                                   </div>
-                                </div>
-                                <div className="h-2 bg-[#0a0a0c] border border-[#262632]/70">
-                                  <div className="h-full bg-[#4fb477]" style={{ width: `${Math.min(100, val)}%` }} />
-                                </div>
-                                <div className="grid grid-cols-3 gap-1">
-                                  <button
-                                    type="button"
-                                    disabled={liftCapped}
-                                    onClick={() => handleTrainMuscle(m.id, 'form')}
-                                    className="h-7 border border-[#262632] bg-[#0a0a0c] text-[10px] text-[#ecebe4] hover:border-[#4fb477] disabled:opacity-40"
-                                  >
-                                    Form $10
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={liftCapped}
-                                    onClick={() => handleTrainMuscle(m.id, 'heavy')}
-                                    className="h-7 border border-[#c8963e]/70 bg-[#1e1810] text-[10px] text-[#d6a754] hover:border-[#d6a754] disabled:opacity-40"
-                                  >
-                                    Heavy $15
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={liftCapped}
-                                    onClick={() => handleTrainMuscle(m.id, 'ego')}
-                                    className="h-7 border border-[#b23a3a]/70 bg-[#241313] text-[10px] text-[#e08282] hover:border-[#d96363] disabled:opacity-40"
-                                  >
-                                    Ego $15
-                                  </button>
-                                </div>
+                                  <div className="grid grid-cols-4 gap-1">
+                                    <button
+                                      type="button"
+                                      disabled={liftCapped}
+                                      onClick={() => handleTrainMuscle(m.id, 'cali')}
+                                      className="h-7 border border-[#2e8b57]/80 bg-[#132018] text-[10px] text-[#4fb477] hover:border-[#4fb477] disabled:opacity-40"
+                                    >
+                                      Cali $0
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={liftCapped}
+                                      onClick={() => handleTrainMuscle(m.id, 'form')}
+                                      className="h-7 border border-[#262632] bg-[#0a0a0c] text-[10px] text-[#ecebe4] hover:border-[#4fb477] disabled:opacity-40"
+                                    >
+                                      Form $10
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={liftCapped}
+                                      onClick={() => handleTrainMuscle(m.id, 'heavy')}
+                                      className="h-7 border border-[#c8963e]/70 bg-[#1e1810] text-[10px] text-[#d6a754] hover:border-[#d6a754] disabled:opacity-40"
+                                    >
+                                      Heavy $15
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={liftCapped}
+                                      onClick={() => handleTrainMuscle(m.id, 'ego')}
+                                      className="h-7 border border-[#b23a3a]/70 bg-[#241313] text-[10px] text-[#e08282] hover:border-[#d96363] disabled:opacity-40"
+                                    >
+                                      Ego $15
+                                    </button>
+                                  </div>
                               </section>
                             );
                           })}

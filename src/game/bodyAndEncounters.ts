@@ -182,19 +182,22 @@ export function createInjury(
   };
 }
 
+export const MAX_GYM_SETS_PER_TURN = 5;
+
 export function trainMuscleState(
   prev: GameState,
   muscle: MuscleGroup,
-  intensity: 'form' | 'heavy' | 'ego'
+  intensity: 'cali' | 'form' | 'heavy' | 'ego'
 ): { state: GameState; msg: string } {
-  if (prev.prison && prev.prison.solitaryMonths > 0) {
-    return { state: prev, msg: 'Solitary lock-down — no Yard Iron access.' };
+  const isCali = intensity === 'cali';
+  if (!isCali && prev.prison && prev.prison.solitaryMonths > 0) {
+    return { state: prev, msg: 'Solitary lock-down — no Yard Iron access (use Cali on the cell floor).' };
   }
   if ((prev.player.body?.fatigue ?? 0) >= 95) {
     return { state: prev, msg: 'Exhausted (95%+ fatigue) — take a Rest Day or advance month.' };
   }
-  if (!canUseTurnAction(prev, 'body:train', 2)) {
-    return { state: prev, msg: 'Hit your 2-workout limit for this month. Rest or advance turn.' };
+  if (!canUseTurnAction(prev, 'body:train', MAX_GYM_SETS_PER_TURN)) {
+    return { state: prev, msg: `Hit your ${MAX_GYM_SETS_PER_TURN}-workout limit for this month. Rest or advance turn.` };
   }
   const next = cloneGameState(prev);
   recordTurnAction(next, 'body:train');
@@ -203,19 +206,20 @@ export function trainMuscleState(
   if (!p.injuries) p.injuries = [];
 
   const meta = MUSCLE_META.find((m) => m.id === muscle)!;
+  const moveName = isCali ? meta.caliExercise : meta.exercise;
   const rng = () => Math.random();
-  const cost = next.prison ? 0 : intensity === 'form' ? 10 : intensity === 'heavy' ? 15 : 15;
-  if (!next.prison && p.cash < cost) {
-    return { state: prev, msg: `Need $${cost} gym day pass.` };
+  const cost = next.prison || isCali ? 0 : intensity === 'form' ? 10 : 15;
+  if (!next.prison && cost > 0 && p.cash < cost) {
+    return { state: prev, msg: `Need $${cost} gym day pass (or run free Cali).` };
   }
-  if (!next.prison) p.cash -= cost;
+  if (!next.prison && cost > 0) p.cash -= cost;
 
-  const foodCost = intensity === 'form' ? 6 : intensity === 'heavy' ? 10 : 14;
-  const fatigueGain = intensity === 'form' ? 12 : intensity === 'heavy' ? 22 : 34;
+  const foodCost = isCali ? 4 : intensity === 'form' ? 6 : intensity === 'heavy' ? 10 : 14;
+  const fatigueGain = isCali ? 7 : intensity === 'form' ? 12 : intensity === 'heavy' ? 22 : 34;
   const lowTank = p.food < 35;
   const depleted = p.food < 20;
 
-  let stim = intensity === 'form' ? 2.6 : intensity === 'heavy' ? 4.4 : 6.8;
+  let stim = isCali ? 1.9 : intensity === 'form' ? 2.6 : intensity === 'heavy' ? 4.4 : 6.8;
   if (p.body.proteinBoost > 0) stim *= 1.35;
   if (p.body.creatineTurns > 0) stim *= 1.25;
   if (p.body.fatigue >= 65) stim *= 0.65;
@@ -230,35 +234,42 @@ export function trainMuscleState(
         (muscle === 'core' && (inj.location === 'back' || inj.location === 'ribs')))
   );
 
-  // Injury roll scales hard with ego lifting, high fatigue, empty tank, and training through existing injury
-  let injChance = intensity === 'form' ? 0.03 : intensity === 'heavy' ? 0.14 : 0.34;
-  if (lowTank) injChance += 0.12;
-  if (p.body.fatigue >= 60) injChance += 0.18;
-  if (activeInjSameArea) injChance += 0.24;
+  // Calisthenics carries minimal injury risk & lighter penalty when nursing an injury
+  let injChance = isCali ? 0.01 : intensity === 'form' ? 0.03 : intensity === 'heavy' ? 0.14 : 0.34;
+  if (lowTank) injChance += isCali ? 0.04 : 0.12;
+  if (p.body.fatigue >= 60) injChance += isCali ? 0.06 : 0.18;
+  if (activeInjSameArea) injChance += isCali ? 0.08 : 0.24;
 
   p.food = clamp(p.food - foodCost, 0, 100);
   p.body.fatigue = clamp(p.body.fatigue + fatigueGain, 0, 100);
   p.body.lastTrainedTurn = next.turn;
-  p.stress = clamp(p.stress - 8, 0, 100);
+  p.stress = clamp(p.stress - (isCali ? 10 : 8), 0, 100);
 
   let bodyText = '';
   const deltas: FeedEntry['deltas'] = [];
 
   if (depleted) {
-    bodyText = `Hit ${meta.exercise} on an empty tank (Food ${Math.round(p.food)}). Zero hypertrophy stimulus—eat before lifting.`;
+    bodyText = `Hit ${moveName} on an empty tank (Food ${Math.round(p.food)}). Zero hypertrophy stimulus—eat before training.`;
     deltas.push({ label: 'empty tank', tone: 'neg' }, { label: `+${fatigueGain} fatigue`, tone: 'neutral' });
   } else {
     const gatedStim = lowTank ? stim * 0.4 : stim;
     p.body.pending[muscle] = clamp((p.body.pending[muscle] ?? 0) + Number(gatedStim.toFixed(1)), 0, 18);
-    // Tiny immediate pump gain for crisp feedback; main hypertrophy cashes in on turn recovery
     p.body[muscle] = clamp(Number((p.body[muscle] + gatedStim * 0.25).toFixed(1)), 0, 100);
     bodyText = lowTank
-      ? `Pushed ${meta.exercise} (${intensity}) running low on food. Half stimulus queued until you eat & recover.`
-      : `Crushed ${meta.exercise} (${intensity}). +${gatedStim.toFixed(1)} hypertrophy stimulus queued for next turn recovery.`;
+      ? `Knocked out ${moveName} (${isCali ? 'bodyweight' : intensity}) low on food. Partial stimulus queued until you eat.`
+      : isCali
+        ? `Ran clean ${moveName} sets for free. +${gatedStim.toFixed(1)} lean stimulus queued, low joint wear.`
+        : `Crushed ${moveName} (${intensity}). +${gatedStim.toFixed(1)} hypertrophy stimulus queued for next turn recovery.`;
     deltas.push(
       { label: `${meta.label} +${gatedStim.toFixed(1)} queued`, tone: 'pos' },
       { label: `+${fatigueGain} fatigue`, tone: 'neutral' }
     );
+    // Bodyweight agile durability perk on legs / core when fueled
+    if (isCali && !lowTank && (muscle === 'legs' || muscle === 'core') && p.maxHp < 130 && rng() < 0.4) {
+      p.maxHp = Math.min(130, p.maxHp + 1);
+      bodyText += ' Endurance kicked up (+1 max HP).';
+      deltas.push({ label: '+1 maxHP', tone: 'blue' });
+    }
   }
 
   let gotHurt: InjuryRecord | null = null;
@@ -271,24 +282,36 @@ export function trainMuscleState(
       core: ['back', 'ribs'],
     };
     const loc = pick(areaMap[muscle], rng);
-    const sev: InjurySeverity = intensity === 'ego' && rng() < 0.45 ? 'severe' : rng() < 0.5 ? 'mild' : 'moderate';
+    const sev: InjurySeverity = isCali ? 'mild' : intensity === 'ego' && rng() < 0.45 ? 'severe' : rng() < 0.5 ? 'mild' : 'moderate';
     gotHurt = createInjury('gym', rng, loc, sev);
     p.injuries.unshift(gotHurt);
     p.hp = clamp(p.hp - (sev === 'severe' ? 18 : sev === 'moderate' ? 11 : 6), 1, p.maxHp);
     bodyText += ` SNAP! Suffered ${gotHurt.label} (${gotHurt.severity}).`;
     deltas.push({ label: gotHurt.label, tone: 'neg' });
-    next.banners.unshift({ id: uid('bn'), title: 'Gym Injury!', detail: `${gotHurt.label} (${gotHurt.monthsLeft}m)`, tone: 'brick' });
+    next.banners.unshift({ id: uid('bn'), title: isCali ? 'Training Strain' : 'Gym Injury!', detail: `${gotHurt.label} (${gotHurt.monthsLeft}m)`, tone: 'brick' });
   }
 
-  p.clout += intensity === 'ego' && !gotHurt ? 3 : 1;
+  if (!isCali) {
+    p.clout += intensity === 'ego' && !gotHurt ? 3 : 1;
+  }
+  const locLabel = isCali
+    ? next.prison
+      ? next.prison.solitaryMonths > 0
+        ? 'Solitary Cell Floor'
+        : 'County Yard Bars'
+      : 'Block Park Bars / Home Floor'
+    : next.prison
+      ? 'County Yard Iron'
+      : 'Ironhouse Boxing Gym';
+
   next.feed.unshift({
     id: uid('f'),
     turn: next.turn,
     month: next.month,
     year: next.timeline_year,
     category: 'life',
-    location: next.prison ? 'County Yard Iron' : 'Ironhouse Boxing Gym',
-    title: `${meta.exercise} (${intensity.toUpperCase()})`,
+    location: locLabel,
+    title: `${moveName} (${isCali ? 'FREE' : intensity.toUpperCase()})`,
     body: bodyText,
     deltas,
   });

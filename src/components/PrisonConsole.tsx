@@ -12,7 +12,7 @@ import {
   Swords,
   Wrench,
 } from 'lucide-react';
-import { computeStrength, defaultBodyState, frameLabel, computeBodyFrame } from '../game/bodyAndEncounters';
+import { computeStrength, defaultBodyState, frameLabel, computeBodyFrame, MAX_GYM_SETS_PER_TURN } from '../game/bodyAndEncounters';
 import { PRISON_GANGS, PRISON_JOBS } from '../game/data';
 import type { PrisonActionId } from '../game/engine';
 import { getCellmateNpc, hasPrisonShank } from '../game/prisonAndCourt';
@@ -61,7 +61,7 @@ export const PrisonConsole: React.FC<PrisonConsoleProps> = ({ state, onAction, h
   const canInfPsych = canUseTurnAction(state, 'prison:infirmary_psych', 1);
   const canInfRehab = canUseTurnAction(state, 'prison:infirmary_rehab', 1);
   const yardUsed = getTurnActionCount(state, 'body:train');
-  const yardCapped = yardUsed >= 2 || b.fatigue >= 95;
+  const yardCapped = yardUsed >= MAX_GYM_SETS_PER_TURN || b.fatigue >= 95;
   const canCraftShank = canUseTurnAction(state, 'prison:craft_shank', 1);
   const commFoodUsed = getTurnActionCount(state, 'prison:comm_food');
   const canCommFresh = canUseTurnAction(state, 'prison:comm_fresh', 1);
@@ -280,7 +280,7 @@ export const PrisonConsole: React.FC<PrisonConsoleProps> = ({ state, onAction, h
       <div className="border border-[#262632] bg-[#111115] p-3 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-[#9896a3]">
-            <Dumbbell className="h-3.5 w-3.5 text-[#4fb477]" /> Yard Iron ({Math.max(0, 2 - yardUsed)}/2 sets left)
+            <Dumbbell className="h-3.5 w-3.5 text-[#4fb477]" /> Yard Iron ({Math.max(0, MAX_GYM_SETS_PER_TURN - yardUsed)}/{MAX_GYM_SETS_PER_TURN} sets left)
           </div>
           <span className="text-[10px] text-[#9896a3] tabular-nums">
             {frame} · STR <span className="text-[#4fb477] font-semibold">{str}</span> · Fatigue {b.fatigue}% · Food {Math.round(p.food)}%
@@ -307,6 +307,35 @@ export const PrisonConsole: React.FC<PrisonConsoleProps> = ({ state, onAction, h
               <div className="text-[9px] text-[#4fb477] tabular-nums">{val.toFixed(0)}</div>
             </button>
           ))}
+        </div>
+
+        <div className="space-y-1.5 border-t border-[#262632]/70 pt-2">
+          <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-[#9896a3]">
+            <span className="text-[#4fb477]">Bodyweight · Free</span>
+            <span>{inSolitary ? 'Solitary Floor Safe' : 'Yard Bars / Cell Floor'}</span>
+          </div>
+          <div className="grid grid-cols-5 gap-1">
+            {(
+              [
+                ['cali_chest', 'Push-Ups'],
+                ['cali_lats', 'Pull-Ups'],
+                ['cali_arms', 'Diamonds'],
+                ['cali_legs', 'Jumps'],
+                ['cali_core', 'Raises'],
+              ] as Array<[PrisonActionId, string]>
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                disabled={yardCapped}
+                onClick={() => onAction(id)}
+                className="border border-[#2e8b57]/70 bg-[#132018] px-1 py-1.5 text-center hover:border-[#4fb477] disabled:opacity-40"
+              >
+                <div className="text-[10px] font-semibold text-[#4fb477] truncate">{label}</div>
+                <div className="text-[9px] text-[#9896a3]">$0</div>
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="grid grid-cols-3 gap-1.5 border-t border-[#262632] pt-2">

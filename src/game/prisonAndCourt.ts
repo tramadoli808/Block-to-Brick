@@ -426,6 +426,11 @@ export type PrisonActionId =
   | 'yard_arms'
   | 'yard_legs'
   | 'yard_core'
+  | 'cali_chest'
+  | 'cali_lats'
+  | 'cali_arms'
+  | 'cali_legs'
+  | 'cali_core'
   | 'commissary_food'
   | 'commissary_fresh'
   | 'infirmary_visit'
@@ -447,8 +452,14 @@ export function executePrisonAction(prev: GameState, action: PrisonActionId): Ga
   if (!prev.prison) return prev;
   const rng = createRng(prev.city.seed + prev.turn * 61 + Math.floor(Math.random() * 999));
   const emergencyTriage = action === 'infirmary_visit' && prev.player.hp <= 30;
+  const isCaliAction =
+    action === 'cali_chest' ||
+    action === 'cali_lats' ||
+    action === 'cali_arms' ||
+    action === 'cali_legs' ||
+    action === 'cali_core';
 
-  if (prev.prison.solitaryMonths > 0 && action !== 'attempt_escape' && !emergencyTriage) {
+  if (prev.prison.solitaryMonths > 0 && action !== 'attempt_escape' && !emergencyTriage && !isCaliAction) {
     const next = cloneGameState(prev);
     next.feed.unshift({
       id: uid('f'),
@@ -458,10 +469,19 @@ export function executePrisonAction(prev: GameState, action: PrisonActionId): Ga
       category: 'law',
       location: 'Solitary Box',
       title: 'Locked in Solitary',
-      body: `Steel slot stays shut for ${next.prison!.solitaryMonths} more month(s). Advance turns, wait for emergency medical triage (HP ≤ 30), or risk a fence run.`,
+      body: `Steel slot stays shut for ${next.prison!.solitaryMonths} more month(s). Advance turns, wait for emergency medical triage (HP ≤ 30), run cell calisthenics, or risk a fence run.`,
       deltas: [{ label: 'restricted', tone: 'heat' }],
     });
     return next;
+  }
+
+  // Cell / Yard bodyweight calisthenics (works even inside solitary!)
+  if (isCaliAction) {
+    const muscle = action.replace('cali_', '') as MuscleGroup;
+    const res = trainMuscleState(prev, muscle, 'cali');
+    if (res.state === prev) return prev;
+    syncPrisonState(res.state);
+    return res.state;
   }
 
   // Yard muscle workouts share the unified Body hypertrophy engine

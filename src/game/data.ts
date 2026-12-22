@@ -28,9 +28,35 @@ export const GENDERS: Array<{ id: Gender; label: string; subj: string; obj: stri
   { id: 'non-binary', label: 'Non-Binary', subj: 'they', obj: 'them', poss: 'their' },
 ];
 
-export const MALE_HAIR_STYLES: HairStyle[] = ['waves', 'fade', 'taper', 'hightop', 'buzz', 'slick', 'bald'];
-export const UNISEX_HAIR_STYLES: HairStyle[] = ['braids', 'cornrows', 'locs', 'afro'];
-export const FEMALE_HAIR_STYLES: HairStyle[] = ['bob', 'ponytail', 'long', 'puff'];
+export const MALE_HAIR_STYLES: HairStyle[] = [
+  'waves',
+  'fade',
+  'taper',
+  'hightop',
+  'buzz',
+  'slick',
+  'edgar',
+  'mohawk',
+  'mullet',
+  'bald',
+];
+export const UNISEX_HAIR_STYLES: HairStyle[] = [
+  'braids',
+  'cornrows',
+  'locs',
+  'twists',
+  'afro',
+  'shag',
+];
+export const FEMALE_HAIR_STYLES: HairStyle[] = [
+  'bob',
+  'ponytail',
+  'long',
+  'puff',
+  'buns',
+  'pixie',
+  'curly',
+];
 
 export const HAIR_STYLES: HairStyle[] = [
   ...MALE_HAIR_STYLES,
@@ -46,29 +72,62 @@ export function hairPoolForGender(gender: Gender): HairStyle[] {
 
 export const FACIAL_HAIRS: FacialHair[] = ['none', 'stubble', 'goatee', 'beard', 'mustache'];
 
-export const HAIR_COLORS: Array<{ id: string; label: string; hex: string; dyed: boolean }> = [
-  { id: 'jet', label: 'Jet Black', hex: '#171414', dyed: false },
+export interface HairColorOption {
+  id: string;
+  label: string;
+  hex: string;
+  dyed: boolean;
+  /** Optional 3-stop gradient (top -> mid -> tips) for special gradient dyes */
+  gradient?: [string, string, string];
+  gradientCss?: string;
+}
+
+export const HAIR_COLORS: HairColorOption[] = [
+  // Blacks
+  { id: 'jet', label: 'Jet Black', hex: '#141213', dyed: false },
+  { id: 'soft_black', label: 'Soft Black', hex: '#231e1d', dyed: false },
+  // Browns
   { id: 'espresso', label: 'Espresso', hex: '#2e1d16', dyed: false },
-  { id: 'chestnut', label: 'Chestnut', hex: '#543525', dyed: false },
-  { id: 'auburn', label: 'Auburn', hex: '#7c3422', dyed: false },
-  { id: 'blonde', label: 'Blonde', hex: '#b8944f', dyed: false },
-  { id: 'silver', label: 'Silver', hex: '#8e9099', dyed: true },
-  { id: 'platinum', label: 'Platinum', hex: '#d4d0c5', dyed: true },
-  { id: 'burgundy', label: 'Burgundy', hex: '#6e212e', dyed: true },
-  { id: 'emerald', label: 'Emerald', hex: '#236647', dyed: true },
-  { id: 'cobalt', label: 'Cobalt', hex: '#294c78', dyed: true },
-  { id: 'violet', label: 'Violet', hex: '#593b82', dyed: true },
-  { id: 'copper', label: 'Copper', hex: '#a84d27', dyed: true },
+  { id: 'dark_brown', label: 'Dark Brown', hex: '#42291c', dyed: false },
+  { id: 'chestnut', label: 'Chestnut', hex: '#5f3923', dyed: false },
+  { id: 'light_brown', label: 'Light Brown', hex: '#825536', dyed: false },
+  // Blondes (4 distinct shades)
+  { id: 'platinum', label: 'Platinum Blonde', hex: '#e2dfd0', dyed: true },
+  { id: 'blonde', label: 'Blonde', hex: '#c8a048', dyed: false },
+  { id: 'strawberry', label: 'Strawberry Blonde', hex: '#c98254', dyed: false },
+  { id: 'sandy', label: 'Sandy Blonde', hex: '#b69c72', dyed: false },
+  // Bold Dyes
+  { id: 'red', label: 'Red', hex: '#a32424', dyed: true },
+  { id: 'green', label: 'Green', hex: '#1f7044', dyed: true },
+  { id: 'orange', label: 'Orange', hex: '#cc5b1a', dyed: true },
+  // Special Gradient
+  {
+    id: 'sunset_fade',
+    label: 'Sunset Fade',
+    hex: 'gradient:sunset',
+    dyed: true,
+    gradient: ['#c42b47', '#e07a2f', '#f0cb54'],
+    gradientCss: 'linear-gradient(135deg, #c42b47 0%, #e07a2f 52%, #f0cb54 100%)',
+  },
 ];
 
-export const NATURAL_HAIR_COLORS = ['#171414', '#2e1d16', '#543525'];
+export const NATURAL_HAIR_COLORS = ['#141213', '#231e1d', '#2e1d16', '#42291c', '#5f3923'];
 
-export const MUSCLE_META: Array<{ id: 'chest' | 'lats' | 'arms' | 'legs' | 'core'; label: string; exercise: string; penalty: string }> = [
-  { id: 'chest', label: 'Chest', exercise: 'Bench Press', penalty: 'shoulder / ribs' },
-  { id: 'lats', label: 'Lats', exercise: 'Weighted Pull-Ups', penalty: 'back / shoulder' },
-  { id: 'arms', label: 'Arms', exercise: 'Curls & Dips', penalty: 'wrist / shoulder' },
-  { id: 'legs', label: 'Legs', exercise: 'Squat Rack', penalty: 'knee / ankle' },
-  { id: 'core', label: 'Core', exercise: 'Deadlift & Planks', penalty: 'back / ribs' },
+export function getHairColorEntry(value?: string): HairColorOption | undefined {
+  if (!value) return undefined;
+  return HAIR_COLORS.find((c) => c.hex === value || c.id === value);
+}
+
+export function getHairSwatchBackground(hc: HairColorOption): string {
+  return hc.gradientCss ?? hc.hex;
+}
+
+export const MUSCLE_META: Array<{ id: 'chest' | 'lats' | 'arms' | 'legs' | 'core'; label: string; exercise: string; caliExercise: string; penalty: string }> = [
+  { id: 'chest', label: 'Chest', exercise: 'Bench Press', caliExercise: 'Push-Ups', penalty: 'shoulder / ribs' },
+  { id: 'lats', label: 'Lats', exercise: 'Weighted Pull-Ups', caliExercise: 'Pull-Up Bar', penalty: 'back / shoulder' },
+  { id: 'arms', label: 'Arms', exercise: 'Curls & Dips', caliExercise: 'Diamond Push-Ups', penalty: 'wrist / shoulder' },
+  { id: 'legs', label: 'Legs', exercise: 'Squat Rack', caliExercise: 'Jump Squats', penalty: 'knee / ankle' },
+  { id: 'core', label: 'Core', exercise: 'Deadlift & Planks', caliExercise: 'Leg Raises', penalty: 'back / ribs' },
 ];
 
 export const SKIN_TONES = ['#edd0ba', '#d4a882', '#c4926a', '#9c6f44', '#6e4427', '#3d2415'];
@@ -268,11 +327,32 @@ export const WEAPON_CATALOG: WeaponDef[] = [
   { id: 'arpistol', name: 'AR Pistol', kind: 'rifle', damage: 64, maxAmmo: 20, ammoCost: 65, price: 1450, resale: 840, heatPenalty: 48, illegal: true, source: 'plug', blurb: 'Maximum firepower · severe gun charge.' },
 ];
 
+export const VEHICLE_COLORS: Array<{ name: string; swatch: string }> = [
+  { name: 'Midnight Black', swatch: '#18181d' },
+  { name: 'Pearl White', swatch: '#e5e2d8' },
+  { name: 'Metallic Silver', swatch: '#9ca2ad' },
+  { name: 'Primer Gray', swatch: '#5f636b' },
+  { name: 'Candy Apple Red', swatch: '#a82626' },
+  { name: 'Burgundy', swatch: '#5c1e2a' },
+  { name: 'Cobalt Blue', swatch: '#29568f' },
+  { name: 'Slate Blue', swatch: '#4a607a' },
+  { name: 'Emerald Green', swatch: '#216944' },
+  { name: 'Matte Olive', swatch: '#515b3e' },
+  { name: 'Champagne Gold', swatch: '#b89a56' },
+  { name: 'Burnt Orange', swatch: '#ba5d23' },
+  { name: 'Cream', swatch: '#d6cbb0' },
+  { name: 'Jet Charcoal', swatch: '#2c2f36' },
+];
+
 export const VEHICLE_CATALOG: VehicleDef[] = [
   { id: 'sedan', name: 'Beat-Up Sedan', price: 620, resale: 360, speedBonus: 1, escapeBonus: 10, cloutBonus: 4, blurb: 'Dented bumper, gets you off corners.' },
+  { id: 'hatch', name: 'Boxy Hatchback', price: 890, resale: 520, speedBonus: 1, escapeBonus: 13, cloutBonus: 6, blurb: 'Nimble alley car, sips gas quietly.' },
   { id: 'coupe', name: 'Tuned Coupe', price: 1280, resale: 760, speedBonus: 2, escapeBonus: 18, cloutBonus: 12, blurb: 'Quick pull away from precinct lights.' },
   { id: 'van', name: 'Utility Van', price: 1550, resale: 940, speedBonus: 1, escapeBonus: 12, cloutBonus: 8, blurb: 'Extra stash space & quiet delivery runs.' },
+  { id: 'pickup', name: 'Crew-Cab Pickup', price: 1920, resale: 1180, speedBonus: 1, escapeBonus: 15, cloutBonus: 15, blurb: 'Heavy frame built for bad pavement.' },
+  { id: 'muscle', name: 'Classic Muscle', price: 2350, resale: 1480, speedBonus: 2, escapeBonus: 22, cloutBonus: 21, blurb: 'Loud V8 rumble, mean highway pull.' },
   { id: 'suv', name: 'Luxury SUV', price: 2900, resale: 1850, speedBonus: 2, escapeBonus: 20, cloutBonus: 24, blurb: 'Tinted glass across suburbs & downtown.' },
+  { id: 'lowrider', name: 'Drop-Top Lowrider', price: 3450, resale: 2220, speedBonus: 2, escapeBonus: 19, cloutBonus: 34, blurb: 'Hydraulics turn every head on the block.' },
   { id: 'sports', name: 'Midnight Sports Car', price: 4800, resale: 3100, speedBonus: 3, escapeBonus: 28, cloutBonus: 40, blurb: 'Loud exhaust, unmatched escape speed.' },
 ];
 

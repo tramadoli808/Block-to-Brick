@@ -94,11 +94,14 @@ import {
   damageActiveVehicle,
   damageCarryWeapon,
   dumpWeapon,
+  generateAutoLot,
   getCarryWeapon,
+  getCurrentAutoLot,
   getKarmaPrice,
   markActiveVehicleHot,
   markCarryWeaponHot,
   reclaimImpound,
+  refreshAutoLot,
   reloadWeapon,
   repairVehicle,
   repairWeapon,
@@ -196,6 +199,9 @@ export {
   reloadWeapon,
   setCarryWeapon,
   buyVehicle,
+  generateAutoLot,
+  getCurrentAutoLot,
+  refreshAutoLot,
   repairVehicle,
   tuneVehicle,
   reclaimImpound,
@@ -486,6 +492,9 @@ export function createNewGameState(
       activeModifierLabel: `${openerNews.headline} (${openerNews.effectTag})`,
       chaosScore: 14,
       activeCrisis: null,
+      autoLot: generateAutoLot(worldSeed, 1, startYear, 0),
+      autoLotTurn: 1,
+      autoLotRerolls: 0,
     },
     tiles,
     districts,
@@ -504,7 +513,7 @@ export function createNewGameState(
       dnaTestDone: false,
       skinTone: look.skinTone,
       hairStyle: pick(hairPoolForGender(startGender), rng),
-      hairColor: '#171414',
+      hairColor: '#141213',
       hairDyed: false,
       tattoo: false,
       facialHair: 'none',
@@ -1968,6 +1977,8 @@ export function advanceTurnState(prev: GameState): GameState {
 
   const cycle = next.month % 3;
   next.city.timeOfDay = cycle === 0 ? 'dusk' : cycle === 1 ? 'night' : 'day';
+  next.city.autoLotTurn = next.turn;
+  next.city.autoLot = generateAutoLot(next.city.seed, next.turn, next.timeline_year, next.city.autoLotRerolls ?? 0);
   next.player.ageMonths += 1;
   if (next.player.ageMonths >= 12) {
     next.player.ageMonths = 0;

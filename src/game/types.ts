@@ -56,7 +56,15 @@ export type HairStyle =
   | 'bob'
   | 'ponytail'
   | 'long'
-  | 'puff';
+  | 'puff'
+  | 'mohawk'
+  | 'mullet'
+  | 'edgar'
+  | 'twists'
+  | 'shag'
+  | 'buns'
+  | 'pixie'
+  | 'curly';
 export type FacialHair = 'none' | 'stubble' | 'goatee' | 'beard' | 'mustache';
 
 export type OriginType =
@@ -272,6 +280,8 @@ export interface VehicleRecord {
   id: string;
   defId: string;
   name: string;
+  color?: string;
+  year?: number;
   value: number;
   speedBonus: number;
   escapeBonus: number;
@@ -280,6 +290,22 @@ export interface VehicleRecord {
   tuneLevel?: number;
   impounded?: boolean;
   hot?: boolean;
+}
+
+export interface AutoLotListing {
+  id: string;
+  defId: string;
+  name: string;
+  color: string;
+  year: number;
+  condition: number;
+  price: number;
+  resale: number;
+  speedBonus: number;
+  escapeBonus: number;
+  cloutBonus: number;
+  blurb: string;
+  tag?: 'Mint' | 'Beater' | 'Sleeper' | 'Clean' | 'Showroom';
 }
 
 export interface ActiveInitiation {
@@ -868,6 +894,9 @@ export interface CityMeta {
   activeModifierLabel: string | null;
   chaosScore?: number;
   activeCrisis?: CityCrisisState | null;
+  autoLot?: AutoLotListing[];
+  autoLotTurn?: number;
+  autoLotRerolls?: number;
 }
 
 export interface GameState {
