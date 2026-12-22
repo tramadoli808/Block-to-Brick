@@ -475,6 +475,69 @@ export function getParentGang(state: GameState, gang: Gang): Gang | null {
   return state.gangs.find((g) => g.id === gang.parentGangId) ?? null;
 }
 
+export interface SetTransferRelation {
+  sameLineage: boolean;
+  relationType: 'parent' | 'child' | 'sibling' | null;
+  relationLabel: string | null;
+  treatyStatus: CanonicalTreatyStatus;
+  isOnGoodTerms: boolean;
+}
+
+export function getSetTransferRelation(a: Gang, b: Gang): SetTransferRelation {
+  const treaty = getPairTreaty(a, b.id);
+  const treatyStatus = normalizeTreatyStatus(treaty.status);
+  const rootA = a.rootGangId ?? a.parentGangId ?? a.id;
+  const rootB = b.rootGangId ?? b.parentGangId ?? b.id;
+  const isParent = b.id === a.parentGangId;
+  const isChild = a.id === b.parentGangId;
+  const isSibling = Boolean(
+    !isParent &&
+      !isChild &&
+      ((a.parentGangId && a.parentGangId === b.parentGangId) || (rootA === rootB && a.id !== b.id))
+  );
+  const sameLineage = isParent || isChild || isSibling;
+  if (!sameLineage) {
+    return {
+      sameLineage: false,
+      relationType: null,
+      relationLabel: null,
+      treatyStatus,
+      isOnGoodTerms: false,
+    };
+  }
+
+  const relationType: SetTransferRelation['relationType'] = isParent
+    ? 'parent'
+    : isChild
+      ? 'child'
+      : 'sibling';
+  const relationLabel = isParent
+    ? 'Parent Umbrella'
+    : isChild
+      ? 'Child Set'
+      : 'Sister Set';
+
+  const directlyBetrayed =
+    (isParent && Boolean(a.betrayedParent)) || (isChild && Boolean(b.betrayedParent));
+  const reconciled = treatyStatus === 'alliance' || treatyStatus === 'truce';
+  const hostiles =
+    treatyStatus === 'beef' ||
+    treatyStatus === 'blood' ||
+    treaty.score < -10 ||
+    a.grudge === 'blood' ||
+    b.grudge === 'blood';
+
+  const isOnGoodTerms = !hostiles && (!directlyBetrayed || reconciled);
+
+  return {
+    sameLineage: true,
+    relationType,
+    relationLabel,
+    treatyStatus,
+    isOnGoodTerms,
+  };
+}
+
 export function recordPoliticsEvent(
   state: GameState,
   evt: Omit<GangPoliticsEvent, 'id' | 'turn' | 'month' | 'year'>

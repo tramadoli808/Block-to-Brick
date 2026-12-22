@@ -540,6 +540,7 @@ export interface Gang {
   mergedIntoId?: GangId | null;
   legacyAccents?: string[];
   betrayedParent?: boolean;
+  defectedBlockedUntil?: number;
 }
 
 export interface NpcHistoryEntry {

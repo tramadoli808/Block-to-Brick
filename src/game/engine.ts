@@ -46,7 +46,17 @@ import {
   getTile,
   getTurfValueScore,
 } from './cityGenerator';
-import { buildBasePalette, exportGangPoliticsJson, getGangPoliticsSummary, hydrateGangPolitics } from './gangPolitics';
+import {
+  buildBasePalette,
+  exportGangPoliticsJson,
+  getGangPoliticsSummary,
+  getPairTreaty,
+  getSetTransferRelation,
+  hydrateGangPolitics,
+  normalizeTreatyStatus,
+  promoteSuccessorFromMembers,
+  setPairTreaty,
+} from './gangPolitics';
 import { addHealthCondition, defaultSkills, ensureLifeFields, getPrimaryCommittedPartner, scrubOpenCrimes, tickAgingBillsAndHealth } from './lifeSim';
 import { ALL_PLUGINS, isPluginActive, runTurnPlugins } from './plugins';
 import { tickNpcMortality, tickPlayerLethalRisks } from './mortality';
@@ -596,25 +606,257 @@ export function createNewGameState(
    REALISTIC MULTI-PATH GANG INITIATION ENGINE
    ============================================================================ */
 
-export function attemptJoinGang(prev: GameState, gangId: GangId): { state: GameState; ok: boolean; msg: string } {
+export interface AttemptJoinGangResult {
+  state: GameState;
+  ok: boolean;
+  msg: string;
+  needsConfirm?: boolean;
+  transferMode?: 'betrayal' | 'set_transfer';
+  setRelationLabel?: string;
+  blockedReason?: 'blood_war' | 'blood_grudge' | 'cooldown';
+  beatdown?: boolean;
+}
+
+export function attemptJoinGang(
+  prev: GameState,
+  gangId: GangId,
+  opts?: { confirmDefect?: boolean }
+): AttemptJoinGangResult {
   if (prev.player.gangId === gangId) return { state: prev, ok: false, msg: 'Already flagged with this crew.' };
   if (prev.prison) return { state: prev, ok: false, msg: 'Handle prison gang politics inside.' };
 
+  const targetPrev = prev.gangs.find((x) => x.id === gangId);
+  if (!targetPrev || !targetPrev.isActive) return { state: prev, ok: false, msg: 'Crew not found.' };
+
+  const rng = createRng(prev.city.seed + prev.turn * 89 + prev.player.clout);
+  const oldPrev = prev.player.gangId ? prev.gangs.find((x) => x.id === prev.player.gangId) : undefined;
+  const pairTreaty = oldPrev ? getPairTreaty(oldPrev, targetPrev.id) : null;
+  const setRel = oldPrev ? getSetTransferRelation(oldPrev, targetPrev) : null;
+  const inBloodWar = pairTreaty?.status === 'blood';
+  const hasBloodGrudge = targetPrev.grudge === 'blood';
+
+  // Hard block + beatdown when seeking entry with Blood War enemy or Blood grudge crew
+  if (inBloodWar || hasBloodGrudge) {
+    const next = cloneGameState(prev);
+    const p = next.player;
+    const g = next.gangs.find((x) => x.id === gangId)!;
+    const oldG = p.gangId ? next.gangs.find((x) => x.id === p.gangId) : undefined;
+    const dmg = 16 + Math.floor(rng() * 14);
+    p.hp = clamp(p.hp - dmg, 1, p.maxHp);
+    p.bruises = Math.min(3, p.bruises + 2);
+    p.stress = clamp(p.stress + 14, 0, 100);
+    if (p.hp < 55 && p.scars < 3) p.scars += 1;
+    if (rng() < 0.45) {
+      if (!p.injuries) p.injuries = [];
+      p.injuries.push(createInjury('street', rng));
+    }
+    g.relation = clamp(g.relation - 18, -100, 100);
+    g.grudge = 'blood';
+
+    const title = inBloodWar ? `Jumped by ${g.tag} Mid-Blood War!` : `${g.tag} Beat You Off the Block`;
+    const body = inBloodWar
+      ? `Showed up to ${g.name} turf trying to flip your ${oldG?.tag ?? ''} colors during an active Blood War. They jumped you in the alley and sent you limping back.`
+      : `Stepped onto ${g.name} turf with an active Blood grudge. Nobody heard you out—two enforcers stomped you off the curb.`;
+    next.banners.unshift({ id: uid('bn'), title, detail: `-${dmg} HP · Entry blocked`, tone: 'brick' });
+    next.feed.unshift({
+      id: uid('f'),
+      turn: next.turn,
+      month: next.month,
+      year: next.timeline_year,
+      category: 'conflict',
+      location: `${g.name} Block`,
+      title,
+      body,
+      quote: 'Think we shaking hands after bodies dropped?! Get off our corner!',
+      deltas: [{ label: `-${dmg} hp`, tone: 'neg' }, { label: '+2 bruises', tone: 'neg' }, { label: 'BLOCKED', tone: 'heat' }],
+    });
+    return {
+      state: next,
+      ok: false,
+      blockedReason: inBloodWar ? 'blood_war' : 'blood_grudge',
+      beatdown: true,
+      msg: inBloodWar
+        ? `No switching in a Blood War! ${g.tag} jumped you (-${dmg} HP).`
+        : `${g.tag} holds a Blood grudge and beat you off the block (-${dmg} HP).`,
+    };
+  }
+
+  // Rejoin cooldown after past defection, step-down, or recent set transfer
+  if (targetPrev.defectedBlockedUntil && prev.turn < targetPrev.defectedBlockedUntil) {
+    const wait = targetPrev.defectedBlockedUntil - prev.turn;
+    return {
+      state: prev,
+      ok: false,
+      blockedReason: 'cooldown',
+      msg: `${targetPrev.name} says hold tight — wait ${wait} more month${wait === 1 ? '' : 's'} before transferring back.`,
+    };
+  }
+
+  // Friendly same-umbrella set transfer vs strict Blood Betrayal confirmation gate
+  if (oldPrev && !opts?.confirmDefect) {
+    if (setRel?.isOnGoodTerms) {
+      return {
+        state: prev,
+        ok: false,
+        needsConfirm: true,
+        transferMode: 'set_transfer',
+        setRelationLabel: setRel.relationLabel ?? 'Connected Set',
+        msg: `Transfer from ${oldPrev.name} to ${targetPrev.name} (${setRel.relationLabel}). Confirm move?`,
+      };
+    }
+    return {
+      state: prev,
+      ok: false,
+      needsConfirm: true,
+      transferMode: 'betrayal',
+      msg: `Already flagged with ${oldPrev.name}. Confirm defection (Blood Betrayal) or Step Down first.`,
+    };
+  }
+
   const next = cloneGameState(prev);
   const p = next.player;
-  const g = next.gangs.find((x) => x.id === gangId);
-  if (!g) return { state: prev, ok: false, msg: 'Crew not found.' };
-  const rng = createRng(next.city.seed + next.turn * 89 + p.clout);
+  const g = next.gangs.find((x) => x.id === gangId)!;
+  const oldG = p.gangId ? next.gangs.find((x) => x.id === p.gangId) : undefined;
+  const isFriendlySetTransfer = Boolean(oldG && opts?.confirmDefect && setRel?.isOnGoodTerms);
 
+  // Clean, safe transfer between sets under the same umbrella when still on good terms
+  if (oldG && isFriendlySetTransfer) {
+    const wasBoss = oldG.leaderName === p.name || p.streetRankIndex >= 5;
+    oldG.relation = clamp(oldG.relation - 4, -100, 100);
+    oldG.defectedBlockedUntil = Math.max(oldG.defectedBlockedUntil ?? 0, next.turn + 2);
+    oldG.leaders = (oldG.leaders ?? []).filter((l) => l.name !== p.name && l.npcId !== 'player');
+    if (wasBoss || oldG.leaderName === p.name) {
+      const successor = promoteSuccessorFromMembers(next, oldG, rng);
+      if (!successor) {
+        oldG.leaderName = '';
+        oldG.leaderVacancyUntilTurn = next.turn + 2;
+      }
+    }
+    for (const npc of next.npcs) {
+      if (npc.alive && npc.gangId === oldG.id) {
+        npc.bond = clamp(npc.bond - 4, -100, 100);
+      }
+    }
+
+    const keptRank = Math.max(1, Math.min(p.streetRankIndex, 3));
+    p.gangId = g.id;
+    p.streetRankIndex = keptRank;
+    p.activeInitiation = null;
+
+    const relLabel = setRel?.relationLabel ?? 'Sister Set';
+    next.banners.unshift({
+      id: uid('bn'),
+      title: `Transferred to ${g.name}`,
+      detail: `Clean move from ${oldG.tag} · ${relLabel}`,
+      tone: 'emerald',
+    });
+    next.feed.unshift({
+      id: uid('f'),
+      turn: next.turn,
+      month: next.month,
+      year: next.timeline_year,
+      category: 'gang',
+      location: `${g.name} Block`,
+      title: `Set Transfer: ${oldG.tag} → ${g.tag}`,
+      body: `Shifted corners cleanly from ${oldG.name} to ${g.name} (${relLabel})${wasBoss ? ', handing your top seat to a successor' : ''}. Both crews remain on good terms.`,
+      quote: 'Same flag under the hood. Keep the corner tight.',
+      deltas: [
+        { label: `${g.tag} TRANSFER`, tone: 'pos' },
+        { label: `Rank ${keptRank}`, tone: 'gold' },
+        { label: 'No Blood', tone: 'neutral' },
+      ],
+    });
+    return {
+      state: ensureGangRoster(next, createNpc, 6),
+      ok: true,
+      transferMode: 'set_transfer',
+      setRelationLabel: relLabel,
+      msg: `Transferred cleanly from ${oldG.tag} to ${g.name}! No bad blood.`,
+    };
+  }
+
+  const isDefecting = Boolean(oldG && opts?.confirmDefect);
   const info = INITIATION_LABELS[g.initiationType];
 
-  // If leaving an existing gang first, apply consequence
-  if (p.gangId) {
-    const oldG = next.gangs.find((x) => x.id === p.gangId);
-    if (oldG) {
-      oldG.grudge = 'beef';
-      oldG.relation = clamp(oldG.relation - 30, -100, 100);
+  // Validate prerequisites BEFORE flipping flags or burning old gang bridges
+  let sponsor: Npc | undefined;
+  let hasCar = false;
+  if (g.initiationType === 'vouch') {
+    sponsor = next.npcs.find((n) => n.alive && n.gangId === g.id && n.bond >= 40);
+    if (!sponsor) {
+      if (!isDefecting) {
+        p.activeInitiation = { gangId: g.id, type: 'vouch', progress: 0, target: 40, label: `Build +40 bond with a ${g.name} member` };
+      }
+      return { state: isDefecting ? prev : next, ok: false, msg: `Need a ${g.name} sponsor at +40 bond before defecting.` };
     }
+  } else if (g.initiationType === 'clout') {
+    if (p.clout < 40) {
+      if (!isDefecting) {
+        p.activeInitiation = { gangId: g.id, type: 'clout', progress: p.clout, target: 40, label: `Reach 40 clout for ${g.name}` };
+      }
+      return { state: isDefecting ? prev : next, ok: false, msg: `${info.name}: reach 40 clout first (${p.clout}/40).` };
+    }
+  } else if (g.initiationType === 'tax_run') {
+    hasCar = p.vehicles.length > 0;
+    if (!hasCar && p.cash < 180) {
+      if (!isDefecting) {
+        p.activeInitiation = { gangId: g.id, type: 'tax_run', progress: p.cash, target: 180, label: `Bring $180 cut or own a whip for ${g.name}` };
+      }
+      return { state: isDefecting ? prev : next, ok: false, msg: 'Need $180 buy-in cash or an owned vehicle.' };
+    }
+  }
+
+  // Apply Blood Betrayal fallout to old gang BEFORE awarding new crew membership
+  if (oldG && isDefecting) {
+    const wasBoss = oldG.leaderName === p.name || p.streetRankIndex >= 5;
+    oldG.grudge = 'blood';
+    oldG.relation = clamp(oldG.relation - 55, -100, 100);
+    oldG.defectedBlockedUntil = next.turn + 12;
+    oldG.cohesion = clamp((oldG.cohesion ?? 0.7) - 0.14, 0.15, 1);
+
+    // Poaching treaty escalation between oldG and g
+    const curPair = getPairTreaty(oldG, g.id);
+    const nextScore = clamp(curPair.score - 42, -100, 100);
+    const nextStatus = normalizeTreatyStatus(nextScore <= -72 ? 'blood' : 'beef');
+    setPairTreaty(oldG, g, nextStatus, next.turn, { score: nextScore, reason: `Flag betrayal (${p.name})` });
+
+    // Former crewmates take it personally
+    for (const npc of next.npcs) {
+      if (npc.alive && npc.gangId === oldG.id) {
+        npc.bond = clamp(npc.bond - 45, -100, 100);
+        upgradeGrudge(npc, 55);
+      }
+    }
+
+    // Vacate leadership cleanly if player was Shot Caller / officer
+    oldG.leaders = (oldG.leaders ?? []).filter((l) => l.name !== p.name && l.npcId !== 'player');
+    if (wasBoss || oldG.leaderName === p.name) {
+      const successor = promoteSuccessorFromMembers(next, oldG, rng);
+      if (!successor) {
+        oldG.leaderName = '';
+        oldG.leaderVacancyUntilTurn = next.turn + 2;
+      }
+    }
+
+    p.clout = Math.max(0, p.clout - 22);
+    p.karma = clamp((p.karma ?? 0) - 15, -100, 100);
+    p.stress = clamp(p.stress + 12, 0, 100);
+
+    next.feed.unshift({
+      id: uid('f'),
+      turn: next.turn,
+      month: next.month,
+      year: next.timeline_year,
+      category: 'gang',
+      location: `${oldG.name} Block`,
+      title: `Blood Betrayal: Flipped on ${oldG.tag}`,
+      body: `Walked out on ${oldG.name}${wasBoss ? ' (forfeiting the top seat)' : ''} straight into ${g.tag} colors. Old homies marked you on sight.`,
+      deltas: [
+        { label: `${oldG.tag} BLOOD`, tone: 'heat' },
+        { label: '-22 clout', tone: 'neg' },
+        { label: '-15 karma', tone: 'neg' },
+      ],
+    });
   }
 
   if (g.initiationType === 'jump_in') {
@@ -624,10 +866,10 @@ export function attemptJoinGang(prev: GameState, gangId: GangId): { state: GameS
     if (p.hp < 55 && p.scars < 3) p.scars += 1;
     p.gangId = g.id;
     p.streetRankIndex = 1;
-    p.clout += 18;
+    p.clout += isDefecting ? 6 : 18;
     p.heat = clamp(p.heat + 12, 0, 100);
     p.activeInitiation = null;
-    next.banners.unshift({ id: uid('bn'), title: `Jumped Into ${g.name}`, detail: 'Earned colors on concrete.', tone: 'brick' });
+    next.banners.unshift({ id: uid('bn'), title: isDefecting ? `Betrayed ${oldG?.tag ?? ''} -> ${g.tag}` : `Jumped Into ${g.name}`, detail: 'Earned colors on concrete.', tone: 'brick' });
     next.feed.unshift({
       id: uid('f'),
       turn: next.turn,
@@ -638,22 +880,17 @@ export function attemptJoinGang(prev: GameState, gangId: GangId): { state: GameS
       title: `Jumped Into ${g.name}`,
       body: `Two members swung for sixty straight seconds behind the brick alley. You never hit the pavement—they handed you the ${g.tag} bandana right after.`,
       quote: 'You stood tall. Welcome home.',
-      deltas: [{ label: `-${dmg} hp`, tone: 'neg' }, { label: '+18 clout', tone: 'gold' }, { label: g.tag, tone: 'purple' }],
+      deltas: [{ label: `-${dmg} hp`, tone: 'neg' }, { label: `+${isDefecting ? 6 : 18} clout`, tone: 'gold' }, { label: g.tag, tone: 'purple' }],
     });
-    return { state: ensureGangRoster(next, createNpc, 6), ok: true, msg: `Survived the jump-in! Joined ${g.name}.` };
+    return { state: ensureGangRoster(next, createNpc, 6), ok: true, msg: isDefecting ? `Blood Betrayal complete! Survived ${g.name} jump-in.` : `Survived the jump-in! Joined ${g.name}.` };
   }
 
-  if (g.initiationType === 'vouch') {
-    const sponsor = next.npcs.find((n) => n.alive && n.gangId === g.id && n.bond >= 40);
-    if (!sponsor) {
-      p.activeInitiation = { gangId: g.id, type: 'vouch', progress: 0, target: 40, label: `Build +40 bond with a ${g.name} member` };
-      return { state: next, ok: false, msg: `Need a ${g.name} sponsor at +40 bond first.` };
-    }
+  if (g.initiationType === 'vouch' && sponsor) {
     p.gangId = g.id;
     p.streetRankIndex = 1;
-    p.clout += 12;
+    p.clout += isDefecting ? 4 : 12;
     p.activeInitiation = null;
-    next.banners.unshift({ id: uid('bn'), title: `Vouched Into ${g.name}`, detail: `Sponsored by ${sponsor.name}.`, tone: 'emerald' });
+    next.banners.unshift({ id: uid('bn'), title: isDefecting ? `Defected to ${g.name}` : `Vouched Into ${g.name}`, detail: `Sponsored by ${sponsor.name}.`, tone: isDefecting ? 'brick' : 'emerald' });
     next.feed.unshift({
       id: uid('f'),
       turn: next.turn,
@@ -666,21 +903,17 @@ export function attemptJoinGang(prev: GameState, gangId: GangId): { state: GameS
       quote: 'My word covers yours. Don’t make me regret it.',
       speakerName: sponsor.name,
       speakerId: sponsor.id,
-      deltas: [{ label: g.tag, tone: 'pos' }, { label: '+12 clout', tone: 'gold' }],
+      deltas: [{ label: g.tag, tone: 'pos' }, { label: `+${isDefecting ? 4 : 12} clout`, tone: 'gold' }],
     });
     return { state: ensureGangRoster(next, createNpc, 6), ok: true, msg: `${sponsor.name} vouched you into ${g.name}!` };
   }
 
   if (g.initiationType === 'clout') {
-    if (p.clout < 40) {
-      p.activeInitiation = { gangId: g.id, type: 'clout', progress: p.clout, target: 40, label: `Reach 40 clout for ${g.name}` };
-      return { state: next, ok: false, msg: `${info.name}: reach 40 clout first (${p.clout}/40).` };
-    }
     p.gangId = g.id;
     p.streetRankIndex = 1;
-    p.clout += 10;
+    p.clout += isDefecting ? 4 : 10;
     p.activeInitiation = null;
-    next.banners.unshift({ id: uid('bn'), title: `Inducted: ${g.name}`, detail: 'Rep spoke loud enough.', tone: 'purple' });
+    next.banners.unshift({ id: uid('bn'), title: isDefecting ? `Defected to ${g.name}` : `Inducted: ${g.name}`, detail: 'Rep spoke loud enough.', tone: isDefecting ? 'brick' : 'purple' });
     next.feed.unshift({
       id: uid('f'),
       turn: next.turn,
@@ -690,23 +923,18 @@ export function attemptJoinGang(prev: GameState, gangId: GangId): { state: GameS
       location: `${g.name} Corner`,
       title: `Earned Colors With ${g.name}`,
       body: 'Your name already echoed across Commercial. Seniors skipped the jumping and passed you a clean bandana.',
-      deltas: [{ label: g.tag, tone: 'purple' }, { label: '+10 clout', tone: 'gold' }],
+      deltas: [{ label: g.tag, tone: 'purple' }, { label: `+${isDefecting ? 4 : 10} clout`, tone: 'gold' }],
     });
-    return { state: ensureGangRoster(next, createNpc, 6), ok: true, msg: `Inducted into ${g.name}!` };
+    return { state: ensureGangRoster(next, createNpc, 6), ok: true, msg: isDefecting ? `Defected into ${g.name}!` : `Inducted into ${g.name}!` };
   }
 
   // tax_run
-  const hasCar = p.vehicles.length > 0;
-  if (!hasCar && p.cash < 180) {
-    p.activeInitiation = { gangId: g.id, type: 'tax_run', progress: p.cash, target: 180, label: `Bring $180 cut or own a whip for ${g.name}` };
-    return { state: next, ok: false, msg: 'Need $180 buy-in cash or an owned vehicle.' };
-  }
   if (!hasCar) p.cash -= 180;
   p.gangId = g.id;
   p.streetRankIndex = 1;
-  p.clout += 12;
+  p.clout += isDefecting ? 4 : 12;
   p.activeInitiation = null;
-  next.banners.unshift({ id: uid('bn'), title: `Joined ${g.name}`, detail: hasCar ? 'Whip earned your seat.' : 'Dropped $180 tribute.', tone: 'gold' });
+  next.banners.unshift({ id: uid('bn'), title: isDefecting ? `Defected to ${g.name}` : `Joined ${g.name}`, detail: hasCar ? 'Whip earned your seat.' : 'Dropped $180 tribute.', tone: isDefecting ? 'brick' : 'gold' });
   next.feed.unshift({
     id: uid('f'),
     turn: next.turn,
@@ -718,16 +946,28 @@ export function attemptJoinGang(prev: GameState, gangId: GangId): { state: GameS
     body: hasCar ? 'Pulling up with your own keys convinced the crew you move smart.' : 'Dropped $180 cleanly on the hood and earned runner status.',
     deltas: [{ label: g.tag, tone: 'gold' }, ...(hasCar ? [] : [{ label: '-$180', tone: 'neg' as const }])],
   });
-  return { state: ensureGangRoster(next, createNpc, 6), ok: true, msg: `Joined ${g.name}!` };
+  return { state: ensureGangRoster(next, createNpc, 6), ok: true, msg: isDefecting ? `Defected into ${g.name}!` : `Joined ${g.name}!` };
 }
 
 export function stepDownFromGang(prev: GameState): GameState {
   if (!prev.player.gangId) return prev;
   const next = cloneGameState(prev);
-  const g = next.gangs.find((x) => x.id === next.player.gangId);
+  const p = next.player;
+  const g = next.gangs.find((x) => x.id === p.gangId);
+  const rng = createRng(next.city.seed + next.turn * 71 + p.clout);
   if (g) {
+    const wasBoss = g.leaderName === p.name || p.streetRankIndex >= 5;
     g.grudge = 'tension';
     g.relation = clamp(g.relation - 24, -100, 100);
+    g.defectedBlockedUntil = Math.max(g.defectedBlockedUntil ?? 0, next.turn + 4);
+    g.leaders = (g.leaders ?? []).filter((l) => l.name !== p.name && l.npcId !== 'player');
+    if (wasBoss) {
+      const successor = promoteSuccessorFromMembers(next, g, rng);
+      if (!successor) {
+        g.leaderName = '';
+        g.leaderVacancyUntilTurn = next.turn + 2;
+      }
+    }
     next.feed.unshift({
       id: uid('f'),
       turn: next.turn,
@@ -740,9 +980,9 @@ export function stepDownFromGang(prev: GameState): GameState {
       deltas: [{ label: 'solo', tone: 'neutral' }, { label: '-14 clout', tone: 'neg' }],
     });
   }
-  next.player.gangId = null;
-  next.player.streetRankIndex = 0;
-  next.player.clout = Math.max(0, next.player.clout - 14);
+  p.gangId = null;
+  p.streetRankIndex = 0;
+  p.clout = Math.max(0, p.clout - 14);
   return next;
 }
 

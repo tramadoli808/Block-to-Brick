@@ -37,7 +37,7 @@ import { CityTabPanel } from './components/CityTabPanel';
 import { DeathScreen } from './components/DeathScreen';
 import { GangCustomizerPanel } from './components/GangCustomizerPanel';
 import { IsoCityCanvas } from './components/IsoCityCanvas';
-import { OverlaysAndModals } from './components/OverlaysAndModals';
+import { OverlaysAndModals, type ConfirmDefectGangState } from './components/OverlaysAndModals';
 import { PixelPortrait } from './components/PixelPortrait';
 import { PrisonConsole } from './components/PrisonConsole';
 import { PWAInstallButton, OfflineIndicator } from './components/PWAControls';
@@ -98,6 +98,7 @@ import {
   exportGangPoliticsJson,
   foundPlayerGang,
   getGangPoliticsSummary,
+  getSetTransferRelation,
   type FoundGangOptions,
 } from './game/gangPolitics';
 import {
@@ -312,6 +313,7 @@ export default function App() {
   const [isMoving, setIsMoving] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [confirmDanger, setConfirmDanger] = useState<{ npcId: string; action: RelationshipActionId; label: string } | null>(null);
+  const [confirmDefectGang, setConfirmDefectGang] = useState<ConfirmDefectGangState | null>(null);
   const [wager, setWager] = useState<number>(25);
   const [actionCategory, setActionCategory] = useState<'all' | 'pulse' | 'hustles' | 'underworld' | 'crisis'>('all');
 
@@ -1091,9 +1093,28 @@ export default function App() {
 
   const handleAttemptJoinGang = (gangId: GangId) => {
     const res = attemptJoinGang(state, gangId);
+    if (res.needsConfirm) {
+      const oldGang = state.player.gangId ? state.gangs.find((g) => g.id === state.player.gangId) : undefined;
+      const targetGang = state.gangs.find((g) => g.id === gangId);
+      if (oldGang && targetGang) {
+        setConfirmDefectGang({
+          targetGangId: targetGang.id,
+          targetGangName: targetGang.name,
+          targetGangTag: targetGang.tag,
+          oldGangName: oldGang.name,
+          oldGangTag: oldGang.tag,
+          wasShotCaller: oldGang.leaderName === state.player.name || state.player.streetRankIndex >= 5,
+          targetInitLabel: INITIATION_LABELS[targetGang.initiationType].name,
+          isFriendlySetTransfer: res.transferMode === 'set_transfer',
+          setRelationLabel: res.setRelationLabel,
+        });
+        playSfx('click', state.settings.muted);
+        return;
+      }
+    }
     setState(res.state);
     setToast(res.msg);
-    playSfx(res.ok ? 'milestone' : 'click', state.settings.muted);
+    playSfx(res.beatdown ? 'hit' : res.ok ? 'milestone' : 'click', state.settings.muted);
   };
 
   const handleFoundGang = (opts: FoundGangOptions) => {
@@ -2154,17 +2175,30 @@ export default function App() {
                 );
               })()}
 
-              {tGang && state.player.gangId !== tGang.id && (
-                <button
-                  type="button"
-                  onClick={() => handleAttemptJoinGang(tGang.id)}
-                  className="col-span-2 flex h-9 items-center justify-center gap-1.5 border bg-[#16131f] px-2 text-[10px] text-[#ecebe4]"
-                  style={{ borderColor: tGang.color }}
-                >
-                  <span>Seek {tGang.tag} Initiation:</span>
-                  <span className="text-[#d8d4c8]">{INITIATION_LABELS[tGang.initiationType].name}</span>
-                </button>
-              )}
+              {tGang && state.player.gangId !== tGang.id && (() => {
+                const curG = state.player.gangId ? state.gangs.find((g) => g.id === state.player.gangId) : undefined;
+                const setRel = curG ? getSetTransferRelation(curG, tGang) : null;
+                return (
+                  <button
+                    type="button"
+                    onClick={() => handleAttemptJoinGang(tGang.id)}
+                    className="col-span-2 flex h-9 items-center justify-center gap-1.5 border bg-[#16131f] px-2 text-[10px] text-[#ecebe4]"
+                    style={{ borderColor: setRel?.isOnGoodTerms ? '#2e8b57' : tGang.color }}
+                  >
+                    {setRel?.isOnGoodTerms ? (
+                      <>
+                        <span className="text-[#4fb477]">Transfer to {tGang.tag}:</span>
+                        <span className="text-[#d8d4c8]">{setRel.relationLabel} (Safe)</span>
+                      </>
+                    ) : (
+                      <>
+                        <span>Seek {tGang.tag} Initiation:</span>
+                        <span className="text-[#d8d4c8]">{INITIATION_LABELS[tGang.initiationType].name}</span>
+                      </>
+                    )}
+                  </button>
+                );
+              })()}
 
               {selectedTile.landmark === 'barber' && (
                 <button
@@ -3290,16 +3324,25 @@ export default function App() {
                       </button>
                     </div>
 
-                    {nGang && selectedNpc.alive && state.player.gangId !== nGang.id && !state.prison && (
-                      <button
-                        type="button"
-                        onClick={() => handleAttemptJoinGang(nGang.id)}
-                        className="mt-2.5 flex h-9 w-full items-center justify-center gap-2 border text-[11px] font-semibold text-[#ecebe4]"
-                        style={{ borderColor: nGang.color, backgroundColor: '#16131f' }}
-                      >
-                        Ask to Vouch / Join {nGang.name} ({INITIATION_LABELS[nGang.initiationType].name})
-                      </button>
-                    )}
+                    {nGang && selectedNpc.alive && state.player.gangId !== nGang.id && !state.prison && (() => {
+                      const curG = state.player.gangId ? state.gangs.find((g) => g.id === state.player.gangId) : undefined;
+                      const setRel = curG ? getSetTransferRelation(curG, nGang) : null;
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => handleAttemptJoinGang(nGang.id)}
+                          className="mt-2.5 flex h-9 w-full items-center justify-center gap-2 border text-[11px] font-semibold text-[#ecebe4]"
+                          style={{
+                            borderColor: setRel?.isOnGoodTerms ? '#2e8b57' : nGang.color,
+                            backgroundColor: setRel?.isOnGoodTerms ? '#101c15' : '#16131f',
+                          }}
+                        >
+                          {setRel?.isOnGoodTerms
+                            ? `Transfer to ${nGang.name} (${setRel.relationLabel} · Safe)`
+                            : `Ask to Vouch / Join ${nGang.name} (${INITIATION_LABELS[nGang.initiationType].name})`}
+                        </button>
+                      );
+                    })()}
 
                     {(state.prison || selectedNpc.inPrison || selectedNpc.age < 18) && (
                       <div className="mt-2.5 border border-[#262632] bg-[#0a0a0c] px-2.5 py-1.5 text-[10px] text-[#9896a3]">
@@ -4459,6 +4502,7 @@ export default function App() {
         state={state}
         headingFont={headingFont}
         confirmDanger={confirmDanger}
+        confirmDefectGang={confirmDefectGang}
         onResolveTrial={(choice) => {
           setState((prev) => resolveCourtTrial(prev, choice));
           playSfx(choice === 'bail' ? 'coin' : choice === 'plead_guilty' ? 'prison' : 'gavel', state.settings.muted);
@@ -4472,6 +4516,17 @@ export default function App() {
           setConfirmDanger(null);
         }}
         onCancelDanger={() => setConfirmDanger(null)}
+        onConfirmDefectGang={(target) => {
+          const res = attemptJoinGang(state, target.targetGangId, { confirmDefect: true });
+          setConfirmDefectGang(null);
+          setState(res.state);
+          setToast(res.msg);
+          playSfx(res.beatdown ? 'hit' : res.ok ? 'milestone' : 'click', state.settings.muted);
+        }}
+        onCancelDefectGang={() => {
+          setConfirmDefectGang(null);
+          playSfx('click', state.settings.muted);
+        }}
       />
 
       {/* SETTINGS & MODULES MODAL */}

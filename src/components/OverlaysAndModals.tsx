@@ -3,7 +3,7 @@ import { Gavel } from 'lucide-react';
 import { PixelPortrait } from './PixelPortrait';
 import { TypewriterText } from './TypewriterText';
 import { getKarmaPrice } from '../game/engine';
-import type { GameState, RelationshipActionId } from '../game/types';
+import type { GangId, GameState, RelationshipActionId } from '../game/types';
 
 export interface ConfirmDangerState {
   npcId: string;
@@ -11,26 +11,44 @@ export interface ConfirmDangerState {
   label: string;
 }
 
+export interface ConfirmDefectGangState {
+  targetGangId: GangId;
+  targetGangName: string;
+  targetGangTag: string;
+  oldGangName: string;
+  oldGangTag: string;
+  wasShotCaller: boolean;
+  targetInitLabel: string;
+  isFriendlySetTransfer?: boolean;
+  setRelationLabel?: string;
+}
+
 interface OverlaysAndModalsProps {
   state: GameState;
   headingFont: string;
   confirmDanger: ConfirmDangerState | null;
+  confirmDefectGang: ConfirmDefectGangState | null;
   onResolveTrial: (choice: 'private_lawyer' | 'public_defender' | 'bail' | 'plead_guilty') => void;
   onResolveEventChoice: (choiceId: string) => void;
   onResolveEncounter: (choiceId: string) => void;
   onConfirmDanger: (target: ConfirmDangerState) => void;
   onCancelDanger: () => void;
+  onConfirmDefectGang: (target: ConfirmDefectGangState) => void;
+  onCancelDefectGang: () => void;
 }
 
 export const OverlaysAndModals: React.FC<OverlaysAndModalsProps> = ({
   state,
   headingFont,
   confirmDanger,
+  confirmDefectGang,
   onResolveTrial,
   onResolveEventChoice,
   onResolveEncounter,
   onConfirmDanger,
   onCancelDanger,
+  onConfirmDefectGang,
+  onCancelDefectGang,
 }) => {
   return (
     <>
@@ -220,6 +238,89 @@ export const OverlaysAndModals: React.FC<OverlaysAndModalsProps> = ({
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {confirmDefectGang && (
+        <div className="safe-modal fixed inset-0 z-50 flex flex-col overflow-y-auto bg-black/80 backdrop-blur-sm">
+          {confirmDefectGang.isFriendlySetTransfer ? (
+            <div className="mx-auto my-auto w-full max-w-md shrink-0 space-y-3 border border-[#2e8b57] bg-[#111115] p-4 sm:p-5">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-[#4fb477]">
+                Friendly Set Transfer · {confirmDefectGang.setRelationLabel ?? 'Connected Set'}
+              </div>
+              <h3 className={`${headingFont} text-xl leading-tight text-[#ecebe4]`}>
+                Transfer From {confirmDefectGang.oldGangTag} to {confirmDefectGang.targetGangName}
+              </h3>
+              <p className="text-xs leading-relaxed text-[#9896a3]">
+                <span className="font-semibold text-[#ecebe4]">{confirmDefectGang.oldGangName}</span> [{confirmDefectGang.oldGangTag}] and{' '}
+                <span className="font-semibold text-[#ecebe4]">{confirmDefectGang.targetGangName}</span> [{confirmDefectGang.targetGangTag}] are on good terms under the same umbrella.
+              </p>
+              <div className="space-y-1 border border-[#24593c] bg-[#101c15] p-2.5 text-[11px] text-[#a7dec0]">
+                <div>• Safe move — no Blood enemy, no clout or karma penalty</div>
+                <div>• Skips initiation test (already vetted under the umbrella)</div>
+                <div>• Former {confirmDefectGang.oldGangTag} crewmates stay cool (-4 bond drift only)</div>
+                <div>• Keeps rank up to Captain (Rank 3) · 2m cooldown before moving back</div>
+                {confirmDefectGang.wasShotCaller && (
+                  <div>• Passes your {confirmDefectGang.oldGangTag} Shot Caller seat to a successor</div>
+                )}
+              </div>
+              <div className="flex flex-col gap-2 pt-1 sm:flex-row">
+                <button
+                  type="button"
+                  onClick={onCancelDefectGang}
+                  className="h-10 flex-1 border border-[#262632] bg-[#18181f] text-xs font-semibold text-[#ecebe4] hover:border-[#d8d4c8]"
+                >
+                  OK
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onConfirmDefectGang(confirmDefectGang)}
+                  className="h-10 flex-[1.5] border border-[#2e8b57] bg-[#2e8b57] px-3 text-xs font-semibold text-[#ecebe4] hover:bg-[#389f65]"
+                >
+                  Go Ahead (Transfer Set)
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="mx-auto my-auto w-full max-w-md shrink-0 space-y-3 border border-[#b23a3a] bg-[#111115] p-4 sm:p-5">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-[#d96363]">
+                Blood Betrayal Warning
+              </div>
+              <h3 className={`${headingFont} text-xl leading-tight text-[#ecebe4]`}>
+                Already Flagged With {confirmDefectGang.oldGangName}
+              </h3>
+              <p className="text-xs leading-relaxed text-[#9896a3]">
+                You&apos;re already in <span className="font-semibold text-[#ecebe4]">{confirmDefectGang.oldGangName}</span> [{confirmDefectGang.oldGangTag}].
+                Seeking <span className="text-[#d8d4c8]">{confirmDefectGang.targetInitLabel}</span> with{' '}
+                <span className="font-semibold text-[#ecebe4]">{confirmDefectGang.targetGangName}</span> [{confirmDefectGang.targetGangTag}] counts as{' '}
+                <span className="font-semibold text-[#f0a3a3]">Blood Betrayal</span>.
+              </p>
+              <div className="space-y-1 border border-[#5a2828] bg-[#1b1113] p-2.5 text-[11px] text-[#e0a2a2]">
+                <div>• {confirmDefectGang.oldGangTag} marks you Blood enemy &amp; bars rejoin for 12m</div>
+                <div>• Former {confirmDefectGang.oldGangTag} crewmates turn hostile rivals (-45 bond)</div>
+                <div>• -22 Clout · -15 Karma · {confirmDefectGang.oldGangTag} vs {confirmDefectGang.targetGangTag} treaty drops toward war</div>
+                {confirmDefectGang.wasShotCaller && (
+                  <div>• Forfeits your Shot Caller crown — crew promotes a successor</div>
+                )}
+              </div>
+              <div className="flex flex-col gap-2 pt-1 sm:flex-row">
+                <button
+                  type="button"
+                  onClick={onCancelDefectGang}
+                  className="h-10 flex-1 border border-[#262632] bg-[#18181f] text-xs font-semibold text-[#ecebe4] hover:border-[#d8d4c8]"
+                >
+                  OK
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onConfirmDefectGang(confirmDefectGang)}
+                  className="h-10 flex-[1.5] border border-[#b23a3a] bg-[#b23a3a] px-3 text-xs font-semibold text-[#ecebe4] hover:bg-[#c94444]"
+                >
+                  Go Ahead (Defect · Blood Betrayal)
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </>

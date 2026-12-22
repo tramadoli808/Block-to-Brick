@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {
   advanceTurnState,
+  attemptJoinGang,
   buyVehicle,
   buyWeapon,
   createNewGameState,
@@ -18,6 +19,7 @@ import {
   sellVehicle,
   sellWeapon,
   setCarryWeapon,
+  stepDownFromGang,
   continueAsHeir,
   createNpc,
   loadSavedGame,
@@ -28,6 +30,7 @@ import {
   foundPlayerGang,
   getPairTreaty,
   getRankLabel,
+  getSetTransferRelation,
   hydrateGangPolitics,
   promoteSuccessorFromMembers,
   setPairTreaty,
@@ -1715,6 +1718,233 @@ test('city crises engine, fortification immunity, and all 19 crisis/parody event
       assert.equal(evState.player.nextPropDiscountPct, 15, 'Lecture listen_up should grant 15% deed discount');
     }
   }
+});
+
+// 18. Strict Gang Defection Gate, Blood Betrayal Consequences & Blood War Beatdown Block
+test('strict gang switching enforces Blood Betrayal confirmation and Blood War beatdown block', () => {
+  let s = createNewGameState(5091);
+  s.player.cash = 1500;
+  s.player.clout = 75;
+  s.player.hp = 100;
+  s.player.maxHp = 100;
+
+  const active = s.gangs.filter((g) => g.isActive);
+  assert.ok(active.length >= 3, 'Need at least 3 active gangs for defection & Blood War tests');
+  const oldGang = active[0];
+  const warGang = active[1];
+  const poachGang = active[2];
+
+  // Put player as Shot Caller of oldGang
+  s.player.gangId = oldGang.id;
+  s.player.streetRankIndex = 5;
+  oldGang.leaderName = s.player.name;
+  oldGang.grudge = 'none';
+  oldGang.relation = 35;
+
+  // Ensure at least one alive oldGang member NPC exists to verify hostility & succession
+  let crewNpc = s.npcs.find((n) => n.alive && n.gangId === oldGang.id);
+  if (!crewNpc) {
+    crewNpc = createNpc('npc_lt_test', 'Crew Lieutenant', 'crew', oldGang.id, s.player.homeTileId, 26, 40, createRng(5092), { crewRank: 4 });
+    s.npcs.push(crewNpc);
+  }
+  const crewBondBefore = crewNpc.bond;
+
+  // Satisfy prerequisites for poachGang regardless of its initiation type
+  poachGang.grudge = 'none';
+  setPairTreaty(oldGang, poachGang, 'neutral', s.turn, { score: 0, reason: 'neutral setup' });
+  if (poachGang.initiationType === 'vouch') {
+    const sponsor = s.npcs.find((n) => n.alive && n.gangId === poachGang.id) ?? (() => {
+      const n = createNpc('npc_sponsor_test', 'Street Runner', 'crew', poachGang.id, s.player.homeTileId, 25, 60, createRng(5093));
+      s.npcs.push(n);
+      return n;
+    })();
+    sponsor.bond = 60;
+  }
+
+  // 1) Attempting to join poachGang without confirmation returns needsConfirm without mutating state
+  const gateRes = attemptJoinGang(s, poachGang.id);
+  assert.equal(gateRes.ok, false);
+  assert.equal(gateRes.needsConfirm, true);
+  assert.equal(gateRes.state.player.gangId, oldGang.id);
+  assert.equal(gateRes.state.player.clout, 75);
+
+  // 2) Attempting to join warGang during Blood War triggers hard block + beatdown
+  setPairTreaty(oldGang, warGang, 'blood', s.turn, { score: -85, reason: 'active blood war' });
+  const warRes = attemptJoinGang(s, warGang.id);
+  assert.equal(warRes.ok, false);
+  assert.equal(warRes.blockedReason, 'blood_war');
+  assert.equal(warRes.beatdown, true);
+  assert.equal(warRes.state.player.gangId, oldGang.id);
+  assert.ok(warRes.state.player.hp < 100, 'Blood War initiation attempt must deal beatdown damage');
+  assert.ok(warRes.state.player.bruises > 0, 'Blood War beatdown must inflict bruises');
+
+  // Even forcing confirmDefect during a Blood War must still hard-block + beat down
+  const forcedWarRes = attemptJoinGang(s, warGang.id, { confirmDefect: true });
+  assert.equal(forcedWarRes.ok, false);
+  assert.equal(forcedWarRes.blockedReason, 'blood_war');
+  assert.equal(forcedWarRes.beatdown, true);
+  assert.equal(forcedWarRes.state.player.gangId, oldGang.id);
+
+  // 3) Confirmed Blood Betrayal to poachGang switches crew with full fallout
+  const defectRes = attemptJoinGang(s, poachGang.id, { confirmDefect: true });
+  assert.equal(defectRes.ok, true, defectRes.msg);
+  const after = defectRes.state;
+  assert.equal(after.player.gangId, poachGang.id);
+  assert.ok(after.player.clout < 75, 'Confirmed defection must impose net clout loss (-22 penalty)');
+
+  const oldAfter = after.gangs.find((g) => g.id === oldGang.id)!;
+  assert.equal(oldAfter.grudge, 'blood', 'Old gang must hold Blood grudge after defection');
+  assert.equal(oldAfter.defectedBlockedUntil, after.turn + 12, 'Old gang must block rejoin for 12 months');
+  assert.notEqual(oldAfter.leaderName, after.player.name, 'Forfeited Shot Caller seat must pass to a successor');
+
+  const npcAfter = after.npcs.find((n) => n.id === crewNpc!.id)!;
+  assert.equal(npcAfter.bond, Math.max(-100, crewBondBefore - 45), 'Former crewmate bond must drop by 45');
+  assert.ok(npcAfter.grudge === 'beef' || npcAfter.grudge === 'blood', 'Former crewmate must gain hostile grudge');
+
+  // Old gang cannot be rejoined immediately during Blood/cooldown (note: Blood grudge triggers beatdown block)
+  const rejoinBlocked = attemptJoinGang(after, oldGang.id, { confirmDefect: true });
+  assert.equal(rejoinBlocked.ok, false);
+  assert.equal(rejoinBlocked.state.player.gangId, poachGang.id);
+
+  // 4) Clean stepDownFromGang sets 4-month cooldown and blocks immediate rejoin
+  const steppedDown = stepDownFromGang(after);
+  assert.equal(steppedDown.player.gangId, null);
+  const poachAfterStepDown = steppedDown.gangs.find((g) => g.id === poachGang.id)!;
+  assert.equal(poachAfterStepDown.defectedBlockedUntil, steppedDown.turn + 4);
+  const quickRejoin = attemptJoinGang(steppedDown, poachGang.id);
+  assert.equal(quickRejoin.ok, false);
+  assert.equal(quickRejoin.blockedReason, 'cooldown');
+});
+
+// 19. Friendly Same-Umbrella Set Transfers (To/Fro, Cooldown, Sour vs Reconciled Sets)
+test('friendly same-umbrella sets transfer safely when on good terms and turn strict when sour', () => {
+  let s = createNewGameState(6142);
+  s.player.cash = 1000;
+  s.player.clout = 80;
+  s.player.karma = 20;
+  s.player.hp = 100;
+  s.player.maxHp = 100;
+
+  const umbrella = s.gangs.find((g) => g.isActive)!;
+  umbrella.rootGangId = umbrella.id;
+  umbrella.parentGangId = null;
+  umbrella.grudge = 'none';
+  umbrella.relation = 50;
+
+  const childSetA = {
+    ...cloneGameState(s).gangs.find((g) => g.id === umbrella.id)!,
+    id: `${umbrella.id}_set_a`,
+    name: `${umbrella.name} Youngins`,
+    tag: `${umbrella.tag}Y`,
+    kind: 'set' as const,
+    parentGangId: umbrella.id,
+    rootGangId: umbrella.id,
+    betrayedParent: false,
+    initiationType: 'jump_in' as const,
+    grudge: 'none' as const,
+    relation: 50,
+    leaderName: 'Set A Boss',
+    treaties: {},
+    relations: {},
+    defectedBlockedUntil: undefined,
+  };
+  const childSetB = {
+    ...childSetA,
+    id: `${umbrella.id}_set_b`,
+    name: `${umbrella.name} East`,
+    tag: `${umbrella.tag}E`,
+    leaderName: 'Set B Boss',
+    treaties: {},
+    relations: {},
+    defectedBlockedUntil: undefined,
+  };
+  s.gangs.push(childSetA, childSetB);
+
+  setPairTreaty(umbrella, childSetA, 'alliance', s.turn, { score: 80, reason: 'parent set' });
+  setPairTreaty(umbrella, childSetB, 'alliance', s.turn, { score: 75, reason: 'parent set' });
+  setPairTreaty(childSetA, childSetB, 'neutral', s.turn, { score: 10, reason: 'sister sets' });
+
+  // Place player in umbrella with a crewmate & rank 4
+  s.player.gangId = umbrella.id;
+  s.player.streetRankIndex = 4;
+  let umbNpc = s.npcs.find((n) => n.alive && n.gangId === umbrella.id);
+  if (!umbNpc) {
+    umbNpc = createNpc('npc_umb_homie', 'Block Captain', 'crew', umbrella.id, s.player.homeTileId, 27, 50, createRng(6143), { crewRank: 3 });
+    s.npcs.push(umbNpc);
+  }
+  const umbBondBefore = umbNpc.bond;
+  const umbGrudgeBefore = umbNpc.grudge;
+
+  // 1) Check transfer relation metadata
+  const relToChild = getSetTransferRelation(umbrella, childSetA);
+  assert.equal(relToChild.sameLineage, true);
+  assert.equal(relToChild.relationType, 'child');
+  assert.equal(relToChild.isOnGoodTerms, true);
+
+  // 2) Unconfirmed move to childSetA returns set_transfer confirmation mode
+  const gate = attemptJoinGang(s, childSetA.id);
+  assert.equal(gate.ok, false);
+  assert.equal(gate.needsConfirm, true);
+  assert.equal(gate.transferMode, 'set_transfer');
+  assert.equal(gate.setRelationLabel, 'Child Set');
+
+  // 3) Confirmed friendly transfer skips jump_in HP loss, keeps clout/karma/bond intact, caps rank at 3, sets 2m cooldown
+  const xfer1 = attemptJoinGang(s, childSetA.id, { confirmDefect: true });
+  assert.equal(xfer1.ok, true, xfer1.msg);
+  assert.equal(xfer1.transferMode, 'set_transfer');
+  const after1 = xfer1.state;
+  assert.equal(after1.player.gangId, childSetA.id);
+  assert.equal(after1.player.hp, 100, 'Friendly set transfer must skip jump-in damage');
+  assert.equal(after1.player.clout, 80, 'Friendly set transfer must not penalize or farm clout');
+  assert.equal(after1.player.karma, 20, 'Friendly set transfer must not drop karma');
+  assert.equal(after1.player.streetRankIndex, 3, 'Friendly set transfer keeps rank up to Captain (3)');
+
+  const umbAfter = after1.gangs.find((g) => g.id === umbrella.id)!;
+  assert.equal(umbAfter.grudge, 'none', 'Friendly transfer must not create Blood grudge');
+  assert.equal(umbAfter.defectedBlockedUntil, after1.turn + 2, 'Friendly transfer sets short 2-month cooldown');
+  const npcAfter = after1.npcs.find((n) => n.id === umbNpc!.id)!;
+  assert.equal(npcAfter.bond, Math.max(-100, umbBondBefore - 4), 'Former crewmates only drift -4 bond on set transfer');
+  assert.equal(npcAfter.grudge, umbGrudgeBefore, 'Friendly set transfer must not escalate crewmate grudge');
+
+  // Immediate move back is blocked by the 2-month cooldown
+  const bounceBack = attemptJoinGang(after1, umbrella.id);
+  assert.equal(bounceBack.ok, false);
+  assert.equal(bounceBack.blockedReason, 'cooldown');
+
+  // 4) Sister set transfer works cleanly too
+  const sisterGate = attemptJoinGang(after1, childSetB.id);
+  assert.equal(sisterGate.needsConfirm, true);
+  assert.equal(sisterGate.transferMode, 'set_transfer');
+  assert.equal(sisterGate.setRelationLabel, 'Sister Set');
+  const xfer2 = attemptJoinGang(after1, childSetB.id, { confirmDefect: true });
+  assert.equal(xfer2.ok, true);
+  assert.equal(xfer2.state.player.gangId, childSetB.id);
+
+  // 5) Once cooldown expires, moving back to umbrella is still safe
+  const cooled = cloneGameState(xfer2.state);
+  cooled.turn += 2;
+  const backGate = attemptJoinGang(cooled, umbrella.id);
+  assert.equal(backGate.needsConfirm, true);
+  assert.equal(backGate.transferMode, 'set_transfer');
+  assert.equal(backGate.setRelationLabel, 'Parent Umbrella');
+
+  // 6) If set relationship turns sour (beef) OR directly betrayed without truce/alliance, transfer falls back to strict Blood Betrayal
+  const sour = cloneGameState(cooled);
+  const sUmb = sour.gangs.find((g) => g.id === umbrella.id)!;
+  const sB = sour.gangs.find((g) => g.id === childSetB.id)!;
+  setPairTreaty(sUmb, sB, 'beef', sour.turn, { score: -40, reason: 'turf dispute' });
+  const sourGate = attemptJoinGang(sour, umbrella.id);
+  assert.equal(sourGate.needsConfirm, true);
+  assert.equal(sourGate.transferMode, 'betrayal', 'Beefing set must trigger strict Blood Betrayal');
+
+  const betrayedNeutral = cloneGameState(cooled);
+  const bUmb = betrayedNeutral.gangs.find((g) => g.id === umbrella.id)!;
+  const bB = betrayedNeutral.gangs.find((g) => g.id === childSetB.id)!;
+  bB.betrayedParent = true;
+  setPairTreaty(bUmb, bB, 'neutral', betrayedNeutral.turn, { score: 0, reason: 'uneasy' });
+  assert.equal(getSetTransferRelation(bB, bUmb).isOnGoodTerms, false, 'Unreconciled betrayal must not be friendly');
+  setPairTreaty(bUmb, bB, 'truce', betrayedNeutral.turn, { score: 25, reason: 'reconciled' });
+  assert.equal(getSetTransferRelation(bB, bUmb).isOnGoodTerms, true, 'Reconciled truce allows friendly set transfer again');
 });
 
 console.log('\nAll simulation tests passed!');

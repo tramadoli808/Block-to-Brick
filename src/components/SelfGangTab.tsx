@@ -19,6 +19,7 @@ import {
   getPairTreaty,
   getParentGang,
   getRankLabel,
+  getSetTransferRelation,
   type FoundGangOptions,
 } from '../game/gangPolitics';
 import type { Gang, GangId, GameState, Npc } from '../game/types';
@@ -844,6 +845,7 @@ export const SelfGangTab: React.FC<SelfGangTabProps> = ({
                 const turnsLeft = tr.untilTurn ? Math.max(0, tr.untilTurn - state.turn) : 0;
                 const sharesBorder = adjSet.has(r.id);
                 const rParent = getParentGang(state, r);
+                const setRel = getSetTransferRelation(gang, r);
                 const canDiplo = diploAccess.canDiplo && canUseTurnAction(state, `gang:diplo:${r.id}`, 1);
                 const canBlood = diploAccess.canBloodWar && canUseTurnAction(state, `gang:diplo:${r.id}`, 1);
                 return (
@@ -855,6 +857,11 @@ export const SelfGangTab: React.FC<SelfGangTabProps> = ({
                       {rParent && (
                         <span className="text-[9px] uppercase text-[#9896a3]">
                           {r.betrayedParent ? `ex-${rParent.tag}` : `set/${rParent.tag}`}
+                        </span>
+                      )}
+                      {setRel.isOnGoodTerms && (
+                        <span className="text-[9px] uppercase text-[#4fb477]">
+                          {setRel.relationLabel}
                         </span>
                       )}
                       <span
@@ -890,6 +897,15 @@ export const SelfGangTab: React.FC<SelfGangTabProps> = ({
                       )}
                     </div>
                     <div className="flex flex-wrap gap-1.5">
+                      {setRel.isOnGoodTerms && (
+                        <button
+                          type="button"
+                          onClick={() => onAttemptJoin(r.id)}
+                          className="h-7 border border-[#2e8b57] bg-[#132118] px-2 text-[10px] font-semibold text-[#4fb477] hover:border-[#ecebe4]"
+                        >
+                          Transfer
+                        </button>
+                      )}
                       <button
                         type="button"
                         disabled={!canDiplo}
