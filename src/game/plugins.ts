@@ -6,8 +6,9 @@ import { getGangTreatyStatus, rollAutoProgressionEvent } from './worldDrama';
 import {
   attachCellmateToPrison,
   buildTrialFromCrimes,
+  ensurePodInmates,
+  finalizePrisonRelease,
   getCellmateNpc,
-  stripPrisonShanks,
   syncPrisonState,
 } from './prisonAndCourt';
 import type { GamePlugin, GameState, PendingAmbush, PendingEvent, PluginContext, ReminderItem, Tile } from './types';
@@ -349,25 +350,33 @@ export const policeAndPrisonPlugin: GamePlugin = {
           deltas: [{ label: `${nextMate.prisonMonths}m bid`, tone: 'neutral' }],
         });
       }
+      if (pr.monthsLeft > 1) {
+        ensurePodInmates(state, pr, rng, 4);
+      }
 
       syncPrisonState(state);
       if (pr.monthsLeft <= 0) {
-        const mate = getCellmateNpc(state);
-        if (mate && mate.role === 'Cellmate') {
-          mate.role = 'Ex-Cellmate';
-        }
-        state.prison = null;
-        p.prisonMonths = 0;
-        p.wantedFugitive = false;
+        const rel = finalizePrisonRelease(state, 'clean');
         p.heat = clamp(p.heat - 28, 0, 100);
         p.fresh = 32;
-        stripPrisonShanks(p);
+        const keptNote =
+          rel.keptNames.length > 0
+            ? ` Kept in touch with ${rel.keptNames.slice(0, 3).join(', ')}${rel.keptNames.length > 3 ? ` +${rel.keptNames.length - 3}` : ''}.`
+            : '';
+        const forgotNote =
+          rel.forgottenCount > 0
+            ? ` Lost touch with ${rel.forgottenCount} pod face${rel.forgottenCount === 1 ? '' : 's'} you barely knew.`
+            : '';
         addFeed({
           category: 'law',
           location: 'County Release Gate',
           title: 'Walked Out Free',
-          body: 'Collected your envelope at the gate, turned in pod property, and stepped back out onto the avenue.',
-          deltas: [{ label: 'released', tone: 'pos' }, { label: '-28 heat', tone: 'pos' }],
+          body: `Collected your envelope at the gate, turned in pod property, and stepped back out onto the avenue.${keptNote}${forgotNote}`,
+          deltas: [
+            { label: 'released', tone: 'pos' },
+            { label: '-28 heat', tone: 'pos' },
+            ...(rel.forgottenCount > 0 ? [{ label: `-${rel.forgottenCount} forgot`, tone: 'neutral' as const }] : []),
+          ],
         });
         addBanner({ title: 'Released', detail: 'Served your time cleanly.', tone: 'emerald' });
       }

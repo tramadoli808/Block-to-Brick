@@ -150,7 +150,7 @@ function getBaseRelationshipActionRule(
   const isPartner = npc.group === 'partner';
   const isFamily = npc.group === 'family';
 
-  // Player locked in County Pod: phone / letters / commissary / status only
+  // Player locked in County Pod: in-person actions with pod inmates, phone/mail for outside contacts
   if (isJailed) {
     if (inSolitary && action !== 'cut_off') {
       const solAllowed: RelationshipActionId[] = ['compliment', 'break_up', 'divorce'];
@@ -158,15 +158,52 @@ function getBaseRelationshipActionRule(
         return { visible: false, enabled: false, reason: 'No phone in solitary' };
       }
     }
-    if (action === 'talk') return { visible: true, enabled: true, label: npcJailed ? 'Pod Letter' : 'Phone Call' };
+    if (npcJailed) {
+      if (action === 'talk') return { visible: true, enabled: true, label: 'Chop It Up' };
+      if (action === 'compliment') return { visible: true, enabled: true, label: 'Pass Props' };
+      if (action === 'flirt' && !isFamily && !isMinor) return { visible: true, enabled: true, label: 'Flirt (Yard)' };
+      if (action === 'make_love' && !isFamily && !isMinor) {
+        return {
+          visible: true,
+          enabled: npc.romance >= 35,
+          label: 'Sneak Away',
+          reason: npc.romance < 35 ? 'Need 35 romance' : undefined,
+        };
+      }
+      if (action === 'propose' && !isFamily && !isMinor && !npc.engaged && !npc.married) {
+        return {
+          visible: true,
+          enabled: npc.romance >= 70,
+          label: 'Commit',
+          reason: npc.romance < 70 ? 'Need 70 romance' : undefined,
+        };
+      }
+      if (action === 'argue' && !isBaby) return { visible: true, enabled: true, label: 'Press / Argue' };
+      if (action === 'beat_up' && !isMinor) return { visible: true, enabled: true, label: 'Pod Fight' };
+      if (action === 'rob' && !isMinor) return { visible: true, enabled: true, label: 'Tax Commissary' };
+      if (action === 'break_up') {
+        return isPartner && !npc.married && !isMinor
+          ? { visible: true, enabled: true, label: 'Break Up' }
+          : { visible: false, enabled: false };
+      }
+      if (action === 'divorce') {
+        return npc.married ? { visible: true, enabled: true, label: 'File Divorce' } : { visible: false, enabled: false };
+      }
+      if (action === 'cut_off') {
+        if (isMinor && isFamily) return { visible: false, enabled: false };
+        return { visible: true, enabled: true, label: 'Stop Speaking' };
+      }
+      return { visible: false, enabled: false, reason: 'Inside County' };
+    }
+    if (action === 'talk') return { visible: true, enabled: true, label: 'Phone Call' };
     if (action === 'compliment') return { visible: true, enabled: true, label: 'Write Letter' };
     if (action === 'ask_cash') {
-      if (isMinor || npcJailed) return { visible: false, enabled: false, reason: isMinor ? 'Too young' : 'Also locked up' };
+      if (isMinor) return { visible: false, enabled: false, reason: 'Too young' };
       return { visible: true, enabled: npc.bond >= 20, label: 'Ask Commissary', reason: npc.bond < 20 ? 'Need +20 bond' : undefined };
     }
     if (action === 'argue') {
       if (isBaby) return { visible: false, enabled: false, reason: 'Too young' };
-      return { visible: true, enabled: true, label: npcJailed ? 'Angry Letter' : 'Argue (Phone)' };
+      return { visible: true, enabled: true, label: 'Argue (Phone)' };
     }
     if (action === 'break_up') {
       return isPartner && !npc.married && !isMinor
@@ -345,7 +382,9 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
   const npcJailed = Boolean(npc.inPrison);
   const rng = createRng(next.city.seed + next.turn * 71 + npc.bond + npc.name.length * 13);
   const spot = isJailed
-    ? 'County Pod Phone'
+    ? npcJailed
+      ? 'County Pod B'
+      : 'County Pod Phone'
     : npcJailed
       ? 'County Visiting Glass'
       : next.tiles.find((t) => t.id === npc.tileId)?.label ?? '4th St Diner';
@@ -757,11 +796,14 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
         p.cheatingCount = (p.cheatingCount ?? 0) + 1;
         deltas.push({ label: 'cheated', tone: 'heat' });
       }
-      title = `Night With ${npc.name}`;
-      body = `Locked the door early while city hummed below.`;
+      title = isJailed && npcJailed ? `Night Close With ${npc.name}` : `Night With ${npc.name}`;
+      body =
+        isJailed && npcJailed
+          ? 'Ducked into the laundry room blind spot after evening count.'
+          : `Locked the door early while city hummed below.`;
       deltas.push({ label: '-24 stress', tone: 'pos' });
       const kidCount = next.npcs.filter((x) => x.isChild).length;
-      if (kidCount < 4 && rng() < (kidCount === 0 ? 0.34 : 0.22)) {
+      if (!(isJailed && npcJailed) && kidCount < 4 && rng() < (kidCount === 0 ? 0.34 : 0.22)) {
         const pLast = p.name.trim().split(/\s+/).slice(-1)[0];
         const child = createNpcFn(
           uid('child'),
@@ -915,13 +957,37 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
         p.injuries.push(inj);
         deltas.push({ label: `injured: ${inj.label}`, tone: 'neg' });
       }
-      title = carry ? `Attacked ${npc.name} (${carry.name})` : `Beat Down ${npc.name}`;
-      body = `Caught ${npc.name} outside ${spot}.`;
+      if (isJailed && npcJailed && next.prison) {
+        if (rng() < 0.45) {
+          next.prison.solitaryMonths = Math.max(next.prison.solitaryMonths, 1);
+          deltas.push({ label: '1m solitary', tone: 'heat' });
+        }
+      }
+      title =
+        isJailed && npcJailed
+          ? `Pod Fight With ${npc.name}`
+          : carry
+            ? `Attacked ${npc.name} (${carry.name})`
+            : `Beat Down ${npc.name}`;
+      body = isJailed && npcJailed ? `Swung on ${npc.name} inside County Pod B.` : `Caught ${npc.name} outside ${spot}.`;
       deltas.push({ label: '+14 clout', tone: 'gold' }, { label: `-${dmg} hp`, tone: 'neg' }, { label: `grudge: ${npc.grudge}`, tone: 'neg' });
       break;
     }
     case 'rob': {
       category = 'conflict';
+      if (isJailed && npcJailed && next.prison) {
+        const commHaul = 12 + Math.floor(rng() * 24);
+        next.prison.commissaryBalance += commHaul;
+        upgradeGrudge(npc, 40);
+        if (rng() < 0.35) {
+          next.prison.solitaryMonths = Math.max(next.prison.solitaryMonths, 1);
+          deltas.push({ label: '1m solitary', tone: 'heat' });
+        }
+        title = `Taxed ${npc.name}'s Commissary`;
+        body = `Pressed ${npc.name} near the kiosk and took $${commHaul} in ramen credit.`;
+        deltas.push({ label: `+$${commHaul} comm`, tone: 'pos' }, { label: 'grudge +', tone: 'neg' });
+        break;
+      }
       const haul = 55 + Math.floor(rng() * 115) + (carry ? 40 : 0);
       p.cash += haul;
       p.peakCash = Math.max(p.peakCash, p.cash + p.bank);

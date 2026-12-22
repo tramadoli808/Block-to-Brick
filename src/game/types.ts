@@ -354,6 +354,7 @@ export interface PrisonState {
   cellmateHairColor?: string;
   appealUsed: boolean;
   commissaryBalance: number;
+  podNpcIds?: string[];
 }
 
 export interface WorldNewsItem {
@@ -618,6 +619,7 @@ export interface Npc {
   suspicion?: number; // 0..100 infidelity suspicion on committed partner
   affairWithPlayer?: boolean;
   cheatedOnPlayer?: boolean;
+  podMet?: boolean;
 }
 
 export interface PropertyRecord {

@@ -8,11 +8,16 @@ import {
   createPrisonState,
   createRng,
   executeLifeActivity,
+  executePodInmateAction,
   executePrisonAction,
   executeRelationshipAction,
   exportGangPoliticsJson,
+  finalizePrisonRelease,
   getCurrentAutoLot,
   getGangPoliticsSummary,
+  getPodInmates,
+  ensurePodInmates,
+  keepHeadDownSkip,
   playGambling,
   refreshAutoLot,
   reloadWeapon,
@@ -2047,6 +2052,88 @@ test('calisthenics works broke, gives low-fatigue stimulus with stress relief an
   assert.notEqual(okCaliSolitary, ps, 'Cell calisthenics must work inside solitary lockdown');
   assert.equal(okCaliSolitary.player.food, 76, 'Solitary calisthenics must cost 4 food');
   assert.equal(getTurnActionCount(okCaliSolitary, 'body:train'), 1, 'Solitary calisthenics must increment body:train cap');
+});
+
+// 22. Jail Realism: Longer sentencing, Keep Head Down (skip 6m), Pod B inmate roster (talk/flirt/love/fight), & clean-release forgetting
+test('longer sentencing works, Keep Head Down skips 6 real months, pod roster supports talk/flirt/love/fight, and clean release forgets low-bond pod faces', () => {
+  let s = createNewGameState(9201);
+  s.player.recentCrimes = { murder: 1 };
+  const murderTrial = buildTrialFromCrimes(s, createRng(99));
+  assert.ok(murderTrial.baseMonths >= 48 && murderTrial.baseMonths <= 96, `Expected 48-96m murder bid, got ${murderTrial.baseMonths}`);
+
+  s.player.stress = 40;
+  s.player.clout = 30;
+  s.player.food = 15; // low food should NOT starve player during a routine 6m Keep Head Down skip
+  const pr = createPrisonState(14, createRng(77), s.player.gender);
+  s.prison = pr;
+  s.player.prisonMonths = 14;
+  ensurePodInmates(s, pr, createRng(78), 4);
+  const inmates = getPodInmates(s);
+  assert.equal(inmates.length, 4, 'Pod B should populate 4 active inmates');
+  for (const n of inmates) {
+    assert.equal(n.podMet, true);
+    assert.equal(n.inPrison, true);
+  }
+
+  // Keep Head Down skips 6 real months and keeps player fed/alive
+  const behBefore = s.prison.goodBehavior;
+  const turnBefore = s.turn;
+  const afterSkip = keepHeadDownSkip(s, 6);
+  assert.equal(afterSkip.player.dead, false, 'Keep Head Down must not starve player to death');
+  assert.equal(afterSkip.turn, turnBefore + 6, 'Keep Head Down must advance 6 real monthly turns');
+  assert.ok(afterSkip.prison && afterSkip.prison.monthsLeft <= 8, `Expected <=8m left after 6m skip from 14m, got ${afterSkip.prison?.monthsLeft}`);
+  assert.ok(afterSkip.prison!.goodBehavior >= behBefore, 'Keep Head Down should maintain/boost good behavior');
+  assert.equal(afterSkip.pendingEvent, null, 'Routine popups should be cleared during Keep Head Down skip');
+
+  // Re-ensure 4 pod inmates (some short-timers may have walked out during the 6m skip)
+  ensurePodInmates(afterSkip, afterSkip.prison!, createRng(79), 4);
+  const [nTalk, nLove, nFight, nForget] = getPodInmates(afterSkip);
+  assert.ok(nTalk && nLove && nFight && nForget);
+
+  // Talk boosts bond (make nTalk high-bond so they are remembered)
+  nTalk.bond = 30;
+  const afterTalk = executePodInmateAction(afterSkip, nTalk.id, 'talk');
+  assert.notEqual(afterTalk, afterSkip);
+  assert.ok((afterTalk.npcs.find((x) => x.id === nTalk.id)?.bond ?? 0) >= 44, 'High-bond pod homie should cross >=35 threshold');
+  assert.equal(executePodInmateAction(afterTalk, nTalk.id, 'talk'), afterTalk, 'Cannot talk to same inmate twice in 1 month');
+
+  // Flirt + Love (Love locked below 35 romance, unlocked at >=35)
+  assert.equal(executePodInmateAction(afterTalk, nLove.id, 'love'), afterTalk, 'Love must require 35 romance');
+  const afterFlirt = executePodInmateAction(afterTalk, nLove.id, 'flirt');
+  const loveNpc = afterFlirt.npcs.find((x) => x.id === nLove.id)!;
+  assert.ok(loveNpc.romance >= 16);
+  loveNpc.romance = 40;
+  const afterLove = executePodInmateAction(
+    { ...afterFlirt, turnActions: {} },
+    nLove.id,
+    'love'
+  );
+  assert.notEqual(afterLove, afterFlirt);
+  assert.equal(afterLove.npcs.find((x) => x.id === nLove.id)?.group, 'partner', 'Pod romance should promote partner when single');
+
+  // Fight executes cleanly
+  const afterFight = executePodInmateAction(afterLove, nFight.id, 'fight');
+  assert.notEqual(afterFight, afterLove);
+
+  // Keep nForget low-bond with no romance or grudge -> must be forgotten on clean release!
+  // Also mark one outside contact as inPrison to guarantee non-podMet NPCs are NEVER forgotten.
+  const outsideNpc = afterFight.npcs.find((x) => x.alive && !x.podMet)!;
+  assert.ok(outsideNpc);
+  outsideNpc.inPrison = true;
+  outsideNpc.bond = 0;
+  const fNpc = afterFight.npcs.find((x) => x.id === nForget.id)!;
+  fNpc.bond = 5;
+  fNpc.romance = 0;
+  fNpc.grudge = 'none';
+  fNpc.grudgeScore = 0;
+
+  const rel = finalizePrisonRelease(afterFight, 'clean');
+  assert.equal(afterFight.prison, null);
+  assert.ok(rel.forgottenCount >= 1, 'Expected at least 1 low-bond pod inmate to be forgotten');
+  assert.equal(afterFight.npcs.some((x) => x.id === nForget.id), false, 'Low-bond pod inmate must be removed on clean release');
+  assert.equal(afterFight.npcs.some((x) => x.id === nTalk.id), true, 'High-bond pod homie must stay after release');
+  assert.equal(afterFight.npcs.some((x) => x.id === nLove.id), true, 'Pod lover must stay after release');
+  assert.equal(afterFight.npcs.some((x) => x.id === outsideNpc.id), true, 'Outside NPC must NEVER be forgotten');
 });
 
 console.log('\nAll simulation tests passed!');

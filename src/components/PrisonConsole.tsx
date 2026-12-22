@@ -2,7 +2,9 @@ import React, { useState } from 'react';
 import {
   Briefcase,
   Dumbbell,
+  FastForward,
   Gavel,
+  Heart,
   HeartPulse,
   Lock,
   MessageSquare,
@@ -14,8 +16,8 @@ import {
 } from 'lucide-react';
 import { computeStrength, defaultBodyState, frameLabel, computeBodyFrame, MAX_GYM_SETS_PER_TURN } from '../game/bodyAndEncounters';
 import { PRISON_GANGS, PRISON_JOBS } from '../game/data';
-import type { PrisonActionId } from '../game/engine';
-import { getCellmateNpc, hasPrisonShank } from '../game/prisonAndCourt';
+import type { PodInmateActionId, PrisonActionId } from '../game/engine';
+import { FORGET_JAIL_BOND_THRESHOLD, getCellmateNpc, getPodInmates, hasPrisonShank } from '../game/prisonAndCourt';
 import type { GameState } from '../game/types';
 import { canUseTurnAction, getTurnActionCount } from '../game/utils';
 import { PixelPortrait } from './PixelPortrait';
@@ -23,10 +25,18 @@ import { PixelPortrait } from './PixelPortrait';
 interface PrisonConsoleProps {
   state: GameState;
   onAction: (action: PrisonActionId) => void;
+  onInmateAction?: (npcId: string, action: PodInmateActionId) => void;
+  onKeepHeadDown?: () => void;
   headingFont: string;
 }
 
-export const PrisonConsole: React.FC<PrisonConsoleProps> = ({ state, onAction, headingFont }) => {
+export const PrisonConsole: React.FC<PrisonConsoleProps> = ({
+  state,
+  onAction,
+  onInmateAction,
+  onKeepHeadDown,
+  headingFont,
+}) => {
   const [confirmEscape, setConfirmEscape] = useState(false);
   const pr = state.prison;
   if (!pr) return null;
@@ -48,8 +58,11 @@ export const PrisonConsole: React.FC<PrisonConsoleProps> = ({ state, onAction, h
 
   const mate = getCellmateNpc(state);
   const mateActive = !mate || (mate.alive && mate.inPrison);
-  const mateGang = mate?.gangId ? state.gangs.find((g) => g.id === mate.gangId) : null;
-  const releasedExMates = state.npcs.filter((n) => n.alive && !n.inPrison && n.role === 'Ex-Cellmate');
+  const podInmates = getPodInmates(state);
+  const releasedExMates = state.npcs.filter(
+    (n) => n.alive && !n.inPrison && (n.role === 'Ex-Cellmate' || n.role === 'Ex-Inmate')
+  );
+  const skipCount = Math.min(6, pr.monthsLeft);
 
   const b = p.body ?? defaultBodyState();
   const str = computeStrength(b, p.injuries ?? []);
@@ -148,69 +161,167 @@ export const PrisonConsole: React.FC<PrisonConsoleProps> = ({ state, onAction, h
             </div>
           </div>
         </div>
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[#b23a3a]/30 pt-2">
+          <div className="min-w-0 text-[10px] text-[#9896a3]">
+            Fast-forward {skipCount} quiet month{skipCount === 1 ? '' : 's'} — keeps you fed on county trays, advances jobs &amp; good time, and skips routine pod popups.
+          </div>
+          <button
+            type="button"
+            disabled={!onKeepHeadDown || pr.monthsLeft <= 0}
+            onClick={() => onKeepHeadDown?.()}
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 border border-[#2e8b57] bg-[#132018] px-2.5 text-[10px] font-semibold text-[#4fb477] hover:border-[#4fb477] disabled:opacity-40"
+          >
+            <FastForward className="h-3.5 w-3.5" />
+            Keep Head Down ({skipCount}m)
+          </button>
+        </div>
       </div>
 
-      {/* Real NPC Cellmate Card */}
-      <div className="border border-[#262632] bg-[#111115] p-3 space-y-2">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <PixelPortrait
-              skinTone={mate?.skinTone ?? pr.cellmateSkin}
-              gender={mate?.gender ?? pr.cellmateGender}
-              hairStyle={mate?.hairStyle ?? pr.cellmateHair}
-              hairColor={mate?.hairColor ?? pr.cellmateHairColor}
-              facialHair={mate?.facialHair}
-              scars={mate?.scars}
-              bruises={mate?.bruises}
-              inPrison={mateActive}
-              size={44}
-              seed={mate?.name ?? pr.cellmateName}
-            />
-            <div className="min-w-0">
-              <div className="text-xs font-semibold text-[#ecebe4] truncate">
-                {mateActive ? `Cellmate: ${mate?.name ?? pr.cellmateName}` : 'Bunk Vacant (New Intake Pending)'}
-              </div>
-              <div className="text-[10px] text-[#9896a3] tabular-nums">
-                {mateActive ? (
-                  <>
-                    Bond {mate ? (mate.bond >= 0 ? `+${mate.bond}` : mate.bond) : pr.cellmateBond >= 0 ? `+${pr.cellmateBond}` : pr.cellmateBond}
-                    {mate && (
-                      <>
-                        {' · '}
-                        {mate.age}y · <span className="text-[#d6a754]">{mate.prisonMonths}m bid</span>
-                        {mateGang && <span style={{ color: mateGang.color }}> · {mateGang.tag}</span>}
-                        {mate.grudge !== 'none' && <span className="text-[#d96363]"> · {mate.grudge}</span>}
-                      </>
-                    )}
-                  </>
-                ) : (
-                  'Previous bunkie walked out or transferred. New bunkie arrives next turn.'
-                )}
-              </div>
-            </div>
+      {/* Pod B Inmates Roster (Cellmate + Regulars + Locked-Up Contacts) */}
+      <div className="border border-[#262632] bg-[#111115] p-3 space-y-2.5">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <div className="text-[10px] uppercase tracking-wider text-[#9896a3]">
+            Pod B Inmates ({podInmates.length})
           </div>
-          <div className="flex gap-1.5">
-            <button
-              type="button"
-              disabled={inSolitary || !mateActive || !canTalkMate}
-              onClick={() => onAction('cellmate_talk')}
-              className="inline-flex h-8 items-center gap-1 border border-[#262632] bg-[#18181f] px-2.5 text-[10px] text-[#d8d4c8] disabled:opacity-40"
-            >
-              <MessageSquare className="h-3 w-3" /> {canTalkMate ? 'Talk' : 'Done'}
-            </button>
-            <button
-              type="button"
-              disabled={inSolitary || !mateActive || !canFightMate}
-              onClick={() => onAction('cellmate_fight')}
-              className="inline-flex h-8 items-center gap-1 border border-[#b23a3a]/60 bg-[#1f1313] px-2.5 text-[10px] text-[#e08282] disabled:opacity-40"
-            >
-              <Swords className="h-3 w-3" /> {canFightMate ? 'Fight' : 'Done'}
-            </button>
+          <div className="text-[9px] text-[#6c6a76]">
+            Bond +{FORGET_JAIL_BOND_THRESHOLD}, romance, or beef stays after release
           </div>
         </div>
+
+        {podInmates.length === 0 ? (
+          <div className="flex items-center justify-between gap-2 border border-[#262632] bg-[#0a0a0c] p-2.5">
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-[#ecebe4] truncate">
+                {mateActive ? `Cellmate: ${pr.cellmateName}` : 'Bunk Vacant (New Intake Pending)'}
+              </div>
+              <div className="text-[10px] text-[#9896a3]">New pod regulars rotate in next month.</div>
+            </div>
+            {mateActive && (
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  disabled={inSolitary || !canTalkMate}
+                  onClick={() => onAction('cellmate_talk')}
+                  className="inline-flex h-7 items-center gap-1 border border-[#262632] bg-[#18181f] px-2 text-[10px] text-[#d8d4c8] disabled:opacity-40"
+                >
+                  <MessageSquare className="h-3 w-3" /> {canTalkMate ? 'Talk' : 'Done'}
+                </button>
+                <button
+                  type="button"
+                  disabled={inSolitary || !canFightMate}
+                  onClick={() => onAction('cellmate_fight')}
+                  className="inline-flex h-7 items-center gap-1 border border-[#b23a3a]/60 bg-[#1f1313] px-2 text-[10px] text-[#e08282] disabled:opacity-40"
+                >
+                  <Swords className="h-3 w-3" /> {canFightMate ? 'Fight' : 'Done'}
+                </button>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="space-y-1.5">
+            {podInmates.map((n) => {
+              const isMate = pr.cellmateNpcId === n.id;
+              const nGang = n.gangId ? state.gangs.find((g) => g.id === n.gangId) : null;
+              const canTalk = canUseTurnAction(state, `prison:talk:${n.id}`, 1);
+              const canRomance = canUseTurnAction(state, `prison:romance:${n.id}`, 1);
+              const canFight = canUseTurnAction(state, `prison:fight:${n.id}`, 1);
+              const willKeep =
+                !n.podMet ||
+                n.bond >= FORGET_JAIL_BOND_THRESHOLD ||
+                n.romance >= 30 ||
+                n.group === 'partner' ||
+                n.engaged ||
+                n.married ||
+                n.grudge === 'beef' ||
+                n.grudge === 'blood';
+              return (
+                <div
+                  key={n.id}
+                  className={`flex flex-wrap items-center justify-between gap-2 border p-2 ${
+                    isMate ? 'border-[#c86a2b]/60 bg-[#171210]' : 'border-[#262632] bg-[#0a0a0c]'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                    <PixelPortrait
+                      skinTone={n.skinTone}
+                      gender={n.gender}
+                      hairStyle={n.hairStyle}
+                      hairColor={n.hairColor}
+                      facialHair={n.facialHair}
+                      scars={n.scars}
+                      bruises={n.bruises}
+                      inPrison
+                      size={38}
+                      seed={n.name}
+                    />
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold text-[#ecebe4]">
+                        <span className="truncate">{n.name}</span>
+                        <span className={`text-[9px] font-normal ${isMate ? 'text-[#d6a754]' : 'text-[#9896a3]'}`}>
+                          {isMate ? 'Cellmate' : n.role}
+                        </span>
+                        {willKeep && n.podMet && (
+                          <span className="text-[9px] font-normal text-[#4fb477]">· kept</span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-1.5 text-[10px] text-[#9896a3] tabular-nums">
+                        <span>{n.age}y</span>
+                        <span>· {n.prisonMonths}m</span>
+                        <span className={n.bond >= 20 ? 'text-[#4fb477]' : n.bond < 0 ? 'text-[#d96363]' : ''}>
+                          · Bond {n.bond >= 0 ? `+${n.bond}` : n.bond}
+                        </span>
+                        {n.romance > 0 && <span className="text-[#a385e0]">· ♥ {n.romance}</span>}
+                        {nGang && <span style={{ color: nGang.color }}>· {nGang.tag}</span>}
+                        {n.grudge !== 'none' && <span className="text-[#d96363]">· {n.grudge}</span>}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-1 shrink-0">
+                    <button
+                      type="button"
+                      disabled={inSolitary || !canTalk || !onInmateAction}
+                      onClick={() => onInmateAction?.(n.id, 'talk')}
+                      className="inline-flex h-7 items-center gap-1 border border-[#262632] bg-[#18181f] px-2 text-[10px] text-[#d8d4c8] hover:border-[#d8d4c8] disabled:opacity-40"
+                    >
+                      <MessageSquare className="h-3 w-3" /> {canTalk ? 'Talk' : 'Done'}
+                    </button>
+                    {n.romance >= 35 ? (
+                      <button
+                        type="button"
+                        disabled={inSolitary || !canRomance || !onInmateAction}
+                        onClick={() => onInmateAction?.(n.id, 'love')}
+                        className="inline-flex h-7 items-center gap-1 border border-[#7c5cbf]/80 bg-[#1a1326] px-2 text-[10px] text-[#d5c6f2] hover:border-[#a385e0] disabled:opacity-40"
+                      >
+                        <Heart className="h-3 w-3" /> {canRomance ? 'Love' : 'Done'}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={inSolitary || !canRomance || !onInmateAction}
+                        onClick={() => onInmateAction?.(n.id, 'flirt')}
+                        className="inline-flex h-7 items-center gap-1 border border-[#4a376e] bg-[#191424] px-2 text-[10px] text-[#d5c6f2] hover:border-[#7c5cbf] disabled:opacity-40"
+                      >
+                        <Heart className="h-3 w-3" /> {canRomance ? 'Flirt' : 'Done'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={inSolitary || !canFight || !onInmateAction}
+                      onClick={() => onInmateAction?.(n.id, 'fight')}
+                      className="inline-flex h-7 items-center gap-1 border border-[#b23a3a]/60 bg-[#1f1313] px-2 text-[10px] text-[#e08282] hover:border-[#d96363] disabled:opacity-40"
+                    >
+                      <Swords className="h-3 w-3" /> {canFight ? 'Fight' : 'Done'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
         {releasedExMates.length > 0 && (
           <div className="border-t border-[#262632] pt-1.5 text-[10px] text-[#6fa2d4]">
-            Outside Contacts ({releasedExMates.map((m) => m.name).join(', ')}): released early — check People after your bid to chop it up.
+            Outside Contacts ({releasedExMates.map((m) => m.name).join(', ')}): released — check People after your bid.
           </div>
         )}
       </div>

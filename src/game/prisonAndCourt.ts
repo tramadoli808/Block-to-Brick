@@ -90,66 +90,66 @@ export function buildTrialFromCrimes(
 
   if (consume('murder')) {
     severity = 'violent';
-    baseMonths = 9 + Math.floor(rng() * 7);
+    baseMonths = 48 + Math.floor(rng() * 49); // 4-8 years
     charge = rng() < 0.5 ? 'First-Degree Homicide' : 'Felony Murder';
     evidenceBonus = 14;
   } else if (p.wantedFugitive) {
     severity = 'violent';
-    baseMonths = 7 + Math.floor(rng() * 5);
+    baseMonths = 24 + Math.floor(rng() * 19); // 2-3.5 years
     charge = 'Escape & Flight From County';
     evidenceBonus = 18;
   } else if (consume('robbery')) {
     severity = 'violent';
-    baseMonths = 5 + Math.floor(rng() * 5);
+    baseMonths = carryWep ? 24 + Math.floor(rng() * 19) : 18 + Math.floor(rng() * 13); // 1.5-3.5 years
     charge = carryWep ? 'Armed Robbery & Aggravated Hold-Up' : 'Strong-Arm Street Robbery';
     evidenceBonus = 12;
   } else if (consume('gta')) {
     severity = 'felony';
-    baseMonths = 4 + Math.floor(rng() * 5);
+    baseMonths = 14 + Math.floor(rng() * 13); // 14-26m
     charge = 'Grand Theft Auto & Chop-Shop';
     evidenceBonus = 10;
   } else if (consume('drugs')) {
     severity = 'felony';
-    baseMonths = 4 + Math.floor(rng() * 5);
+    baseMonths = p.gangId ? 24 + Math.floor(rng() * 19) : 18 + Math.floor(rng() * 13); // 1.5-3.5 years
     charge = p.gangId ? 'Narcotics Trafficking & Distribution' : 'Possession w/ Intent to Distribute';
     evidenceBonus = 10;
   } else if (carryWep && carryWep.illegal) {
     severity = 'weapons';
-    baseMonths = 5 + Math.floor(rng() * 4);
+    baseMonths = 12 + Math.floor(rng() * 13); // 12-24m
     charge = `Unlawful Carry (${carryWep.name})`;
     evidenceBonus = 20;
   } else if (consume('burglary')) {
     severity = 'felony';
-    baseMonths = 4 + Math.floor(rng() * 4);
+    baseMonths = 12 + Math.floor(rng() * 13); // 12-24m
     charge = 'Felony Burglary & Trespass';
     evidenceBonus = 10;
   } else if (consume('fraud')) {
     severity = 'felony';
-    baseMonths = 3 + Math.floor(rng() * 4);
+    baseMonths = 10 + Math.floor(rng() * 11); // 10-20m
     charge = 'Access Device & Wire Fraud';
     evidenceBonus = 10;
   } else if (consume('assault')) {
     severity = 'violent';
-    baseMonths = 4 + Math.floor(rng() * 4);
+    baseMonths = 12 + Math.floor(rng() * 13); // 12-24m
     charge = 'Aggravated Felony Assault';
     evidenceBonus = 8;
   } else if (consume('misdemeanor')) {
     severity = 'misdemeanor';
-    baseMonths = 1 + Math.floor(rng() * 2);
+    baseMonths = 2 + Math.floor(rng() * 4); // 2-5m
     charge = pick(['Petty Larceny & Shoplifting', 'Misdemeanor Theft & Trespass', 'Disorderly Conduct & Petty Theft'], rng);
     evidenceBonus = 4;
   } else if (p.kills > 0 && rng() < 0.45) {
     severity = 'violent';
-    baseMonths = 6 + Math.floor(rng() * 5);
+    baseMonths = 30 + Math.floor(rng() * 25); // 2.5-4.5 years
     charge = 'Voluntary Manslaughter / Felony Assault';
     evidenceBonus = 12;
   } else if (p.heat < 78 && !options.sting && rng() < 0.45) {
     severity = 'misdemeanor';
-    baseMonths = 1 + Math.floor(rng() * 2);
+    baseMonths = 1 + Math.floor(rng() * 3); // 1-3m
     charge = 'Misdemeanor Disturbance & Loitering';
   } else if (options.sting) {
     severity = 'felony';
-    baseMonths = 4 + Math.floor(rng() * 4);
+    baseMonths = 16 + Math.floor(rng() * 15); // 16-30m
     charge = 'Conspiracy & Street Sting Warrant';
     evidenceBonus = 12;
   }
@@ -158,11 +158,11 @@ export function buildTrialFromCrimes(
   if (carryWep && carryWep.illegal) {
     seizedName = carryWep.name;
     if (!charge.includes(carryWep.name)) {
-      baseMonths += 2;
+      baseMonths += 6;
       evidenceBonus = Math.max(evidenceBonus, 18);
     }
     if (carryWep.hot) {
-      baseMonths += 1;
+      baseMonths += 4;
       evidenceBonus += 16;
     }
     p.weapons = p.weapons.filter((w) => w.id !== carryWep.id);
@@ -175,7 +175,15 @@ export function buildTrialFromCrimes(
   }
 
   const karmaEvMod = (p.karma ?? 0) >= 30 ? -10 : (p.karma ?? 0) <= -30 ? 8 : 0;
-  const bailAmount = Math.max(160, Math.round(baseMonths * 105 + p.heat * 2));
+  const bailBase =
+    severity === 'misdemeanor'
+      ? 260 + baseMonths * 65
+      : severity === 'weapons'
+        ? 750 + baseMonths * 45
+        : severity === 'violent'
+          ? 1800 + Math.min(3600, baseMonths * 55)
+          : 850 + Math.min(1800, baseMonths * 50);
+  const bailAmount = Math.max(200, Math.round(bailBase + p.heat * 4));
   const evidence = clamp(Math.round(34 + p.heat * 0.48 + evidenceBonus + (options.sting ? 10 : 0) + karmaEvMod), 20, 96);
 
   return {
@@ -190,7 +198,25 @@ export function buildTrialFromCrimes(
   };
 }
 
-export function spawnCellmateNpc(state: GameState, playerMonths: number, rng: () => number): Npc {
+const POD_INMATE_ROLES: string[] = [
+  'Pod Regular',
+  'Yard Heavy',
+  'Laundry Runner',
+  'Tier Barber',
+  'Library Clerk',
+  'Kitchen Trustee',
+  'Pod OG',
+  'New Intake',
+];
+
+export const FORGET_JAIL_BOND_THRESHOLD = 35;
+
+export function spawnCellmateNpc(
+  state: GameState,
+  playerMonths: number,
+  rng: () => number,
+  opts: { role?: string; initialBond?: number } = {}
+): Npc {
   const playerGender = state.player.gender;
   const cellmateGender: Gender = playerGender === 'woman' ? 'woman' : 'man';
   const heritage = generateHeritage(rng);
@@ -214,11 +240,13 @@ export function spawnCellmateNpc(state: GameState, playerMonths: number, rng: ()
   const homeTile = walkableTiles.length > 0 ? pick(walkableTiles, rng).id : state.player.homeTileId;
   const t1 = pick(NPC_TRAITS, rng);
   const traits: NpcTrait[] = rng() < 0.45 ? [t1, pick(NPC_TRAITS.filter((t) => t !== t1), rng)] : [t1];
+  const roleLabel = opts.role ?? 'Cellmate';
+  const initBond = opts.initialBond ?? (roleLabel === 'Cellmate' ? 22 : Math.floor(rng() * 28) - 8);
 
   const npc: Npc = {
-    id: uid('mate'),
+    id: uid(roleLabel === 'Cellmate' ? 'mate' : 'pod'),
     name: mateLook.name,
-    role: 'Cellmate',
+    role: roleLabel,
     group: 'homie',
     gangId: gang?.id ?? null,
     crewRank: gang ? 1 + Math.floor(rng() * 2) : 0,
@@ -227,7 +255,7 @@ export function spawnCellmateNpc(state: GameState, playerMonths: number, rng: ()
     traits,
     scars: rng() < 0.35 ? 1 : 0,
     bruises: 0,
-    bond: 22,
+    bond: initBond,
     romance: 0,
     engaged: false,
     grudge: 'none',
@@ -252,13 +280,17 @@ export function spawnCellmateNpc(state: GameState, playerMonths: number, rng: ()
       {
         turn: state.turn,
         date: formatDate(state.month, state.timeline_year),
-        note: `Bunked together in County Pod B (${prisonMonths}m bid).`,
+        note:
+          roleLabel === 'Cellmate'
+            ? `Bunked together in County Pod B (${prisonMonths}m bid).`
+            : `Met on County Pod B (${roleLabel}, ${prisonMonths}m bid).`,
       },
     ],
     lastSeenTurn: state.turn,
     cutOff: false,
     isSecretBio: false,
     isChild: false,
+    podMet: true,
   };
 
   state.npcs.push(npc);
@@ -271,8 +303,50 @@ export function getCellmateNpc(state: GameState): Npc | null {
   return state.npcs.find((n) => n.id === pr.cellmateNpcId) ?? null;
 }
 
+export function getPodInmates(state: GameState): Npc[] {
+  const pr = state.prison;
+  if (!pr) return [];
+  const mateId = pr.cellmateNpcId;
+  return state.npcs
+    .filter((n) => n.alive && n.inPrison)
+    .sort((a, b) => {
+      if (a.id === mateId) return -1;
+      if (b.id === mateId) return 1;
+      const aPod = a.podMet ? 0 : 1;
+      const bPod = b.podMet ? 0 : 1;
+      if (aPod !== bPod) return aPod - bPod;
+      return b.bond - a.bond;
+    });
+}
+
+export function ensurePodInmates(
+  state: GameState,
+  pr: PrisonState,
+  rng: () => number,
+  targetRegulars = 4
+): Npc[] {
+  if (!Array.isArray(pr.podNpcIds)) pr.podNpcIds = [];
+  const aliveRegulars = state.npcs.filter(
+    (n) => n.alive && n.inPrison && n.podMet && n.id !== pr.cellmateNpcId
+  );
+  const created: Npc[] = [];
+  const needed = Math.max(0, targetRegulars - aliveRegulars.length);
+  for (let i = 0; i < needed; i++) {
+    const usedRoles = new Set([...aliveRegulars, ...created].map((x) => x.role));
+    const roleChoices = POD_INMATE_ROLES.filter((r) => !usedRoles.has(r));
+    const role = roleChoices.length > 0 ? pick(roleChoices, rng) : pick(POD_INMATE_ROLES, rng);
+    const inmate = spawnCellmateNpc(state, pr.monthsLeft, rng, { role });
+    pr.podNpcIds.push(inmate.id);
+    created.push(inmate);
+  }
+  pr.podNpcIds = state.npcs
+    .filter((n) => n.alive && n.inPrison && n.podMet && n.id !== pr.cellmateNpcId)
+    .map((n) => n.id);
+  return created;
+}
+
 export function attachCellmateToPrison(state: GameState, pr: PrisonState, rng: () => number): Npc {
-  const mate = spawnCellmateNpc(state, pr.monthsLeft, rng);
+  const mate = spawnCellmateNpc(state, pr.monthsLeft, rng, { role: 'Cellmate', initialBond: 22 });
   pr.cellmateNpcId = mate.id;
   pr.cellmateName = mate.name;
   pr.cellmateGender = mate.gender;
@@ -281,6 +355,50 @@ export function attachCellmateToPrison(state: GameState, pr: PrisonState, rng: (
   pr.cellmateHair = mate.hairStyle;
   pr.cellmateHairColor = mate.hairColor;
   return mate;
+}
+
+export function shouldRememberPodNpc(npc: Npc): boolean {
+  if (!npc.podMet) return true;
+  if (npc.bond >= FORGET_JAIL_BOND_THRESHOLD) return true;
+  if (npc.romance >= 30) return true;
+  if (npc.group === 'partner' || npc.engaged || npc.married) return true;
+  if (npc.grudge === 'beef' || npc.grudge === 'blood') return true;
+  return false;
+}
+
+export function finalizePrisonRelease(
+  state: GameState,
+  mode: 'clean' | 'appeal' | 'escape'
+): { keptNames: string[]; forgottenCount: number } {
+  const keptNames: string[] = [];
+  const forgetIds = new Set<string>();
+
+  for (const npc of state.npcs) {
+    if (!npc.podMet) continue;
+    if (!npc.alive) continue;
+    if (shouldRememberPodNpc(npc)) {
+      if (npc.role === 'Cellmate') npc.role = 'Ex-Cellmate';
+      else if (POD_INMATE_ROLES.includes(npc.role as (typeof POD_INMATE_ROLES)[number])) npc.role = 'Ex-Inmate';
+      keptNames.push(npc.name);
+    } else {
+      forgetIds.add(npc.id);
+    }
+  }
+
+  if (forgetIds.size > 0) {
+    state.npcs = state.npcs.filter((n) => !forgetIds.has(n.id));
+    if (state.player.partnerNpcId && forgetIds.has(state.player.partnerNpcId)) {
+      state.player.partnerNpcId = null;
+    }
+  }
+
+  state.prison = null;
+  state.player.prisonMonths = 0;
+  if (mode === 'clean' || mode === 'appeal') {
+    state.player.wantedFugitive = false;
+    stripPrisonShanks(state.player);
+  }
+  return { keptNames, forgottenCount: forgetIds.size };
 }
 
 export function createPrisonState(months: number, rng: () => number, playerGender: Gender = 'man'): PrisonState {
@@ -395,6 +513,7 @@ export function resolveCourtTrial(
   const pr = createPrisonState(months, rng, p.gender);
   next.prison = pr;
   const mate = attachCellmateToPrison(next, pr, rng);
+  ensurePodInmates(next, pr, rng, 4);
 
   next.banners.unshift({ id: uid('bn'), title: 'Sentenced', detail: `${months} months County Pod B`, tone: 'brick' });
   next.feed.unshift({
@@ -447,6 +566,181 @@ export type PrisonActionId =
   | 'gang_south'
   | 'gang_iron'
   | 'gang_east';
+
+export type PodInmateActionId = 'talk' | 'flirt' | 'love' | 'fight';
+
+export function executePodInmateAction(
+  prev: GameState,
+  npcId: string,
+  action: PodInmateActionId
+): GameState {
+  if (!prev.prison) return prev;
+  if (prev.prison.solitaryMonths > 0) return prev;
+  const targetPrev = prev.npcs.find((n) => n.id === npcId && n.alive && n.inPrison);
+  if (!targetPrev) return prev;
+
+  const limitKey =
+    action === 'talk'
+      ? `prison:talk:${npcId}`
+      : action === 'fight'
+        ? `prison:fight:${npcId}`
+        : `prison:romance:${npcId}`;
+  if (!canUseTurnAction(prev, limitKey, 1)) return prev;
+  if (action === 'love' && targetPrev.romance < 35) return prev;
+
+  const next = cloneGameState(prev);
+  const pr = next.prison!;
+  const p = next.player;
+  const npc = next.npcs.find((n) => n.id === npcId)!;
+  const isMate = pr.cellmateNpcId === npc.id;
+  const isSouth = pr.gangId === 'south_yard';
+  const isEast = pr.gangId === 'east_pod';
+  const armedWithShank = hasPrisonShank(p, pr);
+  const rng = createRng(next.city.seed + next.turn * 83 + npc.name.length * 17 + Math.floor(Math.random() * 999));
+
+  recordTurnAction(next, limitKey);
+  npc.lastSeenTurn = next.turn;
+  const deltas: StatDelta[] = [];
+  let title = '';
+  let body = '';
+  let category: 'social' | 'conflict' | 'law' = 'social';
+
+  if (action === 'talk') {
+    const gain = isMate ? 16 : 14;
+    npc.bond = clamp(npc.bond + gain, -100, 100);
+    if (isMate) pr.cellmateBond = npc.bond;
+    p.stress = clamp(p.stress - 6, 0, 100);
+    if (isEast) pr.goodBehavior = clamp(pr.goodBehavior + 2, 0, 100);
+    npc.history.unshift({
+      turn: next.turn,
+      date: formatDate(next.month, next.timeline_year),
+      note: isMate ? 'Chopped it up after lights-out in Pod B.' : 'Talked on the dayroom benches in Pod B.',
+    });
+    title = `Talked With ${npc.name}`;
+    body =
+      npc.bond >= FORGET_JAIL_BOND_THRESHOLD
+        ? `${npc.name} is locked in with you—even after county, you won’t forget each other.`
+        : 'Traded stories about outside neighborhoods and kept the hour moving.';
+    deltas.push({ label: `+${gain} bond`, tone: 'pos' }, { label: '-6 stress', tone: 'pos' });
+  } else if (action === 'flirt') {
+    const committed = next.npcs.find(
+      (x) => x.alive && x.id !== npc.id && (x.married || x.engaged || (x.group === 'partner' && x.id === p.partnerNpcId))
+    );
+    npc.romance = clamp(npc.romance + 16, 0, 100);
+    npc.bond = clamp(npc.bond + 6, -100, 100);
+    if (isMate) pr.cellmateBond = npc.bond;
+    if (committed) {
+      npc.affairWithPlayer = true;
+      committed.suspicion = clamp((committed.suspicion ?? 0) + 12, 0, 100);
+      p.cheatingCount = (p.cheatingCount ?? 0) + 1;
+      deltas.push({ label: 'side flirt', tone: 'heat' });
+    }
+    if (npc.romance >= 40 && !committed) {
+      npc.group = 'partner';
+      p.partnerNpcId = npc.id;
+    }
+    npc.history.unshift({
+      turn: next.turn,
+      date: formatDate(next.month, next.timeline_year),
+      note: 'Passed quiet looks and notes by the dayroom bleachers.',
+    });
+    title = `Flirted With ${npc.name}`;
+    body = 'Shared low laughs over instant coffee by the bleachers while COs watched the gate.';
+    deltas.push({ label: '+16 romance', tone: 'purple' }, { label: '+6 bond', tone: 'pos' });
+  } else if (action === 'love') {
+    const committed = next.npcs.find(
+      (x) => x.alive && x.id !== npc.id && (x.married || x.engaged || (x.group === 'partner' && x.id === p.partnerNpcId))
+    );
+    npc.romance = clamp(npc.romance + 16, 0, 100);
+    npc.bond = clamp(npc.bond + 10, -100, 100);
+    if (isMate) pr.cellmateBond = npc.bond;
+    p.stress = clamp(p.stress - 20, 0, 100);
+    if (committed) {
+      npc.affairWithPlayer = true;
+      committed.suspicion = clamp((committed.suspicion ?? 0) + 24, 0, 100);
+      p.cheatingCount = (p.cheatingCount ?? 0) + 1;
+      deltas.push({ label: 'affair', tone: 'heat' });
+    } else {
+      npc.group = 'partner';
+      p.partnerNpcId = npc.id;
+    }
+    npc.history.unshift({
+      turn: next.turn,
+      date: formatDate(next.month, next.timeline_year),
+      note: 'Slipped behind the laundry curtain after evening count.',
+    });
+    title = `Night Close With ${npc.name}`;
+    body = 'Ducked into the blind spot past the laundry curtain after count while the tier stayed quiet.';
+    deltas.push({ label: '+16 romance', tone: 'purple' }, { label: '-20 stress', tone: 'pos' });
+  } else if (action === 'fight') {
+    category = 'conflict';
+    const perc = getPerceptionBonus(p);
+    const win = rng() < clamp(0.54 + perc.fightBonus + (armedWithShank ? 0.25 : 0) + (isSouth ? 0.18 : 0), 0.2, 0.94);
+    p.hp = clamp(p.hp - (win ? 10 : 22), 0, p.maxHp);
+    if (!win && rng() < 0.4) {
+      if (!p.injuries) p.injuries = [];
+      const inj = createInjury('fight', rng);
+      p.injuries.push(inj);
+      deltas.push({ label: `injured: ${inj.label}`, tone: 'neg' });
+    }
+    npc.bond = clamp(npc.bond - 45, -100, 100);
+    if (isMate) pr.cellmateBond = npc.bond;
+    npc.grudgeScore = clamp(npc.grudgeScore + (win ? 58 : 35), 0, 100);
+    npc.grudge = npc.grudgeScore >= 75 ? 'blood' : npc.grudgeScore >= 42 ? 'beef' : 'tension';
+    npc.bruises = Math.min(3, npc.bruises + (win ? 3 : 1));
+    npc.hp = clamp(npc.hp - (armedWithShank ? 65 : win ? 40 : 16), 0, 100);
+    p.clout += win ? 14 : 2;
+    npc.history.unshift({
+      turn: next.turn,
+      date: formatDate(next.month, next.timeline_year),
+      note: win ? 'Caught a beatdown in County Pod B.' : 'Ran the fade in County Pod B.',
+    });
+    if (npc.hp <= 0) {
+      npc.alive = false;
+      npc.inPrison = false;
+      npc.prisonMonths = 0;
+      p.kills += 1;
+      recordPlayerCrime(p, 'murder');
+      pr.solitaryMonths = 3;
+      addPrisonTime(pr, p, 4);
+      pr.goodBehavior = clamp(pr.goodBehavior - 40, 0, 100);
+      if (isMate) {
+        pr.cellmateNpcId = undefined;
+        pr.cellmateName = 'Vacant Bunk';
+      }
+      deltas.push({ label: '+4m sentence', tone: 'heat' }, { label: '3m solitary', tone: 'neg' });
+    } else if (win && rng() < 0.45) {
+      pr.solitaryMonths = Math.max(pr.solitaryMonths, 1);
+      deltas.push({ label: '1m solitary', tone: 'heat' });
+    }
+    title = !npc.alive ? `Killed ${npc.name} in Pod Brawl!` : win ? `Dropped ${npc.name}` : `Fought ${npc.name} on the Tier`;
+    body = !npc.alive
+      ? `Fight turned deadly with ${armedWithShank ? 'steel' : 'bare hands'}. Lockdown sirens buried you in the box (+4m).`
+      : 'COs rushed the tier with pepper spray hanging in the air. Keeping your head down is off the table.';
+    deltas.push({ label: win ? '+14 clout' : '-22 hp', tone: win ? 'gold' : 'neg' });
+    if (p.hp <= 0) {
+      p.dead = true;
+      p.causeOfDeath = `Killed in a County pod brawl with ${npc.name}`;
+      recordDeath(next);
+    }
+  }
+
+  syncPrisonState(next);
+  next.feed.unshift({
+    id: uid('f'),
+    turn: next.turn,
+    month: next.month,
+    year: next.timeline_year,
+    category,
+    location: 'County Pod B',
+    title,
+    body,
+    speakerName: npc.name,
+    speakerId: npc.id,
+    deltas,
+  });
+  return next;
+}
 
 export function executePrisonAction(prev: GameState, action: PrisonActionId): GameState {
   if (!prev.prison) return prev;
@@ -727,17 +1021,13 @@ export function executePrisonAction(prev: GameState, action: PrisonActionId): Ga
     const karmaBonus = (p.karma ?? 0) >= 25 ? 0.08 : 0;
     const ok = rng() < clamp((pr.goodBehavior >= 60 ? 0.46 : 0.24) + lawBonus + karmaBonus, 0.15, 0.78);
     if (ok) {
-      next.prison = null;
-      p.prisonMonths = 0;
-      p.wantedFugitive = false;
       p.heat = clamp(p.heat - 20, 0, 100);
-      stripPrisonShanks(p);
-      if (mate && mate.alive && mate.role === 'Cellmate') {
-        mate.role = 'Ex-Cellmate';
-      }
+      const rel = finalizePrisonRelease(next, 'appeal');
       next.banners.unshift({ id: uid('bn'), title: 'Appeal Won', detail: 'Walked free early!', tone: 'emerald' });
       title = 'Appeal Granted!';
-      body = 'Appellate court tossed the sentencing enhancement and cleared you out through property gate.';
+      body = `Appellate court tossed the sentencing enhancement and cleared you out through property gate.${
+        rel.forgottenCount > 0 ? ` Lost touch with ${rel.forgottenCount} pod face${rel.forgottenCount === 1 ? '' : 's'}.` : ''
+      }`;
       deltas.push({ label: 'free', tone: 'pos' });
     } else {
       title = 'Appeal Denied';
@@ -747,17 +1037,15 @@ export function executePrisonAction(prev: GameState, action: PrisonActionId): Ga
   } else if (action === 'attempt_escape') {
     const escOdds = 0.26 + (armedWithShank ? 0.08 : 0) + (isSouth ? 0.12 : 0) + (isIron ? 0.1 : 0);
     if (rng() < escOdds) {
-      next.prison = null;
-      p.prisonMonths = 0;
       p.wantedFugitive = true;
       p.heat = 90;
       p.clout += 35;
-      if (mate && mate.alive && mate.role === 'Cellmate') {
-        mate.role = 'Ex-Cellmate';
-      }
+      const rel = finalizePrisonRelease(next, 'escape');
       next.banners.unshift({ id: uid('bn'), title: 'ESCAPED!', detail: 'Wanted fugitive across the city!', tone: 'brick' });
       title = 'Slipped the Fence!';
-      body = 'Ducked inside the morning laundry truck and rolled out past the south tower. Every cruiser knows your face now.';
+      body = `Ducked inside the morning laundry truck and rolled out past the south tower. Every cruiser knows your face now.${
+        rel.forgottenCount > 0 ? ` Left ${rel.forgottenCount} low-bond pod face${rel.forgottenCount === 1 ? '' : 's'} behind.` : ''
+      }`;
       deltas.push({ label: 'escaped', tone: 'gold' }, { label: 'wanted', tone: 'heat' });
     } else {
       pr.solitaryMonths = 3;

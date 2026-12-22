@@ -117,6 +117,7 @@ import {
   damageActiveVehicle,
   damageCarryWeapon,
   executeLifeActivity,
+  executePodInmateAction,
   executePrisonAction,
   executeRelationshipAction,
   firstNameForGender,
@@ -131,6 +132,7 @@ import {
   getKarmaPrice,
   getPoiTile,
   getRelationshipActionRule,
+  keepHeadDownSkip,
   loadSavedGame,
   nameFromHeritage,
   playGambling,
@@ -161,7 +163,7 @@ import {
   triggerManualCrisis,
 } from './game/engine';
 import { logAssetManifestToConsole } from './game/assetRegistry';
-import type { LifeActivityId, PrisonActionId } from './game/engine';
+import type { LifeActivityId, PodInmateActionId, PrisonActionId } from './game/engine';
 import {
   dropRacket,
   ensureGangRoster,
@@ -1283,6 +1285,30 @@ export default function App() {
     );
   };
 
+  const handlePodInmateAction = (npcId: string, action: PodInmateActionId) => {
+    const updated = executePodInmateAction(state, npcId, action);
+    if (updated === state) {
+      setToast('Action unavailable or monthly limit reached.');
+      return;
+    }
+    setState(updated);
+    playSfx(action === 'fight' ? 'metal' : action === 'love' || action === 'flirt' ? 'milestone' : 'click', state.settings.muted);
+  };
+
+  const handleKeepHeadDown = () => {
+    const updated = keepHeadDownSkip(state, 6);
+    if (updated === state) return;
+    setState(updated);
+    if (!updated.prison && !updated.player.dead) {
+      setToast('Served your time cleanly — released!');
+      playSfx('milestone', state.settings.muted);
+    } else {
+      const skipped = (state.prison?.monthsLeft ?? 0) - (updated.prison?.monthsLeft ?? 0);
+      setToast(`Kept your head down (${skipped}m passed).`);
+      playSfx('click', state.settings.muted);
+    }
+  };
+
   const handleLifeActivity = (act: LifeActivityId) => {
     const updated = executeLifeActivity(state, act);
     if (updated === state) {
@@ -1928,6 +1954,7 @@ export default function App() {
     Boolean(n.married) ||
     Boolean(n.engaged) ||
     n.role === 'Ex-Cellmate' ||
+    n.role === 'Ex-Inmate' ||
     n.role === 'Cellmate' ||
     (n.alive && n.bond >= 25);
 
@@ -3356,7 +3383,9 @@ export default function App() {
                         {state.prison
                           ? state.prison.solitaryMonths > 0
                             ? 'Solitary lockdown — letters & status changes only.'
-                            : 'Locked in County — phone calls, letters, and commissary requests only.'
+                            : selectedNpc.inPrison
+                              ? 'In the same pod — talk, romance, fight, or tax commissary in person.'
+                              : 'Locked in County — phone calls, letters, and commissary requests only.'
                           : selectedNpc.inPrison
                             ? `${selectedNpc.name} is inside County — visits, mail, books, bail, and breakout options.`
                             : selectedNpc.age < 6
@@ -3409,7 +3438,13 @@ export default function App() {
           <div className="touch-scroll h-full overflow-y-auto px-3 pt-3.5 pb-8 sm:px-5 sm:py-4">
             <div className="mx-auto w-full max-w-5xl space-y-4">
               {state.prison ? (
-                <PrisonConsole state={state} onAction={handlePrisonAction} headingFont={headingFont} />
+                <PrisonConsole
+                  state={state}
+                  onAction={handlePrisonAction}
+                  onInmateAction={handlePodInmateAction}
+                  onKeepHeadDown={handleKeepHeadDown}
+                  headingFont={headingFont}
+                />
               ) : (
                 <>
                   {/* 7-way Segmented Sub-Nav */}

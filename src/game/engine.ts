@@ -114,10 +114,16 @@ import {
   wipeWeaponSerial,
 } from './economy';
 import {
+  FORGET_JAIL_BOND_THRESHOLD,
   createPrisonState,
+  ensurePodInmates,
+  executePodInmateAction,
   executePrisonAction,
+  finalizePrisonRelease,
+  getPodInmates,
   recordPlayerCrime,
   resolveCourtTrial,
+  type PodInmateActionId,
   type PrisonActionId,
 } from './prisonAndCourt';
 import {
@@ -212,9 +218,14 @@ export {
   markActiveVehicleHot,
   scrubOpenCrimes,
   togglePropertyFront,
+  FORGET_JAIL_BOND_THRESHOLD,
   createPrisonState,
+  ensurePodInmates,
   resolveCourtTrial,
   executePrisonAction,
+  executePodInmateAction,
+  finalizePrisonRelease,
+  getPodInmates,
   RELATIONSHIP_ACTIONS,
   getRelationshipActionRule,
   recordDeath,
@@ -228,7 +239,7 @@ export {
   getChaosScore,
   triggerManualCrisis,
 };
-export type { PrisonActionId, NpcActionMeta };
+export type { PrisonActionId, PodInmateActionId, NpcActionMeta };
 
 export function defaultSettings(): GameSettings {
   const enabledPlugins: Record<string, boolean> = {};
@@ -2056,6 +2067,63 @@ export function advanceTurnState(prev: GameState): GameState {
   next.banners = [...newBanners, ...next.banners].slice(0, 4);
   next.lastSavedAt = new Date().toISOString();
   return next;
+}
+
+export function keepHeadDownSkip(prev: GameState, months = 6): GameState {
+  if (!prev.prison || prev.player.dead || prev.prison.monthsLeft <= 0) return prev;
+  const targetSteps = Math.max(1, Math.min(months, prev.prison.monthsLeft));
+  const startMonths = prev.prison.monthsLeft;
+  const startComm = prev.prison.commissaryBalance;
+  const startBeh = prev.prison.goodBehavior;
+  let cur = prev;
+  let elapsed = 0;
+
+  for (let i = 0; i < targetSteps; i++) {
+    if (!cur.prison || cur.player.dead) break;
+    const pre: GameState = {
+      ...cur,
+      pendingEvent: null,
+      player: {
+        ...cur.player,
+        food: Math.max(cur.player.food, 40),
+      },
+    };
+    cur = advanceTurnState(pre);
+    cur.pendingEvent = null;
+    elapsed += 1;
+    if (cur.prison && !cur.player.dead && cur.prison.solitaryMonths === 0) {
+      cur.prison.goodBehavior = clamp(cur.prison.goodBehavior + 2, 0, 100);
+    }
+    if (!cur.prison || cur.player.dead) break;
+  }
+
+  const endMonths = cur.prison?.monthsLeft ?? 0;
+  const commDiff = (cur.prison?.commissaryBalance ?? startComm) - startComm;
+  const behDiff = (cur.prison?.goodBehavior ?? startBeh) - startBeh;
+  const released = !cur.prison && !cur.player.dead;
+  const servedMonths = Math.max(elapsed, startMonths - endMonths);
+
+  cur.feed.unshift({
+    id: uid('f'),
+    turn: cur.turn,
+    month: cur.month,
+    year: cur.timeline_year,
+    category: 'law',
+    location: released ? 'County Release Gate' : 'County Pod B',
+    title: released
+      ? `Kept Head Down — Served Out (${elapsed}m)`
+      : `Kept Head Down — ${elapsed} Month${elapsed === 1 ? '' : 's'} Passed`,
+    body: released
+      ? `Stayed out of pod politics for ${elapsed} month${elapsed === 1 ? '' : 's'} and walked straight out through the gate.`
+      : `Eyes on your tray and calendar for ${elapsed} quiet month${elapsed === 1 ? '' : 's'}. County time ticked down (${servedMonths}m off the bid).`,
+    deltas: [
+      { label: `-${servedMonths}m bid`, tone: 'pos' },
+      ...(commDiff > 0 ? [{ label: `+$${commDiff} comm`, tone: 'pos' as const }] : []),
+      ...(behDiff > 0 && cur.prison ? [{ label: `+${behDiff} beh`, tone: 'blue' as const }] : []),
+      ...(released ? [{ label: 'released', tone: 'gold' as const }] : []),
+    ],
+  });
+  return cur;
 }
 
 
