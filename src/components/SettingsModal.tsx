@@ -485,7 +485,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
 
                   <div className="space-y-1.5">
-                    <span className="text-[11px] text-[#9896a3]">Pixel art terrain (Beta)</span>
+                    <span className="text-[11px] text-[#9896a3]">Pixel art city (Beta)</span>
                     <div className="grid grid-cols-2 gap-1">
                       <button
                         type="button"

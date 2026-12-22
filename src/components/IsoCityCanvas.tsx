@@ -31,6 +31,19 @@ import {
   getPixelVacantPropSprite,
 } from '../game/pixelLandSprites';
 import {
+  PIXEL_COURT_FAR_H,
+  PIXEL_COURT_NEAR_H,
+  getPixelContainerSprite,
+  getPixelCourtSprite,
+  getPixelDumpsterSprite,
+  getPixelHydrantSprite,
+  getPixelLotPadSprite,
+  getPixelSmokestackSprite,
+  getPixelStreetlightSprite,
+  type LampLightMode,
+} from '../game/pixelLotAndPropSprites';
+import { getPixelBuildingSprite } from '../game/pixelBuildingSprites';
+import {
   buildTerritorySignature,
   computeTerritoryOverlay,
   type TerritoryOverlayData,
@@ -940,11 +953,6 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
             ctx.drawImage(sprite, dx0, dy0, Math.max(1, dx1 - dx0), Math.max(1, dy1 - dy0));
             ctx.restore();
           } else {
-            // Non-road land / lot tile
-            ctx.fillStyle = proc.baseColor;
-            ctx.fill();
-
-            // Inner recessed parcel pad (merged visually if sharing lotId)
             const sameLotLeft = Boolean(
               tile.lotId && getTile(tiles, tile.col - 1, tile.row, gridSize)?.lotId === tile.lotId
             );
@@ -958,26 +966,55 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
               tile.lotId && getTile(tiles, tile.col, tile.row + 1, gridSize)?.lotId === tile.lotId
             );
 
-            const padX = sameLotLeft || sameLotRight ? 1.5 * zoom : 4 * zoom;
-            const padY = sameLotUp || sameLotDown ? 0.8 * zoom : 2 * zoom;
-            ctx.beginPath();
-            ctx.moveTo(sx, sy + padY);
-            ctx.lineTo(sx + halfW - padX, sy + halfH);
-            ctx.lineTo(sx, sy + tileH - padY);
-            ctx.lineTo(sx - halfW + padX, sy + halfH);
-            ctx.closePath();
-            ctx.fillStyle = proc.groundColor;
-            ctx.fill();
+            if (settings.pixelArtRoads && !(customImg && asset.category === 'env')) {
+              const leftRoad = getTile(tiles, tile.col - 1, tile.row, gridSize)?.isRoad ?? false;
+              const rightRoad = getTile(tiles, tile.col + 1, tile.row, gridSize)?.isRoad ?? false;
+              const upRoad = getTile(tiles, tile.col, tile.row - 1, gridSize)?.isRoad ?? false;
+              const downRoad = getTile(tiles, tile.col, tile.row + 1, gridSize)?.isRoad ?? false;
+              const lotLod = tileW >= 56 ? 'near' : 'far';
+              const sprite = getPixelLotPadSprite({
+                zoneType: tile.zoneType ?? tile.zone,
+                baseColor: proc.baseColor,
+                groundColor: proc.groundColor,
+                sameLot: { left: sameLotLeft, right: sameLotRight, up: sameLotUp, down: sameLotDown },
+                roadMask: { left: leftRoad, right: rightRoad, up: upRoad, down: downRoad },
+                variant: Math.abs(tile.col * 11 + tile.row * 17) & 3,
+                lod: lotLod,
+              });
+              const dx0 = Math.round(sx - halfW);
+              const dy0 = Math.round(sy);
+              const dx1 = Math.round(sx + halfW);
+              const dy1 = Math.round(sy + tileH);
+              ctx.save();
+              ctx.imageSmoothingEnabled = false;
+              ctx.drawImage(sprite, dx0, dy0, Math.max(1, dx1 - dx0), Math.max(1, dy1 - dy0));
+              ctx.restore();
+            } else {
+              // Non-road land / lot tile
+              ctx.fillStyle = proc.baseColor;
+              ctx.fill();
 
-            // Custom ground sprite override if asset pack defines an env/floor image
-            if (customImg && asset.category === 'env') {
-              ctx.drawImage(
-                customImg,
-                sx - halfW,
-                sy,
-                tileW,
-                tileH
-              );
+              const padX = sameLotLeft || sameLotRight ? 1.5 * zoom : 4 * zoom;
+              const padY = sameLotUp || sameLotDown ? 0.8 * zoom : 2 * zoom;
+              ctx.beginPath();
+              ctx.moveTo(sx, sy + padY);
+              ctx.lineTo(sx + halfW - padX, sy + halfH);
+              ctx.lineTo(sx, sy + tileH - padY);
+              ctx.lineTo(sx - halfW + padX, sy + halfH);
+              ctx.closePath();
+              ctx.fillStyle = proc.groundColor;
+              ctx.fill();
+
+              // Custom ground sprite override if asset pack defines an env/floor image
+              if (customImg && asset.category === 'env') {
+                ctx.drawImage(
+                  customImg,
+                  sx - halfW,
+                  sy,
+                  tileW,
+                  tileH
+                );
+              }
             }
           }
 
@@ -1180,7 +1217,70 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
         const sx = (tile.col - tile.row) * halfW + camX;
         const sy = (tile.col + tile.row) * halfH + camY;
 
-        if (tile.isRoad || (tile.isWater && !tile.bridgeOverWater)) {
+        if (tile.isRoad) {
+          if (!tile.bridgeOverWater && settings.pixelArtRoads && zoom >= 0.54 && tile.propKeys?.length) {
+            const leftR = getTile(tiles, tile.col - 1, tile.row, gridSize)?.isRoad ?? false;
+            const rightR = getTile(tiles, tile.col + 1, tile.row, gridSize)?.isRoad ?? false;
+            const upR = getTile(tiles, tile.col, tile.row - 1, gridSize)?.isRoad ?? false;
+            const downR = getTile(tiles, tile.col, tile.row + 1, gridSize)?.isRoad ?? false;
+            const propLod = tileW >= 56 ? 'near' : 'far';
+
+            // Anchor road props onto an adjacent non-road sidewalk edge (fallback top corner)
+            let anchorX = sx - halfW * 0.42;
+            let anchorY = sy + halfH * 0.58;
+            if (!upR) {
+              anchorX = sx + halfW * 0.36;
+              anchorY = sy + halfH * 0.52;
+            } else if (!leftR) {
+              anchorX = sx - halfW * 0.42;
+              anchorY = sy + halfH * 0.58;
+            } else if (!downR) {
+              anchorX = sx - halfW * 0.38;
+              anchorY = sy + halfH * 1.46;
+            } else if (!rightR) {
+              anchorX = sx + halfW * 0.38;
+              anchorY = sy + halfH * 1.46;
+            }
+
+            for (const pk of tile.propKeys) {
+              if (pk === 'prop_streetlight') {
+                const mode: LampLightMode =
+                  crisisKind === 'blackout'
+                    ? 'blackout'
+                    : timeOfDay === 'night'
+                      ? 'night'
+                      : timeOfDay === 'dusk'
+                        ? 'dusk'
+                        : 'day';
+                const spr = getPixelStreetlightSprite(mode, propLod);
+                const sw = Math.max(4, Math.round(7.5 * zoom));
+                const sh = Math.max(8, Math.round(14 * zoom));
+                ctx.save();
+                ctx.imageSmoothingEnabled = false;
+                ctx.drawImage(spr, Math.round(anchorX - sw * 0.4), Math.round(anchorY - sh), sw, sh);
+                ctx.restore();
+              } else if (pk === 'prop_hydrant') {
+                const spr = getPixelHydrantSprite(propLod);
+                const sw = Math.max(3, Math.round(5.2 * zoom));
+                const sh = Math.max(4, Math.round(6.5 * zoom));
+                ctx.save();
+                ctx.imageSmoothingEnabled = false;
+                ctx.drawImage(spr, Math.round(anchorX - sw * 0.5), Math.round(anchorY - sh), sw, sh);
+                ctx.restore();
+              } else if (pk === 'prop_dumpster') {
+                const spr = getPixelDumpsterSprite(propLod);
+                const sw = Math.max(6, Math.round(9.5 * zoom));
+                const sh = Math.max(5, Math.round(8 * zoom));
+                ctx.save();
+                ctx.imageSmoothingEnabled = false;
+                ctx.drawImage(spr, Math.round(anchorX - sw * 0.5), Math.round(anchorY - sh * 0.85), sw, sh);
+                ctx.restore();
+              }
+            }
+          }
+          return;
+        }
+        if (tile.isWater && !tile.bridgeOverWater) {
           return;
         }
 
@@ -1211,6 +1311,8 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
               : proc.strokeColor;
 
         const customImg = getLoadedAssetImage(asset.imageSrc);
+        let pixelRoofCrownY: number | null = null;
+        let pixelRoofTopY: number | null = null;
 
         if (customImg && asset.category !== 'env') {
           const sprW = tileW * 0.95;
@@ -1219,20 +1321,36 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
           const anchorY = asset.spriteAnchor?.y ?? 0.82;
           ctx.drawImage(customImg, sx - sprW * anchorX, cy - sprH * anchorY, sprW, sprH);
         } else if (proc.shape === 'court') {
-          ctx.fillStyle = proc.topColor;
-          ctx.beginPath();
-          ctx.moveTo(sx, sy + 5 * zoom);
-          ctx.lineTo(sx + halfW * 0.72, sy + halfH);
-          ctx.lineTo(sx, sy + tileH - 5 * zoom);
-          ctx.lineTo(sx - halfW * 0.72, sy + halfH);
-          ctx.closePath();
-          ctx.fill();
-          ctx.strokeStyle = '#d8d4c8';
-          ctx.lineWidth = 0.85;
-          ctx.stroke();
-          ctx.fillStyle = proc.accentColor ?? '#c8963e';
-          ctx.fillRect(sx - 9 * zoom, sy + halfH - 5 * zoom, 2 * zoom, 5 * zoom);
-          ctx.fillRect(sx + 7 * zoom, sy + halfH - 1 * zoom, 2 * zoom, 5 * zoom);
+          if (settings.pixelArtRoads) {
+            const courtLod = tileW >= 56 ? 'near' : 'far';
+            const spr = getPixelCourtSprite(Math.abs(tile.col + tile.row), courtLod);
+            const baseSprH = courtLod === 'near' ? PIXEL_ROAD_NEAR_H : PIXEL_ROAD_FAR_H;
+            const sprH = courtLod === 'near' ? PIXEL_COURT_NEAR_H : PIXEL_COURT_FAR_H;
+            const dx0 = Math.round(sx - halfW);
+            const dx1 = Math.round(sx + halfW);
+            const dw = Math.max(1, dx1 - dx0);
+            const dh = Math.max(1, Math.round((tileH * sprH) / baseSprH));
+            const dy0 = Math.round(sy + tileH - dh);
+            ctx.save();
+            ctx.imageSmoothingEnabled = false;
+            ctx.drawImage(spr, dx0, dy0, dw, dh);
+            ctx.restore();
+          } else {
+            ctx.fillStyle = proc.topColor;
+            ctx.beginPath();
+            ctx.moveTo(sx, sy + 5 * zoom);
+            ctx.lineTo(sx + halfW * 0.72, sy + halfH);
+            ctx.lineTo(sx, sy + tileH - 5 * zoom);
+            ctx.lineTo(sx - halfW * 0.72, sy + halfH);
+            ctx.closePath();
+            ctx.fill();
+            ctx.strokeStyle = '#d8d4c8';
+            ctx.lineWidth = 0.85;
+            ctx.stroke();
+            ctx.fillStyle = proc.accentColor ?? '#c8963e';
+            ctx.fillRect(sx - 9 * zoom, sy + halfH - 5 * zoom, 2 * zoom, 5 * zoom);
+            ctx.fillRect(sx + 7 * zoom, sy + halfH - 1 * zoom, 2 * zoom, 5 * zoom);
+          }
         } else if (proc.shape === 'park' || proc.shape === 'hill') {
           if (settings.pixelArtRoads) {
             const propLod = tileW >= 56 ? 'near' : 'far';
@@ -1313,6 +1431,58 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
             ctx.fillRect(sx - bw * 0.7, cy - 4 * zoom, 2 * zoom, 2 * zoom);
             ctx.fillRect(sx + bw * 0.6, cy - 4 * zoom, 2 * zoom, 2 * zoom);
           }
+        } else if (settings.pixelArtRoads) {
+          const bLod = tileW >= 56 ? 'near' : 'far';
+          const baseUnits = tile.height * 0.88 * (proc.heightScale ?? 1) * wingHeightScale;
+          const shapeMult =
+            proc.shape === 'plaza'
+              ? 0.48
+              : proc.shape === 'gable'
+                ? 0.68
+                : proc.shape === 'courtyard'
+                  ? 0.8
+                  : proc.shape === 'warehouse'
+                    ? 0.85
+                    : 1.0;
+          const rawUnits = Math.max(6, Math.min(48, baseUnits * shapeMult));
+          const heightUnits = Math.max(6, Math.min(48, Math.round(rawUnits / 2) * 2));
+          const turfTokens = gang ? getGangTurfVisualTokens(gang) : null;
+          const showTurfFlag = Boolean(
+            gang &&
+            tile.owner !== 'player' &&
+            (showTerritories || poi === 'stash_house' || (tile.col + tile.row) % 5 === 0)
+          );
+          const spr = getPixelBuildingSprite({
+            assetKey: asset.key,
+            shape: proc.shape,
+            zone: tile.zoneType ?? tile.zone,
+            poi,
+            heightUnits,
+            lotScale,
+            variant: tile.variant & 3,
+            timeOfDay,
+            blackout: crisisKind === 'blackout',
+            isPlayerOwned: tile.owner === 'player',
+            upgradeLevel: tile.upgradeLevel,
+            isFront: tile.isFront,
+            isHome: tile.isHome,
+            hasGraffiti: tile.hasGraffiti,
+            gangPrimary: gang?.color ?? null,
+            gangSecondary: turfTokens?.secondary ?? gang?.color ?? null,
+            showTurfFlag,
+            lod: bLod,
+          });
+          const dx0 = Math.round(sx - halfW);
+          const dx1 = Math.round(sx + halfW);
+          const dw = Math.max(1, dx1 - dx0);
+          const dh = Math.max(1, Math.round((tileH * spr.totalH) / spr.baseH));
+          const dy0 = Math.round(sy + tileH - dh);
+          ctx.save();
+          ctx.imageSmoothingEnabled = false;
+          ctx.drawImage(spr.canvas, dx0, dy0, dw, dh);
+          ctx.restore();
+          pixelRoofCrownY = dy0 + (dh * spr.roofCrownPx) / spr.totalH;
+          pixelRoofTopY = dy0 + (dh * spr.roofTopPx) / spr.totalH;
         } else if (proc.shape === 'gable') {
           drawBox(ctx, sx, cy, bw * 0.86, bh * 0.86, h * 0.68, topCol, leftCol, rightCol, roofStroke, 0.9);
           ctx.beginPath();
@@ -1386,6 +1556,8 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
           drawBox(ctx, sx, cy, bw, bh, h, topCol, leftCol, rightCol, roofStroke, tile.owner === 'player' || poi ? 1.15 : 0.75);
         }
 
+        const effH = pixelRoofCrownY !== null ? Math.max(4, cy - pixelRoofCrownY) : h;
+
         // Urban props & detail sprites
         if (zoom >= 0.54 && tile.propKeys) {
           for (const pk of tile.propKeys) {
@@ -1408,57 +1580,82 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
                 ctx.fillRect(sx - bw * 1.0, cy - 4.8 * zoom, 2.6 * zoom, 2.2 * zoom);
               }
             } else if (pk === 'prop_smokestack') {
-              const stackX = sx + bw * 0.4;
-              const stackTop = cy - h - 9 * zoom;
-              ctx.fillStyle = '#3c3636';
-              ctx.fillRect(stackX, stackTop, 2.8 * zoom, 9 * zoom);
-              smokeCoords.push({ sx: sx - camX, cy: cy - camY, h, bw });
+              if (settings.pixelArtRoads) {
+                const sLod = tileW >= 56 ? 'near' : 'far';
+                const spr = getPixelSmokestackSprite(sLod);
+                const sw = Math.max(3, Math.round(6 * zoom));
+                const sh = Math.max(8, Math.round(14.5 * zoom));
+                const stackBaseY = pixelRoofCrownY ?? cy - h;
+                ctx.save();
+                ctx.imageSmoothingEnabled = false;
+                ctx.drawImage(spr, Math.round(sx + bw * 0.25), Math.round(stackBaseY - sh * 0.72), sw, sh);
+                ctx.restore();
+              } else {
+                const stackX = sx + bw * 0.4;
+                const stackTop = cy - h - 9 * zoom;
+                ctx.fillStyle = '#3c3636';
+                ctx.fillRect(stackX, stackTop, 2.8 * zoom, 9 * zoom);
+              }
+              smokeCoords.push({ sx: sx - camX, cy: cy - camY, h: effH, bw });
             } else if (pk === 'prop_shipping_container') {
-              ctx.fillStyle = '#2e5778';
-              ctx.fillRect(sx - bw * 0.8, cy + 0.5 * zoom, 7 * zoom, 3.2 * zoom);
+              if (settings.pixelArtRoads) {
+                const cLod = tileW >= 56 ? 'near' : 'far';
+                const spr = getPixelContainerSprite(Math.abs(tile.col * 3 + tile.row * 7), cLod);
+                const sw = Math.max(6, Math.round(12 * zoom));
+                const sh = Math.max(5, Math.round(9.5 * zoom));
+                ctx.save();
+                ctx.imageSmoothingEnabled = false;
+                ctx.drawImage(spr, Math.round(sx - bw * 0.95), Math.round(cy - sh * 0.55), sw, sh);
+                ctx.restore();
+              } else {
+                ctx.fillStyle = '#2e5778';
+                ctx.fillRect(sx - bw * 0.8, cy + 0.5 * zoom, 7 * zoom, 3.2 * zoom);
+              }
             }
           }
         }
 
         // District & landmark visual accents
         if (zoom >= 0.58 && proc.shape !== 'court' && proc.shape !== 'park') {
-          if (tile.hasGraffiti && gang) {
+          if (!settings.pixelArtRoads && tile.hasGraffiti && gang) {
             ctx.fillStyle = gang.color;
             ctx.fillRect(sx - bw * 0.68, cy - 4.5 * zoom, 3.6 * zoom, 1.8 * zoom);
           }
 
           if (poi === 'barber') {
-            barberCoords.push({ sx: sx - camX, cy: cy - camY, h, bw });
+            barberCoords.push({ sx: sx - camX, cy: cy - camY, h: effH, bw });
           } else if (poi === 'clinic') {
-            ctx.fillStyle = '#e05a5a';
-            ctx.fillRect(sx - 1 * zoom, cy - h - 4 * zoom, 2 * zoom, 4.5 * zoom);
-            ctx.fillRect(sx - 2.3 * zoom, cy - h - 2.8 * zoom, 4.6 * zoom, 2 * zoom);
+            if (!settings.pixelArtRoads) {
+              ctx.fillStyle = '#e05a5a';
+              ctx.fillRect(sx - 1 * zoom, cy - h - 4 * zoom, 2 * zoom, 4.5 * zoom);
+              ctx.fillRect(sx - 2.3 * zoom, cy - h - 2.8 * zoom, 4.6 * zoom, 2 * zoom);
+            }
           } else if (poi === 'precinct' || (policeSweepActive && tile.zone === 'downtown' && tile.variant === 0)) {
-            precinctCoords.push({ sx: sx - camX, cy: cy - camY, h });
+            precinctCoords.push({ sx: sx - camX, cy: cy - camY, h: pixelRoofCrownY !== null ? effH / 1.2 : h });
           }
 
           // Owned property upgrades
           if (tile.owner === 'player') {
-            if (tile.upgradeLevel >= 1) {
+            if (!settings.pixelArtRoads && tile.upgradeLevel >= 1) {
               ctx.fillStyle = '#9aa1ad';
               ctx.fillRect(sx - 2 * zoom, cy - 4 * zoom, 2.8 * zoom, 3.8 * zoom);
             }
             if (tile.upgradeLevel >= 2) {
-              upgradePulseCoords.push({ sx: sx - camX, cy: cy - camY, h, bw });
+              upgradePulseCoords.push({ sx: sx - camX, cy: cy - camY, h: effH, bw });
             }
-            if (tile.upgradeLevel >= 3) {
+            if (!settings.pixelArtRoads && tile.upgradeLevel >= 3) {
               ctx.strokeStyle = '#d8d4c8';
               ctx.lineWidth = 0.9;
               ctx.strokeRect(sx - bw * 0.85, cy - 2 * zoom, bw * 1.7, 2.8 * zoom);
             }
-            if (tile.isFront) {
+            if (!settings.pixelArtRoads && tile.isFront) {
               ctx.fillStyle = '#6fa2d4';
               ctx.fillRect(sx - bw * 0.42, cy - h - 2.2 * zoom, bw * 0.84, 2 * zoom);
             }
           }
 
           if (gang?.cavalryActive) {
-            cavalryCoords.push({ sx: sx - camX, cy: cy - camY, h, bw });
+            cavalryCoords.push({ sx: sx - camX, cy: cy - camY, h: effH, bw });
           }
         }
 
@@ -1471,7 +1668,9 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
           const tagY =
             proc.shape === 'court' || proc.shape === 'park' || proc.shape === 'dock'
               ? sy + halfH - 7 * zoom
-              : cy - h * (proc.shape === 'tower' ? 1.24 : 1.0) - 4 * zoom;
+              : pixelRoofTopY !== null
+                ? pixelRoofTopY - 4 * zoom
+                : cy - h * (proc.shape === 'tower' ? 1.24 : 1.0) - 4 * zoom;
           ctx.fillText(shortTag, sx, tagY);
         }
 
@@ -1484,7 +1683,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
           (tile.zone === 'commercial' || tile.zone === 'hood' || tile.zone === 'projects') &&
           (tile.col * 7 + tile.row * 13) % (crisisKind === 'armageddon' ? 6 : 11) === 0
         ) {
-          fireCoords.push({ sx: sx - camX, cy: cy - camY, h, bw });
+          fireCoords.push({ sx: sx - camX, cy: cy - camY, h: effH, bw });
         }
 
       });
@@ -1695,6 +1894,10 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
         }
 
         // 3. BLIT cached buildings, POIs, props, tags & floating labels
+        ctx.save();
+        if (settings.pixelArtRoads) {
+          ctx.imageSmoothingEnabled = false;
+        }
         ctx.drawImage(
           cache.buildingsCanvas,
           drawX,
@@ -1702,6 +1905,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
           cache.logicalW * cacheZoomScale,
           cache.logicalH * cacheZoomScale
         );
+        ctx.restore();
 
         // 4. Dynamic building overlays (only animated tiles!)
         if (cache.smokeCoords.length > 0) {
