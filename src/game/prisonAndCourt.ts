@@ -1,4 +1,5 @@
 import {
+  CONTRABAND_CATALOG,
   FACIAL_HAIRS,
   NATURAL_HAIR_COLORS,
   NPC_TRAITS,
@@ -8,11 +9,13 @@ import {
   hairPoolForGender,
 } from './data';
 import { createInjury, getPerceptionBonus, trainMuscleState } from './bodyAndEncounters';
-import { createWeaponInstance, getKarmaPrice } from './economy';
+import { createWeaponInstance, getCarryWeapon, getKarmaPrice, rollConflictLethality } from './economy';
 import { generateHeritage, nameFromHeritage } from './heritage';
 import { recordDeath } from './legacy';
 import { canUseTurnAction, clamp, cloneGameState, createRng, formatDate, pick, recordTurnAction, uid } from './utils';
 import type {
+  ContrabandId,
+  ContrabandTrend,
   CrimeType,
   GameState,
   Gender,
@@ -21,6 +24,7 @@ import type {
   NpcTrait,
   PendingTrial,
   PlayerState,
+  PrisonContrabandState,
   PrisonGangId,
   PrisonJobId,
   PrisonState,
@@ -692,12 +696,24 @@ export function executePodInmateAction(
     npc.grudgeScore = clamp(npc.grudgeScore + (win ? 58 : 35), 0, 100);
     npc.grudge = npc.grudgeScore >= 75 ? 'blood' : npc.grudgeScore >= 42 ? 'beef' : 'tension';
     npc.bruises = Math.min(3, npc.bruises + (win ? 3 : 1));
+    const carryMelee = getCarryWeapon(next);
+    const podWep = carryMelee?.kind === 'melee' ? carryMelee : armedWithShank ? p.weapons.find((w) => w.kind === 'melee') ?? null : null;
     npc.hp = clamp(npc.hp - (armedWithShank ? 65 : win ? 40 : 16), 0, 100);
+    const podLethal = win
+      ? rollConflictLethality({
+          weapon: podWep,
+          roundsFired: false,
+          targetHpAfter: npc.hp,
+          context: 'pod_fight',
+          rng,
+        })
+      : { fatal: false, chance: 0 };
+    if (podLethal.fatal) npc.hp = 0;
     p.clout += win ? 14 : 2;
     npc.history.unshift({
       turn: next.turn,
       date: formatDate(next.month, next.timeline_year),
-      note: win ? 'Caught a beatdown in County Pod B.' : 'Ran the fade in County Pod B.',
+      note: npc.hp <= 0 ? 'Killed in a deadly brawl in County Pod B.' : win ? 'Caught a beatdown in County Pod B.' : 'Ran the fade in County Pod B.',
     });
     if (npc.hp <= 0) {
       npc.alive = false;
@@ -994,12 +1010,30 @@ export function executePrisonAction(prev: GameState, action: PrisonActionId): Ga
       mate.grudgeScore = clamp(mate.grudgeScore + (win ? 58 : 35), 0, 100);
       mate.grudge = mate.grudgeScore >= 75 ? 'blood' : mate.grudgeScore >= 42 ? 'beef' : 'tension';
       mate.bruises = Math.min(3, mate.bruises + (win ? 3 : 1));
+      const carryMelee = getCarryWeapon(next);
+      const podWep = carryMelee?.kind === 'melee' ? carryMelee : armedWithShank ? p.weapons.find((w) => w.kind === 'melee') ?? null : null;
       mate.hp = clamp(mate.hp - (armedWithShank ? 65 : win ? 40 : 16), 0, 100);
+      const mateLethal = win
+        ? rollConflictLethality({
+            weapon: podWep,
+            roundsFired: false,
+            targetHpAfter: mate.hp,
+            context: 'pod_fight',
+            rng,
+          })
+        : { fatal: false, chance: 0 };
+      if (mateLethal.fatal) mate.hp = 0;
       mate.lastSeenTurn = next.turn;
       if (mate.hp <= 0) {
         mate.alive = false;
         mate.inPrison = false;
         mate.prisonMonths = 0;
+        mate.married = false;
+        mate.engaged = false;
+        if (p.partnerNpcId === mate.id) p.partnerNpcId = null;
+        if (Array.isArray(pr.podNpcIds)) {
+          pr.podNpcIds = pr.podNpcIds.filter((id) => id !== mate.id);
+        }
         p.kills += 1;
         recordPlayerCrime(p, 'murder');
         pr.solitaryMonths = 3;
@@ -1104,4 +1138,385 @@ export function executePrisonAction(prev: GameState, action: PrisonActionId): Ga
     deltas,
   });
   return next;
+}
+
+// ============================================================
+// Pod B Contraband Market, Cell Stash, Hustles & CO Shakedowns
+// ============================================================
+
+export const CONTRABAND_STASH_CAP = 4;
+
+export type PodHustleId = 'laundry_barber' | 'spades_book' | 'hold_gang_pack';
+
+export function getContrabandCount(map: Partial<Record<ContrabandId, number>> | undefined): number {
+  if (!map) return 0;
+  return CONTRABAND_CATALOG.reduce((sum, item) => sum + Math.max(0, map[item.id] ?? 0), 0);
+}
+
+export function getPocketHeatWeight(c: PrisonContrabandState | undefined): number {
+  if (!c) return 0;
+  let total = 0;
+  for (const def of CONTRABAND_CATALOG) {
+    total += Math.max(0, c.pocket[def.id] ?? 0) * def.heatWeight;
+  }
+  return total;
+}
+
+export function ensurePodContraband(state: GameState, pr: PrisonState): PrisonContrabandState {
+  if (pr.contraband && pr.contraband.lastMarketTurn === state.turn) {
+    return pr.contraband;
+  }
+  const rng = createRng(state.city.seed + state.turn * 107 + pr.monthsLeft * 17 + 31);
+  const marketPrices = {} as Record<ContrabandId, number>;
+  const marketTrend = {} as Record<ContrabandId, ContrabandTrend>;
+  for (const def of CONTRABAND_CATALOG) {
+    const roll = rng();
+    const trend: ContrabandTrend = roll < 0.3 ? 'LOW' : roll > 0.72 ? 'HOT' : 'AVG';
+    const mult =
+      trend === 'LOW' ? 0.65 + rng() * 0.16 : trend === 'HOT' ? 1.32 + rng() * 0.36 : 0.9 + rng() * 0.22;
+    marketPrices[def.id] = Math.max(3, Math.round(def.basePrice * mult));
+    marketTrend[def.id] = trend;
+  }
+  const prev = pr.contraband;
+  pr.contraband = {
+    pocket: prev?.pocket ?? {},
+    stash: prev?.stash ?? {},
+    marketPrices,
+    marketTrend,
+    hustleHeat: clamp((prev?.hustleHeat ?? 0) - 6, 0, 100),
+    lastMarketTurn: state.turn,
+  };
+  return pr.contraband;
+}
+
+export function buyPodContraband(prev: GameState, id: ContrabandId): { state: GameState; ok: boolean; msg: string } {
+  if (!prev.prison) return { state: prev, ok: false, msg: 'Not in County.' };
+  if (prev.prison.solitaryMonths > 0) return { state: prev, ok: false, msg: 'Solitary lockdown — no market access.' };
+  const def = CONTRABAND_CATALOG.find((x) => x.id === id);
+  if (!def) return { state: prev, ok: false, msg: 'Unknown item.' };
+
+  const next = cloneGameState(prev);
+  const pr = next.prison!;
+  const cb = ensurePodContraband(next, pr);
+  const isIron = pr.gangId === 'iron_block';
+  const rawPrice = cb.marketPrices[id];
+  const price = Math.max(3, isIron ? Math.round(rawPrice * 0.88) : rawPrice);
+  if (pr.commissaryBalance < price) return { state: prev, ok: false, msg: `Need $${price} commissary.` };
+  const pocketCount = getContrabandCount(cb.pocket);
+  if (pocketCount >= 8) return { state: prev, ok: false, msg: 'Pocket packed full (8/8) — stash or flip first.' };
+
+  pr.commissaryBalance -= price;
+  cb.pocket[id] = (cb.pocket[id] ?? 0) + 1;
+  cb.hustleHeat = clamp(cb.hustleHeat + Math.max(2, Math.round(def.heatWeight * 0.45)), 0, 100);
+
+  next.feed.unshift({
+    id: uid('f'),
+    turn: next.turn,
+    month: next.month,
+    year: next.timeline_year,
+    category: 'money',
+    location: 'County Pod B',
+    title: `Copped ${def.name}`,
+    body: `Picked up 1× ${def.shortName} (${cb.marketTrend[id]} market)${isIron ? ' with Iron Block discount' : ''}. Stash high-heat stock before CO count.`,
+    deltas: [{ label: `-$${price} comm`, tone: 'neg' }, { label: `+1 ${def.shortName}`, tone: 'gold' }],
+  });
+  syncPrisonState(next);
+  return { state: next, ok: true, msg: `Bought ${def.name} for $${price}.` };
+}
+
+export function sellPodContraband(prev: GameState, id: ContrabandId): { state: GameState; ok: boolean; msg: string } {
+  if (!prev.prison) return { state: prev, ok: false, msg: 'Not in County.' };
+  if (prev.prison.solitaryMonths > 0) return { state: prev, ok: false, msg: 'Solitary lockdown — no flipping.' };
+  const def = CONTRABAND_CATALOG.find((x) => x.id === id);
+  if (!def) return { state: prev, ok: false, msg: 'Unknown item.' };
+  const have = prev.prison.contraband?.pocket[id] ?? 0;
+  if (have <= 0) return { state: prev, ok: false, msg: `No ${def.shortName} in pocket — unstash first.` };
+
+  const next = cloneGameState(prev);
+  const pr = next.prison!;
+  const cb = ensurePodContraband(next, pr);
+  const unitPrice = Math.max(4, Math.round(cb.marketPrices[id] * 1.12)); // slight street flip spread
+  cb.pocket[id] = Math.max(0, (cb.pocket[id] ?? 0) - 1);
+  if (cb.pocket[id] === 0) delete cb.pocket[id];
+  pr.commissaryBalance += unitPrice;
+  cb.hustleHeat = clamp(cb.hustleHeat + Math.max(3, Math.round(def.heatWeight * 0.55)), 0, 100);
+  next.player.clout += cb.marketTrend[id] === 'HOT' ? 3 : 1;
+
+  next.feed.unshift({
+    id: uid('f'),
+    turn: next.turn,
+    month: next.month,
+    year: next.timeline_year,
+    category: 'money',
+    location: 'County Pod B',
+    title: `Flipped ${def.name}`,
+    body: `Slid ${def.shortName} across the rec table on a ${cb.marketTrend[id]} market.`,
+    deltas: [{ label: `+$${unitPrice} comm`, tone: 'pos' }, { label: '+heat', tone: 'heat' }],
+  });
+  syncPrisonState(next);
+  return { state: next, ok: true, msg: `Flipped ${def.shortName} for $${unitPrice}.` };
+}
+
+export function stashPodContraband(prev: GameState, id: ContrabandId): { state: GameState; ok: boolean; msg: string } {
+  if (!prev.prison) return { state: prev, ok: false, msg: 'Not in County.' };
+  const def = CONTRABAND_CATALOG.find((x) => x.id === id);
+  if (!def) return { state: prev, ok: false, msg: 'Unknown item.' };
+  const have = prev.prison.contraband?.pocket[id] ?? 0;
+  if (have <= 0) return { state: prev, ok: false, msg: `No ${def.shortName} in pocket.` };
+  if (getContrabandCount(prev.prison.contraband?.stash) >= CONTRABAND_STASH_CAP) {
+    return { state: prev, ok: false, msg: `Cell floorboard stash is full (${CONTRABAND_STASH_CAP}/${CONTRABAND_STASH_CAP}).` };
+  }
+
+  const next = cloneGameState(prev);
+  const cb = ensurePodContraband(next, next.prison!);
+  cb.pocket[id] = Math.max(0, (cb.pocket[id] ?? 0) - 1);
+  if (cb.pocket[id] === 0) delete cb.pocket[id];
+  cb.stash[id] = (cb.stash[id] ?? 0) + 1;
+  syncPrisonState(next);
+  return { state: next, ok: true, msg: `Tucked ${def.shortName} under the loose floorboard.` };
+}
+
+export function unstashPodContraband(prev: GameState, id: ContrabandId): { state: GameState; ok: boolean; msg: string } {
+  if (!prev.prison) return { state: prev, ok: false, msg: 'Not in County.' };
+  const def = CONTRABAND_CATALOG.find((x) => x.id === id);
+  if (!def) return { state: prev, ok: false, msg: 'Unknown item.' };
+  const have = prev.prison.contraband?.stash[id] ?? 0;
+  if (have <= 0) return { state: prev, ok: false, msg: `No ${def.shortName} stashed.` };
+
+  const next = cloneGameState(prev);
+  const cb = ensurePodContraband(next, next.prison!);
+  cb.stash[id] = Math.max(0, (cb.stash[id] ?? 0) - 1);
+  if (cb.stash[id] === 0) delete cb.stash[id];
+  cb.pocket[id] = (cb.pocket[id] ?? 0) + 1;
+  syncPrisonState(next);
+  return { state: next, ok: true, msg: `Pulled ${def.shortName} into pocket.` };
+}
+
+export function useSmuggledBladeAsWeapon(prev: GameState): { state: GameState; ok: boolean; msg: string } {
+  if (!prev.prison) return { state: prev, ok: false, msg: 'Not in County.' };
+  const have = prev.prison.contraband?.pocket.blade ?? 0;
+  if (have <= 0) return { state: prev, ok: false, msg: 'No Smuggled Blade in pocket.' };
+
+  const next = cloneGameState(prev);
+  const pr = next.prison!;
+  const cb = ensurePodContraband(next, pr);
+  cb.pocket.blade = Math.max(0, (cb.pocket.blade ?? 0) - 1);
+  if (cb.pocket.blade === 0) delete cb.pocket.blade;
+
+  const inst = createWeaponInstance('box_cutter', 'loot');
+  if (inst) {
+    next.player.weapons.push(inst);
+    next.player.carryWeaponId = inst.id;
+  }
+  pr.hasShank = true;
+  next.feed.unshift({
+    id: uid('f'),
+    turn: next.turn,
+    month: next.month,
+    year: next.timeline_year,
+    category: 'law',
+    location: 'County Pod B',
+    title: 'Equipped Taped Box Cutter',
+    body: 'Taped the smuggled blade handle tight and tucked it in your bunk sleeve. Ready to pass or fight.',
+    deltas: [{ label: '+box cutter', tone: 'gold' }, { label: 'dmg 18', tone: 'heat' }],
+  });
+  syncPrisonState(next);
+  return { state: next, ok: true, msg: 'Equipped Taped Box Cutter.' };
+}
+
+export function tradeContrabandToInmate(
+  prev: GameState,
+  npcId: string,
+  id: ContrabandId
+): { state: GameState; ok: boolean; msg: string } {
+  if (!prev.prison) return { state: prev, ok: false, msg: 'Not in County.' };
+  if (prev.prison.solitaryMonths > 0) return { state: prev, ok: false, msg: 'Solitary lockdown.' };
+  const def = CONTRABAND_CATALOG.find((x) => x.id === id);
+  const npcSrc = prev.npcs.find((n) => n.id === npcId && n.alive && n.inPrison);
+  if (!def || !npcSrc) return { state: prev, ok: false, msg: 'Inmate unavailable.' };
+  const have = prev.prison.contraband?.pocket[id] ?? 0;
+  if (have <= 0) return { state: prev, ok: false, msg: `No ${def.shortName} in pocket.` };
+
+  const next = cloneGameState(prev);
+  const pr = next.prison!;
+  const cb = ensurePodContraband(next, pr);
+  const npc = next.npcs.find((n) => n.id === npcId)!;
+  cb.pocket[id] = Math.max(0, (cb.pocket[id] ?? 0) - 1);
+  if (cb.pocket[id] === 0) delete cb.pocket[id];
+
+  const cash = Math.max(4, Math.round(cb.marketPrices[id] * 0.9));
+  const bondGain = Math.min(20, 6 + Math.round(def.basePrice * 0.25));
+  pr.commissaryBalance += cash;
+  npc.bond = clamp(npc.bond + bondGain, -100, 100);
+  if (pr.cellmateNpcId === npc.id) pr.cellmateBond = npc.bond;
+
+  next.feed.unshift({
+    id: uid('f'),
+    turn: next.turn,
+    month: next.month,
+    year: next.timeline_year,
+    category: 'social',
+    location: 'County Pod B',
+    title: `Hooked Up ${npc.name} (${def.shortName})`,
+    body: `Slid ${def.shortName} under the tray — ${npc.name} tossed $${cash} commissary and remembered the favor.`,
+    speakerId: npc.id,
+    speakerName: npc.name,
+    deltas: [{ label: `+$${cash} comm`, tone: 'pos' }, { label: `+${bondGain} bond`, tone: 'blue' }],
+  });
+  syncPrisonState(next);
+  return { state: next, ok: true, msg: `Traded ${def.shortName} to ${npc.name} (+$${cash}, +${bondGain} bond).` };
+}
+
+export function executePodHustle(prev: GameState, hustle: PodHustleId): { state: GameState; ok: boolean; msg: string } {
+  if (!prev.prison) return { state: prev, ok: false, msg: 'Not in County.' };
+  if (prev.prison.solitaryMonths > 0) return { state: prev, ok: false, msg: 'Locked in Solitary.' };
+  const cdKey = `prison:hustle:${hustle}`;
+  if (!canUseTurnAction(prev, cdKey, 1)) return { state: prev, ok: false, msg: 'Already ran that hustle this month.' };
+
+  const next = cloneGameState(prev);
+  const pr = next.prison!;
+  const cb = ensurePodContraband(next, pr);
+  recordTurnAction(next, cdKey);
+  const rng = createRng(next.city.seed + next.turn * 73 + hustle.length * 29 + Math.floor(Math.random() * 999));
+
+  if (hustle === 'laundry_barber') {
+    const pay = 14 + Math.floor(rng() * 14);
+    pr.commissaryBalance += pay;
+    pr.goodBehavior = clamp(pr.goodBehavior + 4, 0, 100);
+    cb.hustleHeat = clamp(cb.hustleHeat + 2, 0, 100);
+    next.feed.unshift({
+      id: uid('f'),
+      turn: next.turn,
+      month: next.month,
+      year: next.timeline_year,
+      category: 'money',
+      location: 'County Pod B',
+      title: 'Laundry & Lineup Side Hustle',
+      body: 'Pressed creased jumpers and lined up fades after dinner tray for quiet commissary stamps.',
+      deltas: [{ label: `+$${pay} comm`, tone: 'pos' }, { label: '+4 beh', tone: 'blue' }],
+    });
+    syncPrisonState(next);
+    return { state: next, ok: true, msg: `Earned $${pay} commissary.` };
+  }
+
+  if (hustle === 'spades_book') {
+    const win = rng() < 0.68;
+    const delta = win ? 24 + Math.floor(rng() * 24) : -Math.min(pr.commissaryBalance, 18);
+    pr.commissaryBalance = Math.max(0, pr.commissaryBalance + delta);
+    cb.hustleHeat = clamp(cb.hustleHeat + 14, 0, 100);
+    next.player.clout += win ? 6 : 0;
+    next.feed.unshift({
+      id: uid('f'),
+      turn: next.turn,
+      month: next.month,
+      year: next.timeline_year,
+      category: 'money',
+      location: 'County Dayroom',
+      title: win ? 'Ran the Spades Book' : 'Spades Table Soured',
+      body: win
+        ? 'Took rake on four straight tables before the tower CO even looked down.'
+        : 'Shorted a payout on a tie-breaker and ate the difference to keep the pod calm.',
+      deltas: [
+        { label: `${delta >= 0 ? '+' : ''}$${delta} comm`, tone: delta >= 0 ? 'pos' : 'neg' },
+        { label: '+14 pod heat', tone: 'heat' },
+      ],
+    });
+    syncPrisonState(next);
+    return { state: next, ok: true, msg: win ? `Booked +$${delta} at the card table.` : `Lost $${Math.abs(delta)} at cards.` };
+  }
+
+  // hold_gang_pack: high reward, high shakedown heat
+  const pay = pr.gangId !== 'none' ? 42 + Math.floor(rng() * 26) : 30 + Math.floor(rng() * 20);
+  pr.commissaryBalance += pay;
+  cb.hustleHeat = clamp(cb.hustleHeat + 26, 0, 100);
+  next.player.clout += 10;
+  // Often slips a free bonus pack in pocket
+  if (rng() < 0.45 && getContrabandCount(cb.pocket) < 8) {
+    cb.pocket.cigs = (cb.pocket.cigs ?? 0) + 1;
+  }
+  next.feed.unshift({
+    id: uid('f'),
+    turn: next.turn,
+    month: next.month,
+    year: next.timeline_year,
+    category: 'gang',
+    location: 'County Pod B',
+    title: 'Held Gang Pack Overnight',
+    body: 'Tucked a wrapped pod drop behind your mattress till morning count cleared.',
+    deltas: [{ label: `+$${pay} comm`, tone: 'gold' }, { label: '+10 clout', tone: 'purple' }, { label: '+26 pod heat', tone: 'heat' }],
+  });
+  syncPrisonState(next);
+  return { state: next, ok: true, msg: `Held pack for +$${pay} commissary (+26 heat).` };
+}
+
+export function tickPodShakedown(
+  state: GameState,
+  rng: () => number,
+  addFeed: (entry: Omit<GameState['feed'][number], 'id' | 'turn' | 'month' | 'year'>) => void
+): boolean {
+  const pr = state.prison;
+  if (!pr || pr.monthsLeft <= 0) return false;
+  const cb = ensurePodContraband(state, pr);
+  const pocketHeat = getPocketHeatWeight(cb);
+  const hasAny = getContrabandCount(cb.pocket) > 0 || getContrabandCount(cb.stash) > 0;
+  if (!hasAny && cb.hustleHeat < 20) return false;
+
+  const isEast = pr.gangId === 'east_pod';
+  const isIron = pr.gangId === 'iron_block';
+  const baseRisk =
+    (pocketHeat * 0.0085) +
+    (cb.hustleHeat * 0.0035) +
+    (getContrabandCount(cb.stash) > 0 ? 0.02 : 0) -
+    (isEast ? 0.07 : 0) -
+    (isIron ? 0.05 : 0);
+  const risk = clamp(baseRisk, 0.02, 0.62);
+
+  if (rng() >= risk) return false;
+
+  // CO Shakedown hits!
+  const seizedPocket = getContrabandCount(cb.pocket);
+  const hadSevere = Boolean(cb.pocket.burner || cb.pocket.blade || cb.pocket.pills);
+  cb.pocket = {};
+
+  let stashHit = false;
+  const stashCount = getContrabandCount(cb.stash);
+  if (stashCount > 0 && (cb.hustleHeat >= 50 || rng() < 0.25)) {
+    cb.stash = {};
+    stashHit = true;
+  }
+
+  cb.hustleHeat = clamp(cb.hustleHeat - 35, 0, 100);
+  pr.goodBehavior = clamp(pr.goodBehavior - (hadSevere || stashHit ? 22 : 12), 0, 100);
+  if (hadSevere || stashHit) {
+    pr.solitaryMonths = Math.max(pr.solitaryMonths, 2);
+    addPrisonTime(pr, state.player, 2);
+  } else if (seizedPocket > 0) {
+    pr.solitaryMonths = Math.max(pr.solitaryMonths, 1);
+  }
+
+  if (seizedPocket === 0 && !stashHit) {
+    addFeed({
+      category: 'law',
+      location: 'County Pod B',
+      title: 'CO Shakedown — Stash Held!',
+      body: 'Guards tossed your mattress and boots before morning chow, but your loose floorboard stayed undetected.',
+      deltas: [{ label: 'stash safe', tone: 'pos' }],
+    });
+    return false;
+  }
+
+  addFeed({
+    category: 'law',
+    location: 'County Pod B',
+    title: hadSevere || stashHit ? 'Busted in CO Shakedown!' : 'Pod Shakedown Sweep',
+    body: stashHit
+      ? `Flashlights flipped your bunk AND pried the loose floorboard. Seized all ${seizedPocket + stashCount} contraband item(s).`
+      : `COs patted down the cell block and bagged ${seizedPocket} pocket item(s)${stashCount > 0 ? ' — floorboard stash stayed hidden!' : '.'}`,
+    deltas: [
+      { label: `-${seizedPocket + (stashHit ? stashCount : 0)} items`, tone: 'neg' },
+      { label: `${pr.solitaryMonths}m solitary`, tone: 'heat' },
+      ...(hadSevere || stashHit ? [{ label: '+2m sentence', tone: 'neg' as const }] : []),
+    ],
+  });
+  return true;
 }

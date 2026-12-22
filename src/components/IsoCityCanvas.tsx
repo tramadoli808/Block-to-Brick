@@ -5,6 +5,32 @@ import { getTile } from '../game/cityGenerator';
 import { GRID_SIZE } from '../game/data';
 import { drawPixelSkybox, drawTimeOfDayTint } from '../game/pixelSkybox';
 import {
+  PIXEL_BRIDGE_EXTRA_H,
+  PIXEL_BRIDGE_FAR_EXTRA_H,
+  PIXEL_ROAD_FAR_H,
+  PIXEL_ROAD_NEAR_H,
+  getPixelRoadSprite,
+} from '../game/pixelRoadSprites';
+import {
+  PIXEL_DOCK_FAR_EXTRA_H,
+  PIXEL_DOCK_NEAR_EXTRA_H,
+  getPixelDockSprite,
+  getPixelWaterSprite,
+} from '../game/pixelWaterSprites';
+import {
+  PIXEL_HILL_FAR_H,
+  PIXEL_HILL_NEAR_H,
+  PIXEL_TREE_FAR_H,
+  PIXEL_TREE_NEAR_H,
+  PIXEL_VACANT_PROP_FAR_H,
+  PIXEL_VACANT_PROP_NEAR_H,
+  getPixelHillSprite,
+  getPixelLandGroundSprite,
+  getPixelMiniTreeSprite,
+  getPixelTreeClusterSprite,
+  getPixelVacantPropSprite,
+} from '../game/pixelLandSprites';
+import {
   buildTerritorySignature,
   computeTerritoryOverlay,
   type TerritoryOverlayData,
@@ -468,7 +494,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
 
       const zoomKey = Math.round(zoom * 100);
       const activeCrisisKey = crisisKind ?? 'none';
-      const baseKey = `${dpr}:${timeOfDay}:${activeCrisisKey}:${showTerritories ? 1 : 0}:${settings.ambientTraffic}:${settings.colorBlindPatterns ? 1 : 0}:${selectedTileId ?? ''}:${policeSweepActive ? 1 : 0}:${player.tileCol},${player.tileRow},${player.prisonMonths > 0 ? 1 : 0}:${territoryOverlay.signature}:${tileVisualHash}:${memorialKey}:${districts.length}:${pendingAmbush?.tileId ?? ''}`;
+      const baseKey = `${dpr}:${timeOfDay}:${activeCrisisKey}:${showTerritories ? 1 : 0}:${settings.ambientTraffic}:${settings.colorBlindPatterns ? 1 : 0}:${settings.pixelArtRoads ? 1 : 0}:${selectedTileId ?? ''}:${policeSweepActive ? 1 : 0}:${player.tileCol},${player.tileRow},${player.prisonMonths > 0 ? 1 : 0}:${territoryOverlay.signature}:${tileVisualHash}:${memorialKey}:${districts.length}:${pendingAmbush?.tileId ?? ''}`;
       const cacheKey = `${zoomKey}:${baseKey}`;
 
       let cache = staticCacheRef.current;
@@ -595,11 +621,46 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
         ctx.closePath();
 
         if (tile.isWater && !tile.bridgeOverWater) {
-          ctx.fillStyle = proc.topColor;
-          ctx.fill();
-          ctx.strokeStyle = proc.strokeColor;
-          ctx.lineWidth = 0.7;
-          ctx.stroke();
+          if (settings.pixelArtRoads) {
+            const leftW = getTile(tiles, tile.col - 1, tile.row, gridSize)?.isWater ?? false;
+            const rightW = getTile(tiles, tile.col + 1, tile.row, gridSize)?.isWater ?? false;
+            const upW = getTile(tiles, tile.col, tile.row - 1, gridSize)?.isWater ?? false;
+            const downW = getTile(tiles, tile.col, tile.row + 1, gridSize)?.isWater ?? false;
+            const variant = Math.abs(tile.col * 11 + tile.row * 17) & 7;
+            const waterLod = tileW >= 56 ? 'near' : 'far';
+            const waterKind =
+              tile.assetKey === 'env_park_pond'
+                ? 'pond'
+                : tile.assetKey === 'env_water_lake'
+                  ? 'lake'
+                  : 'river';
+            const sprite = getPixelWaterSprite({
+              waterKind,
+              mask: { left: leftW, right: rightW, up: upW, down: downW },
+              variant,
+              lod: waterLod,
+            });
+            const dx0 = Math.round(sx - halfW);
+            const dy0 = Math.round(sy);
+            const dx1 = Math.round(sx + halfW);
+            const dy1 = Math.round(sy + tileH);
+            ctx.save();
+            ctx.imageSmoothingEnabled = false;
+            ctx.drawImage(
+              sprite,
+              dx0,
+              dy0,
+              Math.max(1, dx1 - dx0),
+              Math.max(1, dy1 - dy0)
+            );
+            ctx.restore();
+          } else {
+            ctx.fillStyle = proc.topColor;
+            ctx.fill();
+            ctx.strokeStyle = proc.strokeColor;
+            ctx.lineWidth = 0.7;
+            ctx.stroke();
+          }
 
           // Record water tile for lightweight dynamic shimmer pass
           waterCoords.push({ col: tile.col, row: tile.row });
@@ -617,8 +678,31 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
           }
         } else if (tile.bridgeOverWater) {
           // Underlying water first
-          ctx.fillStyle = '#0d2130';
-          ctx.fill();
+          if (settings.pixelArtRoads) {
+            const leftW = getTile(tiles, tile.col - 1, tile.row, gridSize)?.isWater ?? false;
+            const rightW = getTile(tiles, tile.col + 1, tile.row, gridSize)?.isWater ?? false;
+            const upW = getTile(tiles, tile.col, tile.row - 1, gridSize)?.isWater ?? false;
+            const downW = getTile(tiles, tile.col, tile.row + 1, gridSize)?.isWater ?? false;
+            const waterLod = tileW >= 56 ? 'near' : 'far';
+            const sprite = getPixelWaterSprite({
+              waterKind: 'river',
+              mask: { left: leftW, right: rightW, up: upW, down: downW },
+              variant: Math.abs(tile.col * 11 + tile.row * 17) & 7,
+              underBridge: true,
+              lod: waterLod,
+            });
+            const dx0 = Math.round(sx - halfW);
+            const dy0 = Math.round(sy);
+            const dx1 = Math.round(sx + halfW);
+            const dy1 = Math.round(sy + tileH);
+            ctx.save();
+            ctx.imageSmoothingEnabled = false;
+            ctx.drawImage(sprite, dx0, dy0, Math.max(1, dx1 - dx0), Math.max(1, dy1 - dy0));
+            ctx.restore();
+          } else {
+            ctx.fillStyle = '#0d2130';
+            ctx.fill();
+          }
 
           // Elevated bridge deck
           const lift = 3 * zoom;
@@ -628,36 +712,69 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
           ctx.lineTo(sx, sy + tileH - lift);
           ctx.lineTo(sx - halfW, sy + halfH - lift);
           ctx.closePath();
-          ctx.fillStyle = proc.topColor;
-          ctx.fill();
-          ctx.strokeStyle = isSelected ? '#ecebe4' : proc.strokeColor;
-          ctx.lineWidth = isSelected ? 1.6 : 1.0;
-          ctx.stroke();
-
-          // Bridge deck yellow center stripe along connected road axis
-          const nRow =
-            getTile(tiles, tile.col - 1, tile.row, gridSize)?.isRoad ||
-            getTile(tiles, tile.col + 1, tile.row, gridSize)?.isRoad;
-          ctx.strokeStyle = 'rgba(200, 150, 62, 0.72)';
-          ctx.lineWidth = Math.max(1, 1.3 * zoom);
-          ctx.setLineDash([3 * zoom, 3 * zoom]);
-          ctx.beginPath();
-          if (nRow) {
-            ctx.moveTo(sx - halfW * 0.48, sy + halfH * 0.52 - lift);
-            ctx.lineTo(sx + halfW * 0.48, sy + halfH * 1.48 - lift);
+          const usePixelRoads = Boolean(settings.pixelArtRoads);
+          if (usePixelRoads) {
+            const leftR = getTile(tiles, tile.col - 1, tile.row, gridSize)?.isRoad ?? false;
+            const rightR = getTile(tiles, tile.col + 1, tile.row, gridSize)?.isRoad ?? false;
+            const upR = getTile(tiles, tile.col, tile.row - 1, gridSize)?.isRoad ?? false;
+            const downR = getTile(tiles, tile.col, tile.row + 1, gridSize)?.isRoad ?? false;
+            const variant = Math.abs(tile.col * 7 + tile.row * 13) & 7;
+            const roadLod = tileW >= 56 ? 'near' : 'far';
+            const sprite = getPixelRoadSprite({
+              roadType: tile.roadType ?? 'arterial',
+              mask: { left: leftR, right: rightR, up: upR, down: downR },
+              variant,
+              bridge: true,
+              lod: roadLod,
+            });
+            const baseSprH = roadLod === 'near' ? PIXEL_ROAD_NEAR_H : PIXEL_ROAD_FAR_H;
+            const extraSprH = roadLod === 'near' ? PIXEL_BRIDGE_EXTRA_H : PIXEL_BRIDGE_FAR_EXTRA_H;
+            const dx0 = Math.round(sx - halfW);
+            const dy0 = Math.round(sy - lift);
+            const dx1 = Math.round(sx + halfW);
+            const dw = Math.max(1, dx1 - dx0);
+            const dh = Math.max(1, Math.round((tileH * (baseSprH + extraSprH)) / baseSprH));
+            ctx.save();
+            ctx.imageSmoothingEnabled = false;
+            ctx.drawImage(sprite, dx0, dy0, dw, dh);
+            ctx.restore();
+            if (isSelected) {
+              ctx.beginPath();
+              ctx.moveTo(sx, sy - lift);
+              ctx.lineTo(sx + halfW, sy + halfH - lift);
+              ctx.lineTo(sx, sy + tileH - lift);
+              ctx.lineTo(sx - halfW, sy + halfH - lift);
+              ctx.closePath();
+              ctx.strokeStyle = '#ecebe4';
+              ctx.lineWidth = 1.6;
+              ctx.stroke();
+            }
           } else {
-            ctx.moveTo(sx + halfW * 0.48, sy + halfH * 0.52 - lift);
-            ctx.lineTo(sx - halfW * 0.48, sy + halfH * 1.48 - lift);
-          }
-          ctx.stroke();
-          ctx.setLineDash([]);
-        } else if (tile.isRoad) {
-          ctx.fillStyle = proc.groundColor;
-          ctx.fill();
-          ctx.strokeStyle = proc.strokeColor;
-          ctx.lineWidth = tile.roadType === 'arterial' ? 0.9 : 0.65;
-          ctx.stroke();
+            ctx.fillStyle = proc.topColor;
+            ctx.fill();
+            ctx.strokeStyle = isSelected ? '#ecebe4' : proc.strokeColor;
+            ctx.lineWidth = isSelected ? 1.6 : 1.0;
+            ctx.stroke();
 
+            // Bridge deck yellow center stripe along connected road axis
+            const nRow =
+              getTile(tiles, tile.col - 1, tile.row, gridSize)?.isRoad ||
+              getTile(tiles, tile.col + 1, tile.row, gridSize)?.isRoad;
+            ctx.strokeStyle = 'rgba(200, 150, 62, 0.72)';
+            ctx.lineWidth = Math.max(1, 1.3 * zoom);
+            ctx.setLineDash([3 * zoom, 3 * zoom]);
+            ctx.beginPath();
+            if (nRow) {
+              ctx.moveTo(sx - halfW * 0.48, sy + halfH * 0.52 - lift);
+              ctx.lineTo(sx + halfW * 0.48, sy + halfH * 1.48 - lift);
+            } else {
+              ctx.moveTo(sx + halfW * 0.48, sy + halfH * 0.52 - lift);
+              ctx.lineTo(sx - halfW * 0.48, sy + halfH * 1.48 - lift);
+            }
+            ctx.stroke();
+            ctx.setLineDash([]);
+          }
+        } else if (tile.isRoad) {
           const leftR = getTile(tiles, tile.col - 1, tile.row, gridSize)?.isRoad ?? false;
           const rightR = getTile(tiles, tile.col + 1, tile.row, gridSize)?.isRoad ?? false;
           const upR = getTile(tiles, tile.col, tile.row - 1, gridSize)?.isRoad ?? false;
@@ -665,48 +782,79 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
           const hasColAxis = leftR || rightR;
           const hasRowAxis = upR || downR;
 
-          if (tile.roadType === 'footpath') {
-            ctx.fillStyle = 'rgba(140, 160, 142, 0.35)';
-            ctx.beginPath();
-            ctx.arc(sx, sy + halfH, 1.5 * zoom, 0, Math.PI * 2);
-            ctx.arc(sx - 5 * zoom, sy + halfH - 2 * zoom, 1.1 * zoom, 0, Math.PI * 2);
-            ctx.arc(sx + 5 * zoom, sy + halfH + 2 * zoom, 1.1 * zoom, 0, Math.PI * 2);
-            ctx.fill();
-          } else if (hasColAxis && hasRowAxis) {
-            // Intersection crosswalk accents
-            ctx.strokeStyle =
-              tile.roadType === 'arterial'
-                ? 'rgba(232, 226, 210, 0.35)'
-                : 'rgba(216, 212, 200, 0.2)';
-            ctx.lineWidth = Math.max(0.8, 1.1 * zoom);
-            for (let i = -1; i <= 1; i++) {
-              const off = i * 4.2 * zoom;
-              ctx.beginPath();
-              ctx.moveTo(sx - 6 * zoom + off, sy + halfH - 3 * zoom);
-              ctx.lineTo(sx - 2 * zoom + off, sy + halfH - 1 * zoom);
-              ctx.stroke();
-            }
-          } else {
-            ctx.strokeStyle =
-              tile.roadType === 'arterial'
-                ? 'rgba(200, 150, 62, 0.58)'
-                : tile.roadType === 'alley'
-                  ? 'rgba(92, 88, 102, 0.42)'
-                  : 'rgba(160, 156, 168, 0.35)';
-            ctx.lineWidth = Math.max(0.8, (tile.roadType === 'arterial' ? 1.4 : 1.0) * zoom);
-            ctx.setLineDash(
-              tile.roadType === 'arterial' ? [4 * zoom, 3 * zoom] : [3 * zoom, 4 * zoom]
+          if (settings.pixelArtRoads) {
+            const variant = Math.abs(tile.col * 7 + tile.row * 13) & 7;
+            const roadLod = tileW >= 56 ? 'near' : 'far';
+            const sprite = getPixelRoadSprite({
+              roadType: tile.roadType ?? 'street',
+              mask: { left: leftR, right: rightR, up: upR, down: downR },
+              variant,
+              lod: roadLod,
+            });
+            const dx0 = Math.round(sx - halfW);
+            const dy0 = Math.round(sy);
+            const dx1 = Math.round(sx + halfW);
+            const dy1 = Math.round(sy + tileH);
+            ctx.save();
+            ctx.imageSmoothingEnabled = false;
+            ctx.drawImage(
+              sprite,
+              dx0,
+              dy0,
+              Math.max(1, dx1 - dx0),
+              Math.max(1, dy1 - dy0)
             );
-            ctx.beginPath();
-            if (hasColAxis) {
-              ctx.moveTo(sx - halfW * 0.48, sy + halfH * 0.52);
-              ctx.lineTo(sx + halfW * 0.48, sy + halfH * 1.48);
-            } else {
-              ctx.moveTo(sx + halfW * 0.48, sy + halfH * 0.52);
-              ctx.lineTo(sx - halfW * 0.48, sy + halfH * 1.48);
-            }
+            ctx.restore();
+          } else {
+            ctx.fillStyle = proc.groundColor;
+            ctx.fill();
+            ctx.strokeStyle = proc.strokeColor;
+            ctx.lineWidth = tile.roadType === 'arterial' ? 0.9 : 0.65;
             ctx.stroke();
-            ctx.setLineDash([]);
+
+            if (tile.roadType === 'footpath') {
+              ctx.fillStyle = 'rgba(140, 160, 142, 0.35)';
+              ctx.beginPath();
+              ctx.arc(sx, sy + halfH, 1.5 * zoom, 0, Math.PI * 2);
+              ctx.arc(sx - 5 * zoom, sy + halfH - 2 * zoom, 1.1 * zoom, 0, Math.PI * 2);
+              ctx.arc(sx + 5 * zoom, sy + halfH + 2 * zoom, 1.1 * zoom, 0, Math.PI * 2);
+              ctx.fill();
+            } else if (hasColAxis && hasRowAxis) {
+              // Intersection crosswalk accents
+              ctx.strokeStyle =
+                tile.roadType === 'arterial'
+                  ? 'rgba(232, 226, 210, 0.35)'
+                  : 'rgba(216, 212, 200, 0.2)';
+              ctx.lineWidth = Math.max(0.8, 1.1 * zoom);
+              for (let i = -1; i <= 1; i++) {
+                const off = i * 4.2 * zoom;
+                ctx.beginPath();
+                ctx.moveTo(sx - 6 * zoom + off, sy + halfH - 3 * zoom);
+                ctx.lineTo(sx - 2 * zoom + off, sy + halfH - 1 * zoom);
+                ctx.stroke();
+              }
+            } else {
+              ctx.strokeStyle =
+                tile.roadType === 'arterial'
+                  ? 'rgba(200, 150, 62, 0.58)'
+                  : tile.roadType === 'alley'
+                    ? 'rgba(92, 88, 102, 0.42)'
+                    : 'rgba(160, 156, 168, 0.35)';
+              ctx.lineWidth = Math.max(0.8, (tile.roadType === 'arterial' ? 1.4 : 1.0) * zoom);
+              ctx.setLineDash(
+                tile.roadType === 'arterial' ? [4 * zoom, 3 * zoom] : [3 * zoom, 4 * zoom]
+              );
+              ctx.beginPath();
+              if (hasColAxis) {
+                ctx.moveTo(sx - halfW * 0.48, sy + halfH * 0.52);
+                ctx.lineTo(sx + halfW * 0.48, sy + halfH * 1.48);
+              } else {
+                ctx.moveTo(sx + halfW * 0.48, sy + halfH * 0.52);
+                ctx.lineTo(sx - halfW * 0.48, sy + halfH * 1.48);
+              }
+              ctx.stroke();
+              ctx.setLineDash([]);
+            }
           }
 
           // Streetlamp soft night glow (suppressed completely during Blackout crisis)
@@ -756,44 +904,81 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
             ctx.stroke();
           }
         } else {
-          // Non-road land / lot tile
-          ctx.fillStyle = proc.baseColor;
-          ctx.fill();
+          const isPixelLand =
+            Boolean(settings.pixelArtRoads) &&
+            !customImg &&
+            (tile.assetKey === 'env_park_trees' ||
+              tile.assetKey === 'env_park_lot' ||
+              tile.assetKey === 'env_greenbelt_hill' ||
+              proc.shape === 'park' ||
+              proc.shape === 'hill');
 
-          // Inner recessed parcel pad (merged visually if sharing lotId)
-          const sameLotLeft = Boolean(
-            tile.lotId && getTile(tiles, tile.col - 1, tile.row, gridSize)?.lotId === tile.lotId
-          );
-          const sameLotRight = Boolean(
-            tile.lotId && getTile(tiles, tile.col + 1, tile.row, gridSize)?.lotId === tile.lotId
-          );
-          const sameLotUp = Boolean(
-            tile.lotId && getTile(tiles, tile.col, tile.row - 1, gridSize)?.lotId === tile.lotId
-          );
-          const sameLotDown = Boolean(
-            tile.lotId && getTile(tiles, tile.col, tile.row + 1, gridSize)?.lotId === tile.lotId
-          );
+          if (isPixelLand) {
+            const landKind =
+              tile.assetKey === 'env_park_lot'
+                ? 'vacant'
+                : proc.shape === 'hill' || tile.assetKey === 'env_greenbelt_hill'
+                  ? 'hill'
+                  : 'park';
+            const leftRoad = getTile(tiles, tile.col - 1, tile.row, gridSize)?.isRoad ?? false;
+            const rightRoad = getTile(tiles, tile.col + 1, tile.row, gridSize)?.isRoad ?? false;
+            const upRoad = getTile(tiles, tile.col, tile.row - 1, gridSize)?.isRoad ?? false;
+            const downRoad = getTile(tiles, tile.col, tile.row + 1, gridSize)?.isRoad ?? false;
+            const landLod = tileW >= 56 ? 'near' : 'far';
+            const sprite = getPixelLandGroundSprite({
+              kind: landKind,
+              roadMask: { left: leftRoad, right: rightRoad, up: upRoad, down: downRoad },
+              variant: Math.abs(tile.col * 13 + tile.row * 7) & 7,
+              lod: landLod,
+            });
+            const dx0 = Math.round(sx - halfW);
+            const dy0 = Math.round(sy);
+            const dx1 = Math.round(sx + halfW);
+            const dy1 = Math.round(sy + tileH);
+            ctx.save();
+            ctx.imageSmoothingEnabled = false;
+            ctx.drawImage(sprite, dx0, dy0, Math.max(1, dx1 - dx0), Math.max(1, dy1 - dy0));
+            ctx.restore();
+          } else {
+            // Non-road land / lot tile
+            ctx.fillStyle = proc.baseColor;
+            ctx.fill();
 
-          const padX = sameLotLeft || sameLotRight ? 1.5 * zoom : 4 * zoom;
-          const padY = sameLotUp || sameLotDown ? 0.8 * zoom : 2 * zoom;
-          ctx.beginPath();
-          ctx.moveTo(sx, sy + padY);
-          ctx.lineTo(sx + halfW - padX, sy + halfH);
-          ctx.lineTo(sx, sy + tileH - padY);
-          ctx.lineTo(sx - halfW + padX, sy + halfH);
-          ctx.closePath();
-          ctx.fillStyle = proc.groundColor;
-          ctx.fill();
-
-          // Custom ground sprite override if asset pack defines an env/floor image
-          if (customImg && asset.category === 'env') {
-            ctx.drawImage(
-              customImg,
-              sx - halfW,
-              sy,
-              tileW,
-              tileH
+            // Inner recessed parcel pad (merged visually if sharing lotId)
+            const sameLotLeft = Boolean(
+              tile.lotId && getTile(tiles, tile.col - 1, tile.row, gridSize)?.lotId === tile.lotId
             );
+            const sameLotRight = Boolean(
+              tile.lotId && getTile(tiles, tile.col + 1, tile.row, gridSize)?.lotId === tile.lotId
+            );
+            const sameLotUp = Boolean(
+              tile.lotId && getTile(tiles, tile.col, tile.row - 1, gridSize)?.lotId === tile.lotId
+            );
+            const sameLotDown = Boolean(
+              tile.lotId && getTile(tiles, tile.col, tile.row + 1, gridSize)?.lotId === tile.lotId
+            );
+
+            const padX = sameLotLeft || sameLotRight ? 1.5 * zoom : 4 * zoom;
+            const padY = sameLotUp || sameLotDown ? 0.8 * zoom : 2 * zoom;
+            ctx.beginPath();
+            ctx.moveTo(sx, sy + padY);
+            ctx.lineTo(sx + halfW - padX, sy + halfH);
+            ctx.lineTo(sx, sy + tileH - padY);
+            ctx.lineTo(sx - halfW + padX, sy + halfH);
+            ctx.closePath();
+            ctx.fillStyle = proc.groundColor;
+            ctx.fill();
+
+            // Custom ground sprite override if asset pack defines an env/floor image
+            if (customImg && asset.category === 'env') {
+              ctx.drawImage(
+                customImg,
+                sx - halfW,
+                sy,
+                tileW,
+                tileH
+              );
+            }
           }
 
           // Gang territory tinted wash & lineage stripes (only rendered when overlay toggle is ON)
@@ -1049,7 +1234,51 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
           ctx.fillRect(sx - 9 * zoom, sy + halfH - 5 * zoom, 2 * zoom, 5 * zoom);
           ctx.fillRect(sx + 7 * zoom, sy + halfH - 1 * zoom, 2 * zoom, 5 * zoom);
         } else if (proc.shape === 'park' || proc.shape === 'hill') {
-          if (proc.shape === 'hill') {
+          if (settings.pixelArtRoads) {
+            const propLod = tileW >= 56 ? 'near' : 'far';
+            const dx0 = Math.round(sx - halfW);
+            const dx1 = Math.round(sx + halfW);
+            const dw = Math.max(1, dx1 - dx0);
+            const baseSprH = propLod === 'near' ? PIXEL_ROAD_NEAR_H : PIXEL_ROAD_FAR_H;
+            if (proc.shape === 'hill' || tile.assetKey === 'env_greenbelt_hill') {
+              const sprite = getPixelHillSprite({
+                variant: Math.abs(tile.col * 7 + tile.row * 13) & 3,
+                lod: propLod,
+              });
+              const sprH = propLod === 'near' ? PIXEL_HILL_NEAR_H : PIXEL_HILL_FAR_H;
+              const dh = Math.max(1, Math.round((tileH * sprH) / baseSprH));
+              const dy0 = Math.round(sy + tileH - dh);
+              ctx.save();
+              ctx.imageSmoothingEnabled = false;
+              ctx.drawImage(sprite, dx0, dy0, dw, dh);
+              ctx.restore();
+            } else if (tile.assetKey === 'env_park_lot') {
+              const sprite = getPixelVacantPropSprite({
+                variant: Math.abs(tile.col * 5 + tile.row * 11) & 3,
+                lod: propLod,
+              });
+              const sprH = propLod === 'near' ? PIXEL_VACANT_PROP_NEAR_H : PIXEL_VACANT_PROP_FAR_H;
+              const dh = Math.max(1, Math.round((tileH * sprH) / baseSprH));
+              const dy0 = Math.round(sy + tileH - dh);
+              ctx.save();
+              ctx.imageSmoothingEnabled = false;
+              ctx.drawImage(sprite, dx0, dy0, dw, dh);
+              ctx.restore();
+            } else {
+              const sprite = getPixelTreeClusterSprite({
+                variant: Math.abs(tile.col * 9 + tile.row * 5) & 3,
+                lod: propLod,
+                hasBench: Boolean(tile.propKeys?.includes('prop_bench')),
+              });
+              const sprH = propLod === 'near' ? PIXEL_TREE_NEAR_H : PIXEL_TREE_FAR_H;
+              const dh = Math.max(1, Math.round((tileH * sprH) / baseSprH));
+              const dy0 = Math.round(sy + tileH - dh);
+              ctx.save();
+              ctx.imageSmoothingEnabled = false;
+              ctx.drawImage(sprite, dx0, dy0, dw, dh);
+              ctx.restore();
+            }
+          } else if (proc.shape === 'hill') {
             drawBox(ctx, sx, cy, bw * 0.95, bh * 0.95, Math.max(3, h * 0.38), proc.topColor, proc.leftColor, proc.rightColor, proc.strokeColor, 0.7);
           } else {
             ctx.fillStyle = '#1f422d';
@@ -1059,11 +1288,31 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
             ctx.fillRect(sx - 7 * zoom, sy + halfH - 6 * zoom, 4 * zoom, 3 * zoom);
           }
         } else if (proc.shape === 'dock') {
-          drawBox(ctx, sx, cy, bw * 1.02, bh * 1.02, 3.5 * zoom, proc.topColor, proc.leftColor, proc.rightColor, proc.strokeColor, 0.85);
-          // Mooring bollards
-          ctx.fillStyle = proc.accentColor ?? '#c8963e';
-          ctx.fillRect(sx - bw * 0.7, cy - 4 * zoom, 2 * zoom, 2 * zoom);
-          ctx.fillRect(sx + bw * 0.6, cy - 4 * zoom, 2 * zoom, 2 * zoom);
+          if (settings.pixelArtRoads) {
+            const dockLod = tileW >= 56 ? 'near' : 'far';
+            const sprite = getPixelDockSprite({
+              variant: Math.abs(tile.col * 7 + tile.row * 11) & 3,
+              lod: dockLod,
+            });
+            const baseSprH = dockLod === 'near' ? PIXEL_ROAD_NEAR_H : PIXEL_ROAD_FAR_H;
+            const extraSprH = dockLod === 'near' ? PIXEL_DOCK_NEAR_EXTRA_H : PIXEL_DOCK_FAR_EXTRA_H;
+            const lift = 2 * zoom;
+            const dx0 = Math.round(sx - halfW);
+            const dy0 = Math.round(sy - lift);
+            const dx1 = Math.round(sx + halfW);
+            const dw = Math.max(1, dx1 - dx0);
+            const dh = Math.max(1, Math.round((tileH * (baseSprH + extraSprH)) / baseSprH));
+            ctx.save();
+            ctx.imageSmoothingEnabled = false;
+            ctx.drawImage(sprite, dx0, dy0, dw, dh);
+            ctx.restore();
+          } else {
+            drawBox(ctx, sx, cy, bw * 1.02, bh * 1.02, 3.5 * zoom, proc.topColor, proc.leftColor, proc.rightColor, proc.strokeColor, 0.85);
+            // Mooring bollards
+            ctx.fillStyle = proc.accentColor ?? '#c8963e';
+            ctx.fillRect(sx - bw * 0.7, cy - 4 * zoom, 2 * zoom, 2 * zoom);
+            ctx.fillRect(sx + bw * 0.6, cy - 4 * zoom, 2 * zoom, 2 * zoom);
+          }
         } else if (proc.shape === 'gable') {
           drawBox(ctx, sx, cy, bw * 0.86, bh * 0.86, h * 0.68, topCol, leftCol, rightCol, roofStroke, 0.9);
           ctx.beginPath();
@@ -1141,10 +1390,23 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
         if (zoom >= 0.54 && tile.propKeys) {
           for (const pk of tile.propKeys) {
             if (pk === 'prop_tree') {
-              ctx.fillStyle = '#244f34';
-              ctx.fillRect(sx - bw * 1.05, cy - 3.5 * zoom, 3.6 * zoom, 3.6 * zoom);
-              ctx.fillStyle = '#336e49';
-              ctx.fillRect(sx - bw * 1.0, cy - 4.8 * zoom, 2.6 * zoom, 2.2 * zoom);
+              if (settings.pixelArtRoads) {
+                if (proc.shape !== 'park' && proc.shape !== 'hill') {
+                  const tLod = tileW >= 56 ? 'near' : 'far';
+                  const spr = getPixelMiniTreeSprite(tLod);
+                  const tw = Math.max(4, Math.round(7.5 * zoom));
+                  const th = Math.max(4, Math.round(8.5 * zoom));
+                  ctx.save();
+                  ctx.imageSmoothingEnabled = false;
+                  ctx.drawImage(spr, Math.round(sx - bw * 1.15), Math.round(cy - th + 1.5 * zoom), tw, th);
+                  ctx.restore();
+                }
+              } else {
+                ctx.fillStyle = '#244f34';
+                ctx.fillRect(sx - bw * 1.05, cy - 3.5 * zoom, 3.6 * zoom, 3.6 * zoom);
+                ctx.fillStyle = '#336e49';
+                ctx.fillRect(sx - bw * 1.0, cy - 4.8 * zoom, 2.6 * zoom, 2.2 * zoom);
+              }
             } else if (pk === 'prop_smokestack') {
               const stackX = sx + bw * 0.4;
               const stackTop = cy - h - 9 * zoom;
@@ -1303,6 +1565,10 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
         const drawY = camY - cache.originY * cacheZoomScale;
 
         // 1. BLIT cached ground, roads, lamp glows, lots & static borders
+        ctx.save();
+        if (settings.pixelArtRoads) {
+          ctx.imageSmoothingEnabled = false;
+        }
         ctx.drawImage(
           cache.groundCanvas,
           drawX,
@@ -1310,23 +1576,45 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
           cache.logicalW * cacheZoomScale,
           cache.logicalH * cacheZoomScale
         );
+        ctx.restore();
 
         // 2. Dynamic ground overlays (water shimmer, blood war dashes, hover, player pulse, ambient cars)
         if (zoom >= 0.44 && cache.waterCoords.length > 0) {
-          ctx.lineWidth = Math.max(0.8, zoom * 1.0);
-          for (let i = 0; i < cache.waterCoords.length; i++) {
-            const w = cache.waterCoords[i];
-            const sx = (w.col - w.row) * halfW + camX;
-            const sy = (w.col + w.row) * halfH + camY;
-            if (sx + tileW < -40 || sx - tileW > viewW + 40 || sy + tileH < -40 || sy > viewH + 40) continue;
-            const wave = Math.sin(now * 0.0022 + w.col * 0.8 + w.row * 0.65);
-            ctx.strokeStyle = `rgba(128, 186, 232, ${0.14 + 0.08 * wave})`;
-            ctx.beginPath();
-            ctx.moveTo(sx - 9 * zoom, sy + halfH - 2 * zoom);
-            ctx.lineTo(sx + 2 * zoom, sy + halfH + 3 * zoom);
-            ctx.moveTo(sx - 2 * zoom, sy + halfH + 4 * zoom);
-            ctx.lineTo(sx + 9 * zoom, sy + halfH - 1 * zoom);
-            ctx.stroke();
+          if (settings.pixelArtRoads) {
+            const pStep = Math.max(1, Math.round(zoom * 1.35));
+            for (let i = 0; i < cache.waterCoords.length; i++) {
+              const w = cache.waterCoords[i];
+              const sx = (w.col - w.row) * halfW + camX;
+              const sy = (w.col + w.row) * halfH + camY;
+              if (sx + tileW < -40 || sx - tileW > viewW + 40 || sy + tileH < -40 || sy > viewH + 40) continue;
+              const phase = Math.sin(now * 0.002 + w.col * 0.9 + w.row * 0.7);
+              if (phase <= -0.15) continue;
+              const alpha = 0.14 + 0.12 * Math.max(0, phase);
+              ctx.fillStyle = `rgba(116, 178, 224, ${alpha.toFixed(2)})`;
+              const gx1 = Math.round(sx - 6 * zoom);
+              const gy1 = Math.round(sy + halfH - 2 * zoom);
+              ctx.fillRect(gx1, gy1, pStep * 2, pStep);
+              ctx.fillRect(gx1 + pStep * 2, gy1 + pStep, pStep * 2, pStep);
+              const gx2 = Math.round(sx + 2 * zoom);
+              const gy2 = Math.round(sy + halfH + 2 * zoom);
+              ctx.fillRect(gx2, gy2, pStep * 2, pStep);
+            }
+          } else {
+            ctx.lineWidth = Math.max(0.8, zoom * 1.0);
+            for (let i = 0; i < cache.waterCoords.length; i++) {
+              const w = cache.waterCoords[i];
+              const sx = (w.col - w.row) * halfW + camX;
+              const sy = (w.col + w.row) * halfH + camY;
+              if (sx + tileW < -40 || sx - tileW > viewW + 40 || sy + tileH < -40 || sy > viewH + 40) continue;
+              const wave = Math.sin(now * 0.0022 + w.col * 0.8 + w.row * 0.65);
+              ctx.strokeStyle = `rgba(128, 186, 232, ${0.14 + 0.08 * wave})`;
+              ctx.beginPath();
+              ctx.moveTo(sx - 9 * zoom, sy + halfH - 2 * zoom);
+              ctx.lineTo(sx + 2 * zoom, sy + halfH + 3 * zoom);
+              ctx.moveTo(sx - 2 * zoom, sy + halfH + 4 * zoom);
+              ctx.lineTo(sx + 9 * zoom, sy + halfH - 1 * zoom);
+              ctx.stroke();
+            }
           }
         }
 

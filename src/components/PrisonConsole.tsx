@@ -15,11 +15,26 @@ import {
   Wrench,
 } from 'lucide-react';
 import { computeStrength, defaultBodyState, frameLabel, computeBodyFrame, MAX_GYM_SETS_PER_TURN } from '../game/bodyAndEncounters';
-import { PRISON_GANGS, PRISON_JOBS } from '../game/data';
-import type { PodInmateActionId, PrisonActionId } from '../game/engine';
+import { CONTRABAND_CATALOG, PRISON_GANGS, PRISON_JOBS } from '../game/data';
+import {
+  CONTRABAND_STASH_CAP,
+  borrowWeaponFromNpc,
+  buyPodContraband,
+  executePodHustle,
+  getContrabandCount,
+  sellPodContraband,
+  stashPodContraband,
+  tradeContrabandToInmate,
+  unstashPodContraband,
+  useSmuggledBladeAsWeapon,
+  type PodHustleId,
+  type PodInmateActionId,
+  type PrisonActionId,
+} from '../game/engine';
 import { FORGET_JAIL_BOND_THRESHOLD, getCellmateNpc, getPodInmates, hasPrisonShank } from '../game/prisonAndCourt';
-import type { GameState } from '../game/types';
-import { canUseTurnAction, getTurnActionCount } from '../game/utils';
+import { playSfx } from '../game/audio';
+import type { ContrabandId, ContrabandTrend, GameState } from '../game/types';
+import { canUseTurnAction, createRng, getTurnActionCount } from '../game/utils';
 import { PixelPortrait } from './PixelPortrait';
 
 interface PrisonConsoleProps {
@@ -27,6 +42,8 @@ interface PrisonConsoleProps {
   onAction: (action: PrisonActionId) => void;
   onInmateAction?: (npcId: string, action: PodInmateActionId) => void;
   onKeepHeadDown?: () => void;
+  onSetState?: React.Dispatch<React.SetStateAction<GameState>>;
+  onToast?: (msg: string) => void;
   headingFont: string;
 }
 
@@ -35,6 +52,8 @@ export const PrisonConsole: React.FC<PrisonConsoleProps> = ({
   onAction,
   onInmateAction,
   onKeepHeadDown,
+  onSetState,
+  onToast,
   headingFont,
 }) => {
   const [confirmEscape, setConfirmEscape] = useState(false);
@@ -85,10 +104,40 @@ export const PrisonConsole: React.FC<PrisonConsoleProps> = ({
     pr.gangId === 'south_yard'
       ? 'South Yard (+gym/+fight/+escape)'
       : pr.gangId === 'iron_block'
-        ? 'Iron Block (-$4 comm/-shank bust)'
+        ? 'Iron Block (-$4 comm/-12% mkt/-shank bust)'
         : pr.gangId === 'east_pod'
           ? 'East Pod (+$8/m/+6 beh/-shakedowns)'
           : null;
+
+  // Read-only deterministic contraband market preview (never mutates render state)
+  const cbExisting = pr.contraband;
+  const cbFresh = cbExisting && cbExisting.lastMarketTurn === state.turn;
+  const marketRng = createRng(state.city.seed + state.turn * 107 + pr.monthsLeft * 17 + 31);
+  const marketPrices = {} as Record<ContrabandId, number>;
+  const marketTrend = {} as Record<ContrabandId, ContrabandTrend>;
+  for (const def of CONTRABAND_CATALOG) {
+    if (cbFresh && cbExisting) {
+      marketPrices[def.id] = cbExisting.marketPrices[def.id];
+      marketTrend[def.id] = cbExisting.marketTrend[def.id];
+    } else {
+      const roll = marketRng();
+      const trend: ContrabandTrend = roll < 0.3 ? 'LOW' : roll > 0.72 ? 'HOT' : 'AVG';
+      const mult = trend === 'LOW' ? 0.65 + marketRng() * 0.16 : trend === 'HOT' ? 1.32 + marketRng() * 0.36 : 0.9 + marketRng() * 0.22;
+      marketPrices[def.id] = Math.max(3, Math.round(def.basePrice * mult));
+      marketTrend[def.id] = trend;
+    }
+  }
+  const pocket = cbExisting?.pocket ?? {};
+  const stash = cbExisting?.stash ?? {};
+  const pocketCount = getContrabandCount(pocket);
+  const stashCount = getContrabandCount(stash);
+  const hustleHeat = cbExisting?.hustleHeat ?? 0;
+  const firstPocketItem = CONTRABAND_CATALOG.find((d) => (pocket[d.id] ?? 0) > 0) ?? null;
+
+  const notify = (msg: string, ok: boolean, sfx: 'coin' | 'metal' | 'click' = 'click') => {
+    onToast?.(msg);
+    playSfx(ok ? sfx : 'click', state.settings.muted);
+  };
 
   const handleEscapeClick = () => {
     if (state.settings.confirmDangerous && !confirmEscape) {
@@ -314,6 +363,36 @@ export const PrisonConsole: React.FC<PrisonConsoleProps> = ({
                     >
                       <Swords className="h-3 w-3" /> {canFight ? 'Fight' : 'Done'}
                     </button>
+                    {onSetState && (
+                      <button
+                        type="button"
+                        disabled={inSolitary || !canUseTurnAction(state, `borrow:npc:${n.id}`, 1)}
+                        title="Borrow improvised melee piece from pod inmate"
+                        onClick={() => {
+                          const r = borrowWeaponFromNpc(state, n.id);
+                          onSetState(r.state);
+                          notify(r.msg, r.ok, 'metal');
+                        }}
+                        className="inline-flex h-7 items-center border border-[#4a7ba7]/60 bg-[#141d26] px-2 text-[10px] text-[#6fa2d4] disabled:opacity-40"
+                      >
+                        Borrow
+                      </button>
+                    )}
+                    {onSetState && firstPocketItem && (
+                      <button
+                        type="button"
+                        disabled={inSolitary}
+                        title={`Trade 1× ${firstPocketItem.shortName} to ${n.name} for cash + bond`}
+                        onClick={() => {
+                          const r = tradeContrabandToInmate(state, n.id, firstPocketItem.id);
+                          onSetState(r.state);
+                          notify(r.msg, r.ok, 'coin');
+                        }}
+                        className="inline-flex h-7 items-center border border-[#c8963e]/60 bg-[#211a10] px-2 text-[10px] text-[#d6a754] disabled:opacity-40"
+                      >
+                        Give {firstPocketItem.shortName}
+                      </button>
+                    )}
                   </div>
                 </div>
               );
@@ -327,6 +406,155 @@ export const PrisonConsole: React.FC<PrisonConsoleProps> = ({
           </div>
         )}
       </div>
+
+      {/* Pod B Contraband Market, Cell Stash & Side Hustles */}
+      {onSetState && (
+        <div className="border border-[#c8963e]/50 bg-[#13110e] p-3 space-y-2.5">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-[#d6a754]">
+              <ShoppingBag className="h-3.5 w-3.5" /> Pod B Contraband Market &amp; Stash
+            </div>
+            <div className="flex flex-wrap gap-x-2 text-[10px] tabular-nums text-[#9896a3]">
+              <span>Pocket <span className="text-[#ecebe4]">{pocketCount}/8</span></span>
+              <span>Stash <span className="text-[#a385e0]">{stashCount}/{CONTRABAND_STASH_CAP}</span></span>
+              <span>Pod Heat <span className={hustleHeat >= 50 ? 'text-[#d96363] font-semibold' : hustleHeat >= 25 ? 'text-[#d6a754]' : 'text-[#4fb477]'}>{hustleHeat}</span></span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+            {CONTRABAND_CATALOG.map((item) => {
+              const trend = marketTrend[item.id];
+              const rawPrice = marketPrices[item.id];
+              const buyPrice = Math.max(3, isIron ? Math.round(rawPrice * 0.88) : rawPrice);
+              const flipPrice = Math.max(4, Math.round(rawPrice * 1.12));
+              const inPocket = pocket[item.id] ?? 0;
+              const inStash = stash[item.id] ?? 0;
+              return (
+                <div key={item.id} className="border border-[#262632] bg-[#0a0a0c] p-2 space-y-1.5">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <div className="min-w-0 truncate text-[11px] font-semibold text-[#ecebe4]">
+                      {item.name}
+                      <span
+                        className={`ml-1.5 text-[9px] uppercase ${
+                          trend === 'HOT' ? 'text-[#4fb477]' : trend === 'LOW' ? 'text-[#6fa2d4]' : 'text-[#9896a3]'
+                        }`}
+                      >
+                        {trend}
+                      </span>
+                    </div>
+                    <span className="shrink-0 text-[10px] text-[#9896a3] tabular-nums">
+                      P:{inPocket} · S:{inStash}
+                    </span>
+                  </div>
+                  <div className="text-[9px] text-[#6c6a76] truncate">
+                    Heat +{item.heatWeight} · {item.blurb}
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    <button
+                      type="button"
+                      disabled={inSolitary || pr.commissaryBalance < buyPrice || pocketCount >= 8}
+                      onClick={() => {
+                        const r = buyPodContraband(state, item.id);
+                        onSetState(r.state);
+                        notify(r.msg, r.ok, 'coin');
+                      }}
+                      className="h-6 border border-[#262632] bg-[#18181f] px-1.5 text-[10px] text-[#ecebe4] tabular-nums disabled:opacity-40"
+                    >
+                      Buy ${buyPrice}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={inSolitary || inPocket <= 0}
+                      onClick={() => {
+                        const r = sellPodContraband(state, item.id);
+                        onSetState(r.state);
+                        notify(r.msg, r.ok, 'coin');
+                      }}
+                      className="h-6 border border-[#2e8b57]/70 bg-[#132018] px-1.5 text-[10px] text-[#4fb477] tabular-nums disabled:opacity-40"
+                    >
+                      Flip ${flipPrice}
+                    </button>
+                    {inPocket > 0 && stashCount < CONTRABAND_STASH_CAP && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const r = stashPodContraband(state, item.id);
+                          onSetState(r.state);
+                          notify(r.msg, r.ok, 'click');
+                        }}
+                        className="h-6 border border-[#7c5cbf]/70 bg-[#191424] px-1.5 text-[10px] text-[#d5c6f2]"
+                      >
+                        Stash
+                      </button>
+                    )}
+                    {inStash > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const r = unstashPodContraband(state, item.id);
+                          onSetState(r.state);
+                          notify(r.msg, r.ok, 'click');
+                        }}
+                        className="h-6 border border-[#4a7ba7]/70 bg-[#141d26] px-1.5 text-[10px] text-[#6fa2d4]"
+                      >
+                        Pull
+                      </button>
+                    )}
+                    {item.id === 'blade' && inPocket > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const r = useSmuggledBladeAsWeapon(state);
+                          onSetState(r.state);
+                          notify(r.msg, r.ok, 'metal');
+                        }}
+                        className="h-6 border border-[#b23a3a] bg-[#241313] px-1.5 text-[10px] text-[#e08282]"
+                      >
+                        Equip Blade
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="border-t border-[#262632] pt-2 space-y-1.5">
+            <div className="text-[9px] uppercase tracking-wider text-[#9896a3]">
+              Pod Hustles (1× each / month)
+            </div>
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+              {(
+                [
+                  ['laundry_barber', 'Laundry & Lineup', '+$14–27 · +4 beh · low heat'],
+                  ['spades_book', 'Spades Bookie', '+$24–47 (or -$18) · +14 heat'],
+                  ['hold_gang_pack', 'Hold Gang Pack', '+$30–67 · +10 clout · +26 heat'],
+                ] as Array<[PodHustleId, string, string]>
+              ).map(([hid, label, sub]) => {
+                const ready = canUseTurnAction(state, `prison:hustle:${hid}`, 1);
+                return (
+                  <button
+                    key={hid}
+                    type="button"
+                    disabled={inSolitary || !ready}
+                    onClick={() => {
+                      const r = executePodHustle(state, hid);
+                      onSetState(r.state);
+                      notify(r.msg, r.ok, 'coin');
+                    }}
+                    className="border border-[#262632] bg-[#0a0a0c] p-2 text-left hover:border-[#d6a754] disabled:opacity-40"
+                  >
+                    <div className="text-[11px] font-semibold text-[#ecebe4]">
+                      {ready ? label : `${label} (Done)`}
+                    </div>
+                    <div className="text-[9px] text-[#9896a3] tabular-nums">{sub}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* County Infirmary / Medical Bay */}
       <div className="border border-[#4a7ba7]/60 bg-[#0e151d] p-3 space-y-2">

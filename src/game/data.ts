@@ -314,17 +314,62 @@ export const ORIGINS: Array<{
   },
 ];
 
+export const WEAPON_TIER_LABELS: Record<0 | 1 | 2 | 3 | 4, string> = {
+  0: 'IMPROVISED · COUNTY',
+  1: 'TIER 1 · POCKET / STREET',
+  2: 'TIER 2 · COMPACT / RUNNER',
+  3: 'TIER 3 · HEAVY / BLOCK',
+  4: 'TIER 4 · APEX / RARE',
+};
+
 export const WEAPON_CATALOG: WeaponDef[] = [
-  { id: 'shank', name: 'Prison Shank', kind: 'melee', damage: 14, maxAmmo: 0, ammoCost: 0, price: 0, resale: 25, heatPenalty: 12, illegal: true, source: 'prison', blurb: 'Improvised steel sliver taped tight.' },
-  { id: 'knuckles', name: 'Brass Knuckles', kind: 'melee', damage: 12, maxAmmo: 0, ammoCost: 0, price: 75, resale: 40, heatPenalty: 8, illegal: false, source: 'pawn', blurb: 'Compact punch multiplier.' },
-  { id: 'blade', name: 'Switchblade', kind: 'melee', damage: 16, maxAmmo: 0, ammoCost: 0, price: 110, resale: 60, heatPenalty: 10, illegal: false, source: 'pawn', blurb: 'Easy to tuck in a hoodie pocket.' },
-  { id: 'bat', name: 'Aluminum Bat', kind: 'melee', damage: 20, maxAmmo: 0, ammoCost: 0, price: 95, resale: 50, heatPenalty: 14, illegal: false, source: 'pawn', blurb: 'Trunk classic with serious swing.' },
-  { id: 'snub38', name: '.38 Special', kind: 'handgun', damage: 28, maxAmmo: 6, ammoCost: 22, price: 290, resale: 165, heatPenalty: 22, illegal: true, source: 'plug', blurb: 'Old five-and-dime revolver, zero shells.' },
-  { id: 'pistol9', name: '9mm Pistol', kind: 'handgun', damage: 34, maxAmmo: 12, ammoCost: 30, price: 440, resale: 250, heatPenalty: 26, illegal: true, source: 'plug', blurb: 'Reliable street standard.' },
-  { id: 'revolver', name: 'Heavy Revolver', kind: 'handgun', damage: 42, maxAmmo: 6, ammoCost: 34, price: 610, resale: 350, heatPenalty: 30, illegal: true, source: 'plug', blurb: 'Loud thunder, heavy knockdown.' },
-  { id: 'shotgun', name: 'Sawed-Off Shotgun', kind: 'shotgun', damage: 54, maxAmmo: 4, ammoCost: 40, price: 820, resale: 470, heatPenalty: 38, illegal: true, source: 'plug', blurb: 'Brutal close-range block clearer.' },
-  { id: 'smg', name: 'Compact SMG', kind: 'smg', damage: 48, maxAmmo: 18, ammoCost: 52, price: 980, resale: 560, heatPenalty: 40, illegal: true, source: 'plug', blurb: 'Fast spray, burns ammo quickly.' },
-  { id: 'arpistol', name: 'AR Pistol', kind: 'rifle', damage: 64, maxAmmo: 20, ammoCost: 65, price: 1450, resale: 840, heatPenalty: 48, illegal: true, source: 'plug', blurb: 'Maximum firepower · severe gun charge.' },
+  // Tier 0 · County Improvised (3)
+  { id: 'shank', name: 'Prison Shank', kind: 'melee', tier: 0, damage: 14, maxAmmo: 0, ammoCost: 0, price: 0, resale: 25, heatPenalty: 12, illegal: true, source: 'prison', blurb: 'Improvised steel sliver taped tight.' },
+  { id: 'padlock_sock', name: 'Padlock in a Sock', kind: 'melee', tier: 0, damage: 16, maxAmmo: 0, ammoCost: 0, price: 0, resale: 20, heatPenalty: 10, illegal: true, source: 'prison', blurb: 'Heavy commissary lock slung inside a tube sock.' },
+  { id: 'box_cutter', name: 'Taped Box Cutter', kind: 'melee', tier: 0, damage: 18, maxAmmo: 0, ammoCost: 0, price: 0, resale: 30, heatPenalty: 14, illegal: true, source: 'prison', blurb: 'Razor blade slipped out of the print shop.' },
+
+  // Tier 1 · Pocket / Street (6)
+  { id: 'knuckles', name: 'Brass Knuckles', kind: 'melee', tier: 1, damage: 12, maxAmmo: 0, ammoCost: 0, price: 75, resale: 40, heatPenalty: 8, illegal: false, source: 'pawn', blurb: 'Compact punch multiplier.' },
+  { id: 'blade', name: 'Switchblade', kind: 'melee', tier: 1, damage: 16, maxAmmo: 0, ammoCost: 0, price: 110, resale: 60, heatPenalty: 10, illegal: false, source: 'pawn', blurb: 'Easy to tuck in a hoodie pocket.' },
+  { id: 'bat', name: 'Aluminum Bat', kind: 'melee', tier: 1, damage: 20, maxAmmo: 0, ammoCost: 0, price: 95, resale: 50, heatPenalty: 14, illegal: false, source: 'pawn', blurb: 'Trunk classic with serious swing.' },
+  { id: 'crowbar', name: 'Steel Crowbar', kind: 'melee', tier: 1, damage: 23, maxAmmo: 0, ammoCost: 0, price: 125, resale: 65, heatPenalty: 15, illegal: false, source: 'pawn', blurb: 'Pries deadbolts and cracks ribs alike.' },
+  { id: 'machete', name: 'Short Machete', kind: 'melee', tier: 1, damage: 27, maxAmmo: 0, ammoCost: 0, price: 165, resale: 90, heatPenalty: 18, illegal: false, source: 'pawn', blurb: 'Long cleaver edge — intimidating draw.' },
+  { id: 'pistol22', name: '.22 Pocket Pistol', kind: 'handgun', tier: 1, damage: 24, maxAmmo: 8, ammoCost: 16, price: 210, resale: 120, heatPenalty: 18, illegal: true, source: 'plug', blurb: 'Tiny Saturday-night special; quiet, low punch.' },
+
+  // Tier 2 · Compact / Runner (5)
+  { id: 'snub38', name: '.38 Special', kind: 'handgun', tier: 2, damage: 28, maxAmmo: 6, ammoCost: 22, price: 290, resale: 165, heatPenalty: 22, illegal: true, source: 'plug', blurb: 'Old five-and-dime revolver, zero shells.' },
+  { id: 'pistol380', name: '.380 Subcompact', kind: 'handgun', tier: 2, damage: 31, maxAmmo: 9, ammoCost: 24, price: 360, resale: 205, heatPenalty: 23, illegal: true, source: 'plug', blurb: 'Slips flat in a waistband without printing.' },
+  { id: 'pistol9', name: '9mm Pistol', kind: 'handgun', tier: 2, damage: 34, maxAmmo: 12, ammoCost: 30, price: 440, resale: 250, heatPenalty: 26, illegal: true, source: 'plug', blurb: 'Reliable street standard.' },
+  { id: 'pistol45', name: 'Compact .45 ACP', kind: 'handgun', tier: 2, damage: 40, maxAmmo: 8, ammoCost: 34, price: 540, resale: 310, heatPenalty: 28, illegal: true, source: 'plug', blurb: 'Heavy stopper with stiff recoil.' },
+  { id: 'snub_mag', name: 'Snub .357 Magnum', kind: 'handgun', tier: 2, damage: 44, maxAmmo: 5, ammoCost: 36, price: 590, resale: 340, heatPenalty: 31, illegal: true, source: 'plug', blurb: 'Pocket cannon — deafening flash, leaves no brass.' },
+
+  // Tier 3 · Heavy / Block (5)
+  { id: 'revolver', name: 'Heavy Revolver', kind: 'handgun', tier: 3, damage: 42, maxAmmo: 6, ammoCost: 34, price: 610, resale: 350, heatPenalty: 30, illegal: true, source: 'plug', blurb: 'Loud thunder, heavy knockdown.' },
+  { id: 'pump12', name: 'Pump 12-Gauge', kind: 'shotgun', tier: 3, damage: 52, maxAmmo: 6, ammoCost: 42, price: 760, resale: 435, heatPenalty: 35, illegal: true, source: 'plug', blurb: 'Rack sound clears a hallway before a shot fires.' },
+  { id: 'shotgun', name: 'Sawed-Off Shotgun', kind: 'shotgun', tier: 3, damage: 54, maxAmmo: 4, ammoCost: 40, price: 820, resale: 470, heatPenalty: 38, illegal: true, source: 'plug', blurb: 'Brutal close-range block clearer.' },
+  { id: 'smg', name: 'Compact SMG', kind: 'smg', tier: 3, damage: 48, maxAmmo: 18, ammoCost: 52, price: 980, resale: 560, heatPenalty: 40, illegal: true, source: 'plug', blurb: 'Fast spray, burns ammo quickly.' },
+  { id: 'mac10', name: 'MAC-10 Spray', kind: 'smg', tier: 3, damage: 56, maxAmmo: 24, ammoCost: 58, price: 1180, resale: 680, heatPenalty: 43, illegal: true, source: 'plug', blurb: 'Wild rate of fire · shreds close ambushes.' },
+
+  // Tier 4 · Apex / Rare (3)
+  { id: 'carbine', name: 'Shorty Carbine', kind: 'rifle', tier: 4, damage: 60, maxAmmo: 16, ammoCost: 60, price: 1320, resale: 760, heatPenalty: 45, illegal: true, source: 'plug', blurb: 'Folded stock · drops cars and blocks fast.' },
+  { id: 'arpistol', name: 'AR Pistol', kind: 'rifle', tier: 4, damage: 64, maxAmmo: 20, ammoCost: 65, price: 1450, resale: 840, heatPenalty: 48, illegal: true, source: 'plug', blurb: 'Maximum firepower · severe gun charge.' },
+  { id: 'ext_rifle', name: 'Extended-Mag Rifle', kind: 'rifle', tier: 4, damage: 72, maxAmmo: 30, ammoCost: 82, price: 1890, resale: 1090, heatPenalty: 55, illegal: true, source: 'plug', blurb: 'Drum-fed overkill · instant taskforce heat.' },
+];
+
+export const CONTRABAND_CATALOG: Array<{
+  id: 'ramen' | 'cigs' | 'pruno' | 'pills' | 'burner' | 'blade';
+  name: string;
+  shortName: string;
+  basePrice: number;
+  heatWeight: number;
+  blurb: string;
+}> = [
+  { id: 'ramen', name: 'Ramen Packs', shortName: 'Ramen', basePrice: 6, heatWeight: 2, blurb: 'Pod currency — easy flip, almost zero heat.' },
+  { id: 'cigs', name: 'Loose Cigs', shortName: 'Cigs', basePrice: 12, heatWeight: 5, blurb: 'Rolled pouch smokes; steady demand in the yard.' },
+  { id: 'pruno', name: 'Homemade Pruno', shortName: 'Pruno', basePrice: 18, heatWeight: 10, blurb: 'Fermented fruit bag — loud smell, solid margin.' },
+  { id: 'pills', name: 'Pain Pills', shortName: 'Pills', basePrice: 28, heatWeight: 14, blurb: 'Diverted infirmary meds; high profit, serious write-up.' },
+  { id: 'burner', name: 'Burner Phone', shortName: 'Burner', basePrice: 48, heatWeight: 20, blurb: 'Smuggled mini cell — huge markup, instant box time.' },
+  { id: 'blade', name: 'Smuggled Blade', shortName: 'Blade', basePrice: 38, heatWeight: 22, blurb: 'Workshop razor edge — trade high or equip for pod beef.' },
 ];
 
 export const VEHICLE_COLORS: Array<{ name: string; swatch: string }> = [

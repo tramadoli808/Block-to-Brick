@@ -232,10 +232,13 @@ export interface StatDelta {
   tone: 'pos' | 'neg' | 'neutral' | 'heat' | 'purple' | 'bone' | 'gold' | 'blue';
 }
 
+export type WeaponTier = 0 | 1 | 2 | 3 | 4;
+
 export interface WeaponDef {
   id: string;
   name: string;
   kind: 'melee' | 'handgun' | 'smg' | 'shotgun' | 'rifle';
+  tier?: WeaponTier;
   damage: number;
   maxAmmo: number;
   ammoCost: number;
@@ -252,6 +255,7 @@ export interface WeaponInstance {
   defId: string;
   name: string;
   kind: WeaponDef['kind'];
+  tier?: WeaponTier;
   damage: number;
   ammo: number;
   maxAmmo: number;
@@ -263,6 +267,10 @@ export interface WeaponInstance {
   origin: 'pawn' | 'plug' | 'crafted' | 'loot';
   hot?: boolean;
   hotCount?: number;
+  ownerId?: 'player' | string; // tracks borrowed weapons owned by an NPC or gang
+  custody?: 'player' | 'npc' | 'gang_stash';
+  custodyNpcId?: string;
+  coolMonthsLeft?: number; // ticks down each month when hot piece sits off-body
 }
 
 export interface VehicleDef {
@@ -337,6 +345,28 @@ export type CrimeType =
   | 'assault'
   | 'misdemeanor';
 
+export type ContrabandId = 'ramen' | 'cigs' | 'pruno' | 'pills' | 'burner' | 'blade';
+
+export type ContrabandTrend = 'LOW' | 'AVG' | 'HOT';
+
+export interface ContrabandDef {
+  id: ContrabandId;
+  name: string;
+  shortName: string;
+  basePrice: number;
+  heatWeight: number; // shakedown risk contribution per unit in pocket
+  blurb: string;
+}
+
+export interface PrisonContrabandState {
+  pocket: Partial<Record<ContrabandId, number>>;
+  stash: Partial<Record<ContrabandId, number>>;
+  marketPrices: Record<ContrabandId, number>;
+  marketTrend: Record<ContrabandId, ContrabandTrend>;
+  hustleHeat: number; // 0..100
+  lastMarketTurn?: number;
+}
+
 export interface PrisonState {
   monthsLeft: number;
   totalSentence: number;
@@ -355,6 +385,7 @@ export interface PrisonState {
   appealUsed: boolean;
   commissaryBalance: number;
   podNpcIds?: string[];
+  contraband?: PrisonContrabandState;
 }
 
 export interface WorldNewsItem {
@@ -568,6 +599,8 @@ export interface Gang {
   legacyAccents?: string[];
   betrayedParent?: boolean;
   defectedBlockedUntil?: number;
+  weaponStash?: WeaponInstance[];
+  stashHeat?: number;
 }
 
 export interface NpcHistoryEntry {
@@ -620,6 +653,7 @@ export interface Npc {
   affairWithPlayer?: boolean;
   cheatedOnPlayer?: boolean;
   podMet?: boolean;
+  heldWeapons?: WeaponInstance[];
 }
 
 export interface PropertyRecord {
@@ -875,6 +909,7 @@ export interface GameSettings {
   fontStyle: 'pixel_mono' | 'clean_mono';
   uiDensity: 'comfortable' | 'compact';
   colorBlindPatterns: boolean;
+  pixelArtRoads?: boolean;
   muted: boolean;
   crisisFrequency?: CrisisFrequencySetting;
   enabledPlugins: Record<string, boolean>;

@@ -16,7 +16,7 @@ import {
 } from './heritage';
 import { recordDeath } from './legacy';
 import { addHealthCondition, getPrimaryCommittedPartner } from './lifeSim';
-import { damageActiveVehicle, damageCarryWeapon, getCarryWeapon, markActiveVehicleHot, markCarryWeaponHot } from './economy';
+import { damageActiveVehicle, damageCarryWeapon, getCarryWeapon, markActiveVehicleHot, markCarryWeaponHot, rollConflictLethality } from './economy';
 import { eliminateGangLeader, getPairTreaty, getRankLabel, shiftPairRelation, syncGangLeadersFromNpcs } from './gangPolitics';
 import { createPrisonState, recordPlayerCrime } from './prisonAndCourt';
 import { canUseTurnAction, clamp, cloneGameState, createRng, formatDate, pick, pronouns, recordTurnAction, uid } from './utils';
@@ -965,14 +965,64 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       p.clout += 14;
       p.heat = clamp(p.heat + 16, 0, 100);
       p.karma = clamp((p.karma ?? 0) - 8, -100, 100);
-      recordPlayerCrime(p, 'assault');
-      npc.hp = clamp(npc.hp - (36 + wepBoost + Math.max(0, Math.round(perc.intimidateBonus * 0.8))), 10, 100);
-      npc.bruises = Math.min(3, npc.bruises + 2);
-      upgradeGrudge(npc, 36);
+      const hadAmmo = Boolean(carry && (carry.maxAmmo === 0 || carry.ammo > 0));
+      const roundsFired = Boolean(carry && carry.kind !== 'melee' && carry.ammo > 0);
       if (carry && carry.maxAmmo > 0 && carry.ammo > 0) carry.ammo -= 1;
-      if (carry && carry.kind !== 'melee') markCarryWeaponHot(next, 1);
+      if (roundsFired) markCarryWeaponHot(next, 1);
       const wear = damageCarryWeapon(next, 6, rng);
       if (wear.broke && wear.name) deltas.push({ label: `${wear.name} broke`, tone: 'neg' });
+
+      const targetDmg = 36 + wepBoost + Math.max(0, Math.round(perc.intimidateBonus * 0.8));
+      npc.hp = clamp(npc.hp - targetDmg, 0, 100);
+      npc.bruises = Math.min(3, npc.bruises + 2);
+
+      const lethal = rollConflictLethality({
+        weapon: hadAmmo ? carry : null,
+        roundsFired,
+        targetHpAfter: npc.hp,
+        context: isJailed && npcJailed ? 'pod_fight' : 'street_fight',
+        rng,
+      });
+
+      if (lethal.fatal) {
+        npc.hp = 0;
+        npc.alive = false;
+        npc.inPrison = false;
+        npc.prisonMonths = 0;
+        npc.married = false;
+        npc.engaged = false;
+        if (p.partnerNpcId === npc.id) p.partnerNpcId = null;
+        if (next.prison?.podNpcIds) {
+          next.prison.podNpcIds = next.prison.podNpcIds.filter((id) => id !== npc.id);
+        }
+        p.kills += 1;
+        p.heat = clamp(p.heat + (roundsFired ? 18 : 12), 0, 100);
+        recordPlayerCrime(p, 'murder');
+        if (isJailed && npcJailed && next.prison) {
+          next.prison.solitaryMonths = Math.max(next.prison.solitaryMonths, 3);
+          next.prison.monthsLeft += 4;
+          next.prison.totalSentence += 4;
+          p.prisonMonths = next.prison.monthsLeft;
+          deltas.push({ label: '+4m sentence', tone: 'heat' }, { label: '3m solitary', tone: 'neg' });
+        }
+        title = `FATAL · Killed ${npc.name}`;
+        body = roundsFired
+          ? `Shots rang out ${isJailed && npcJailed ? 'inside County Pod B' : `outside ${spot}`} — ${npc.name} didn’t survive.`
+          : `The beating turned fatal ${isJailed && npcJailed ? 'inside County Pod B' : `outside ${spot}`} — ${npc.name} never got back up.`;
+        quote = '';
+        deltas.push({ label: '+1 kill', tone: 'heat' }, { label: roundsFired ? 'iron hot' : 'manslaughter', tone: 'neg' });
+        if (dmg >= 10 && rng() < 0.35) {
+          if (!p.injuries) p.injuries = [];
+          const inj = createInjury('fight', rng);
+          p.injuries.push(inj);
+          deltas.push({ label: `injured: ${inj.label}`, tone: 'neg' });
+        }
+        break;
+      }
+
+      // Non-fatal outcome (no longer forced above 10 HP — can drop to critical 1–15)
+      recordPlayerCrime(p, 'assault');
+      upgradeGrudge(npc, 36);
       if (dmg >= 10 && rng() < 0.35) {
         if (!p.injuries) p.injuries = [];
         const inj = createInjury('fight', rng);
@@ -991,7 +1041,9 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
           : carry
             ? `Attacked ${npc.name} (${carry.name})`
             : `Beat Down ${npc.name}`;
-      body = isJailed && npcJailed ? `Swung on ${npc.name} inside County Pod B.` : `Caught ${npc.name} outside ${spot}.`;
+      body = isJailed && npcJailed
+        ? `Swung on ${npc.name} inside County Pod B${npc.hp <= 15 ? ' — left them critical.' : '.'}`
+        : `Caught ${npc.name} outside ${spot}${npc.hp <= 15 ? ' — left them barely breathing.' : '.'}`;
       deltas.push({ label: '+14 clout', tone: 'gold' }, { label: `-${dmg} hp`, tone: 'neg' }, { label: `grudge: ${npc.grudge}`, tone: 'neg' });
       break;
     }

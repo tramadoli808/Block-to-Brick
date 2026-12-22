@@ -484,6 +484,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   </div>
 
+                  <div className="space-y-1.5">
+                    <span className="text-[11px] text-[#9896a3]">Pixel art terrain (Beta)</span>
+                    <div className="grid grid-cols-2 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => onUpdateSettings({ pixelArtRoads: false })}
+                        className={btnCls(!s.pixelArtRoads)}
+                      >
+                        Off
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateSettings({ pixelArtRoads: true })}
+                        className={btnCls(Boolean(s.pixelArtRoads))}
+                      >
+                        On
+                      </button>
+                    </div>
+                  </div>
+
                   <div className="space-y-1.5 sm:col-span-2">
                     <span className="text-[11px] text-[#9896a3]">
                       Confirm dangerous actions (kill, snitch, set up, wipe)

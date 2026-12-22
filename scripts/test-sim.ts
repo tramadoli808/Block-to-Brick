@@ -3,11 +3,15 @@ import {
   advanceTurnState,
   attemptJoinGang,
   buyVehicle,
+  buyPodContraband,
   buyWeapon,
+  borrowWeaponFromNpc,
   createNewGameState,
   createPrisonState,
   createRng,
+  depositWeaponToGangStash,
   executeLifeActivity,
+  executePodHustle,
   executePodInmateAction,
   executePrisonAction,
   executeRelationshipAction,
@@ -17,21 +21,31 @@ import {
   getGangPoliticsSummary,
   getPodInmates,
   ensurePodInmates,
+  giveOrLendWeaponToNpc,
   keepHeadDownSkip,
   playGambling,
   refreshAutoLot,
   reloadWeapon,
   repairWeapon,
   resolveCourtTrial,
+  retrieveWeaponFromNpc,
+  returnBorrowedWeapon,
+  rollConflictLethality,
+  sellPodContraband,
   sellVehicle,
   sellWeapon,
   setCarryWeapon,
+  stashPodContraband,
   stepDownFromGang,
+  tradeContrabandToInmate,
+  unstashPodContraband,
+  withdrawWeaponFromGangStash,
   continueAsHeir,
   createNpc,
   loadSavedGame,
   sameTimelineNewRun,
 } from '../src/game/engine';
+import { WEAPON_CATALOG } from '../src/game/data';
 import {
   eliminateGangLeader,
   foundPlayerGang,
@@ -2134,6 +2148,97 @@ test('longer sentencing works, Keep Head Down skips 6 real months, pod roster su
   assert.equal(afterFight.npcs.some((x) => x.id === nTalk.id), true, 'High-bond pod homie must stay after release');
   assert.equal(afterFight.npcs.some((x) => x.id === nLove.id), true, 'Pod lover must stay after release');
   assert.equal(afterFight.npcs.some((x) => x.id === outsideNpc.id), true, 'Outside NPC must NEVER be forgotten');
+});
+
+// 23. 22-Weapon Tiered Catalog, Weapon Sharing/Hot Cooling, Gang Stash, Pod B Contraband/Hustles, Lethal Combat & Pixel Roads Default
+test('22-weapon catalog, weapon sharing/cooling, gang stash, Pod B contraband & hustles, lethal conflict scaling, and pixelArtRoads default', () => {
+  const s = createNewGameState(424242);
+  assert.equal(s.settings.pixelArtRoads, false, 'pixelArtRoads must default to false (opt-in beta toggle)');
+
+  // 1) Doubled 22-weapon catalog with all 10 legacy IDs preserved
+  assert.equal(WEAPON_CATALOG.length, 22, `Expected 22 weapons, got ${WEAPON_CATALOG.length}`);
+  const legacyIds = ['shank', 'knuckles', 'blade', 'bat', 'snub38', 'pistol9', 'revolver', 'shotgun', 'smg', 'arpistol'];
+  for (const id of legacyIds) {
+    assert.ok(WEAPON_CATALOG.some((w) => w.id === id), `Legacy weapon ID missing: ${id}`);
+  }
+
+  // 2) Weapon lending, hot cooling with trusted homie, and gang stash deposit/withdraw
+  s.player.cash = 5000;
+  s.player.gangId = s.gangs[0].id;
+  const bought = buyWeapon(s, 'mac10');
+  assert.equal(bought.ok, true);
+  let wState = bought.state;
+  const gunId = wState.player.weapons[0].id;
+  wState = setCarryWeapon(wState, gunId);
+  markCarryWeaponHot(wState, 2);
+  assert.equal(wState.player.weapons[0].hot, true);
+
+  const homie = wState.npcs.find((n) => n.alive && !n.inPrison)!;
+  homie.bond = 60;
+  homie.grudge = 'none';
+  const cooled = giveOrLendWeaponToNpc(wState, gunId, homie.id, 'cool');
+  assert.equal(cooled.ok, true);
+  assert.equal(cooled.state.player.weapons.length, 0);
+  const heldOnHomie = cooled.state.npcs.find((n) => n.id === homie.id)!.heldWeapons!;
+  assert.equal(heldOnHomie.length, 1);
+  assert.equal(heldOnHomie[0].coolMonthsLeft, 3);
+
+  const pickedBack = retrieveWeaponFromNpc(cooled.state, homie.id, gunId);
+  assert.equal(pickedBack.ok, true);
+  assert.equal(pickedBack.state.player.weapons.length, 1);
+
+  // Borrow + return cycle
+  const borrowed = borrowWeaponFromNpc(pickedBack.state, homie.id);
+  assert.equal(borrowed.ok, true);
+  const borrowedWep = borrowed.state.player.weapons.find((w) => w.ownerId === homie.id)!;
+  assert.ok(borrowedWep, 'Expected borrowed weapon owned by homie');
+  const returned = returnBorrowedWeapon(borrowed.state, borrowedWep.id);
+  assert.equal(returned.ok, true);
+
+  // Gang stash deposit + pull
+  const stashed = depositWeaponToGangStash(returned.state, gunId);
+  assert.equal(stashed.ok, true);
+  assert.equal(stashed.state.gangs[0].weaponStash?.length, 1);
+  const pulled = withdrawWeaponFromGangStash(stashed.state, gunId);
+  assert.equal(pulled.ok, true);
+  assert.equal(pulled.state.gangs[0].weaponStash?.length, 0);
+
+  // 3) Lethality scaling: loaded firearm dramatically more lethal than bare hands
+  const gun = pulled.state.player.weapons.find((w) => w.id === gunId)!;
+  const gunRisk = rollConflictLethality({ weapon: gun, roundsFired: true, targetHpAfter: 30, context: 'ambush', rng: () => 0.99 }).chance;
+  const fistRisk = rollConflictLethality({ weapon: null, roundsFired: false, targetHpAfter: 30, context: 'street_fight', rng: () => 0.99 }).chance;
+  assert.ok(gunRisk > fistRisk * 5, `Expected firearm lethality (${gunRisk}) >> bare hands (${fistRisk})`);
+
+  // 4) Pod B Contraband market, stash, flip, trade, and hustles
+  const j = createNewGameState(556677);
+  const pr = createPrisonState(10, createRng(12), j.player.gender);
+  pr.commissaryBalance = 200;
+  j.prison = pr;
+  j.player.prisonMonths = 10;
+  ensurePodInmates(j, pr, createRng(13), 4);
+  const podNpc = getPodInmates(j)[0];
+
+  const bRamen = buyPodContraband(j, 'ramen');
+  assert.equal(bRamen.ok, true);
+  const bCigs = buyPodContraband(bRamen.state, 'cigs');
+  assert.equal(bCigs.ok, true);
+  const st = stashPodContraband(bCigs.state, 'ramen');
+  assert.equal(st.ok, true);
+  assert.equal(st.state.prison!.contraband!.stash.ramen, 1);
+  const ust = unstashPodContraband(st.state, 'ramen');
+  assert.equal(ust.ok, true);
+  const tr = tradeContrabandToInmate(ust.state, podNpc.id, 'ramen');
+  assert.equal(tr.ok, true);
+  const fl = sellPodContraband(tr.state, 'cigs');
+  assert.equal(fl.ok, true);
+
+  const h1 = executePodHustle(fl.state, 'laundry_barber');
+  assert.equal(h1.ok, true);
+  assert.equal(executePodHustle(h1.state, 'laundry_barber').ok, false, 'Hustle capped 1/mo');
+  const h2 = executePodHustle(h1.state, 'spades_book');
+  assert.equal(h2.ok, true);
+  const h3 = executePodHustle(h2.state, 'hold_gang_pack');
+  assert.equal(h3.ok, true);
 });
 
 console.log('\nAll simulation tests passed!');

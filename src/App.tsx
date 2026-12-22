@@ -144,6 +144,9 @@ import {
   recordDeath,
   RELATIONSHIP_ACTIONS,
   reloadWeapon,
+  borrowWeaponFromNpc,
+  canShareWeaponWithNpc,
+  retrieveWeaponFromNpc,
   repairVehicle,
   repairWeapon,
   resolveCourtTrial,
@@ -3421,6 +3424,51 @@ export default function App() {
                       })}
                     </div>
 
+                    {/* Weapon Lending / Borrowing / Retrieval on Contact Profile */}
+                    {selectedNpc.alive && (() => {
+                      const heldFromPlayer = (selectedNpc.heldWeapons ?? []).filter((w) => w.ownerId === 'player');
+                      const shareCheck = canShareWeaponWithNpc(state, selectedNpc.id);
+                      const canBorrow = shareCheck.ok && canUseTurnAction(state, `borrow:npc:${selectedNpc.id}`, 1);
+                      const sameSpot = Boolean(state.prison) === Boolean(selectedNpc.inPrison);
+                      if (!shareCheck.ok && heldFromPlayer.length === 0) return null;
+                      return (
+                        <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-[#262632] pt-2">
+                          <span className="text-[9px] uppercase tracking-wider text-[#6c6a76]">Iron:</span>
+                          {shareCheck.ok && (
+                            <button
+                              type="button"
+                              disabled={!canBorrow}
+                              onClick={() => {
+                                const r = borrowWeaponFromNpc(state, selectedNpc.id);
+                                setState(r.state);
+                                setToast(r.msg);
+                                playSfx(r.ok ? 'metal' : 'click', state.settings.muted);
+                              }}
+                              className="h-7 border border-[#4a7ba7]/70 bg-[#141d26] px-2 text-[10px] text-[#6fa2d4] disabled:opacity-40"
+                            >
+                              {canBorrow ? 'Borrow Iron' : 'Borrowed (Done)'}
+                            </button>
+                          )}
+                          {heldFromPlayer.map((hw) => (
+                            <button
+                              key={hw.id}
+                              type="button"
+                              disabled={!sameSpot}
+                              onClick={() => {
+                                const r = retrieveWeaponFromNpc(state, selectedNpc.id, hw.id);
+                                setState(r.state);
+                                setToast(r.msg);
+                                playSfx(r.ok ? 'metal' : 'click', state.settings.muted);
+                              }}
+                              className="h-7 border border-[#c8963e]/70 bg-[#211a10] px-2 text-[10px] text-[#d6a754] disabled:opacity-40"
+                            >
+                              Pick Up {hw.name}{hw.hot ? ` (${hw.coolMonthsLeft ?? 1}m)` : ' (Clean)'}
+                            </button>
+                          ))}
+                        </div>
+                      );
+                    })()}
+
                     {selectedNpc.history.length > 0 && (
                       <div className="mt-3 border-t border-[#262632] pt-2 text-[10px] text-[#6c6a76]">
                         Recent: {selectedNpc.history.slice(0, 2).map((h) => `${h.date} — ${h.note}`).join(' · ')}
@@ -3443,6 +3491,8 @@ export default function App() {
                   onAction={handlePrisonAction}
                   onInmateAction={handlePodInmateAction}
                   onKeepHeadDown={handleKeepHeadDown}
+                  onSetState={setState}
+                  onToast={setToast}
                   headingFont={headingFont}
                 />
               ) : (

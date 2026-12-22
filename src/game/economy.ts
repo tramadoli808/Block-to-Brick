@@ -19,6 +19,7 @@ export function createWeaponInstance(defId: string, origin: WeaponInstance['orig
     defId: def.id,
     name: def.name,
     kind: def.kind,
+    tier: def.tier ?? 1,
     damage: def.damage,
     ammo: def.maxAmmo,
     maxAmmo: def.maxAmmo,
@@ -30,6 +31,8 @@ export function createWeaponInstance(defId: string, origin: WeaponInstance['orig
     origin,
     hot: false,
     hotCount: 0,
+    ownerId: 'player',
+    custody: 'player',
   };
 }
 
@@ -70,8 +73,17 @@ export function damageCarryWeapon(
   const jammed = w.durability < 30 && rng() < 0.35;
   if (w.durability <= 0) {
     const brokenName = w.name;
+    const ownerId = w.ownerId;
     state.player.weapons = state.player.weapons.filter((x) => x.id !== w.id);
     state.player.carryWeaponId = null;
+    if (ownerId && ownerId !== 'player') {
+      const owner = state.npcs.find((n) => n.id === ownerId && n.alive);
+      if (owner) {
+        owner.bond = clamp(owner.bond - 22, -100, 100);
+        owner.grudgeScore = clamp(owner.grudgeScore + 28, 0, 100);
+        owner.grudge = owner.grudgeScore >= 75 ? 'blood' : owner.grudgeScore >= 42 ? 'beef' : owner.grudgeScore >= 16 ? 'tension' : 'none';
+      }
+    }
     return { jammed: true, broke: true, name: brokenName };
   }
   return { jammed, broke: false, name: w.name };
@@ -699,5 +711,525 @@ export function togglePropertyFront(prev: GameState, tileId: string): { state: G
     deltas: [{ label: `-$${fee}`, tone: 'neg' }, { label: 'clean deposits', tone: 'blue' }],
   });
   return { state: next, ok: true, msg: `${nPr.label} is now an active Business Front!` };
+}
+
+// ============================================================
+// Weapon Sharing: Give / Lend / Borrow / Cool Hot / Gang Stash
+// ============================================================
+
+export function getWeaponTier(w: Pick<WeaponInstance, 'tier' | 'defId'>): 0 | 1 | 2 | 3 | 4 {
+  if (w.tier !== undefined) return w.tier;
+  const def = WEAPON_CATALOG.find((d) => d.id === w.defId);
+  return def?.tier ?? 1;
+}
+
+export function canShareWeaponWithNpc(state: GameState, npcId: string): { ok: boolean; reason?: string } {
+  const npc = state.npcs.find((n) => n.id === npcId);
+  if (!npc || !npc.alive) return { ok: false, reason: 'Contact unavailable.' };
+  const isJailed = Boolean(state.prison);
+  const npcJailed = Boolean(npc.inPrison);
+  if (isJailed && !npcJailed) return { ok: false, reason: 'Cannot pass steel across the visiting glass.' };
+  if (!isJailed && npcJailed) return { ok: false, reason: 'Cannot pass steel into County Pod B.' };
+  if (isJailed && npcJailed) return { ok: true };
+  if (npc.grudge === 'blood' || npc.grudge === 'beef') return { ok: false, reason: 'Bad blood — too risky.' };
+  if (npc.bond < 25) return { ok: false, reason: 'Need Bond +25 to trust with iron.' };
+  return { ok: true };
+}
+
+export function giveOrLendWeaponToNpc(
+  prev: GameState,
+  weaponId: string,
+  npcId: string,
+  mode: 'give' | 'lend' | 'cool'
+): { state: GameState; ok: boolean; msg: string } {
+  const shareCheck = canShareWeaponWithNpc(prev, npcId);
+  if (!shareCheck.ok) return { state: prev, ok: false, msg: shareCheck.reason ?? 'Cannot share weapon.' };
+
+  const wSrc = prev.player.weapons.find((x) => x.id === weaponId);
+  if (!wSrc) return { state: prev, ok: false, msg: 'Weapon not found.' };
+  if (prev.prison && wSrc.kind !== 'melee') {
+    return { state: prev, ok: false, msg: 'Only improvised/melee gear moves inside Pod B.' };
+  }
+  if (mode === 'cool' && !wSrc.hot) {
+    return { state: prev, ok: false, msg: `${wSrc.name} is already clean.` };
+  }
+  if (mode === 'give' && wSrc.ownerId && wSrc.ownerId !== 'player') {
+    return { state: prev, ok: false, msg: 'Cannot gift away someone else’s piece — return it instead.' };
+  }
+
+  const next = cloneGameState(prev);
+  const npc = next.npcs.find((n) => n.id === npcId)!;
+  const idx = next.player.weapons.findIndex((x) => x.id === weaponId);
+  const [moved] = next.player.weapons.splice(idx, 1);
+  if (next.player.carryWeaponId === weaponId) next.player.carryWeaponId = null;
+
+  if (!npc.heldWeapons) npc.heldWeapons = [];
+
+  if (mode === 'give') {
+    moved.ownerId = npc.id;
+    moved.custody = 'npc';
+    moved.custodyNpcId = npc.id;
+    if (moved.hot) moved.coolMonthsLeft = 3;
+    npc.heldWeapons.push(moved);
+    const bondGain = moved.hot ? 4 : Math.min(20, 8 + getWeaponTier(moved) * 3);
+    npc.bond = clamp(npc.bond + bondGain, -100, 100);
+    const heatDrop = moved.hot ? 10 : 0;
+    if (heatDrop > 0) next.player.heat = clamp(next.player.heat - heatDrop, 0, 100);
+    next.feed.unshift({
+      id: uid('f'),
+      turn: next.turn,
+      month: next.month,
+      year: next.timeline_year,
+      category: moved.hot ? 'law' : 'social',
+      location: next.prison ? 'County Pod B' : 'Back Alley Handoff',
+      title: `Gave ${moved.name} to ${npc.name}`,
+      body: moved.hot
+        ? `Handed off the hot ${moved.name} for keeps. Off your person now — ballistics trail cooled a bit.`
+        : `Slid your ${moved.name} into ${npc.name}’s hands. Real trust built.`,
+      speakerId: npc.id,
+      speakerName: npc.name,
+      deltas: [
+        { label: `+${bondGain} bond`, tone: 'pos' },
+        ...(heatDrop > 0 ? [{ label: `-${heatDrop} heat`, tone: 'blue' as const }] : []),
+      ],
+    });
+    return { state: next, ok: true, msg: `Gave ${moved.name} to ${npc.name}.` };
+  }
+
+  // lend or cool (player retains ownership, NPC holds custody)
+  moved.ownerId = 'player';
+  moved.custody = 'npc';
+  moved.custodyNpcId = npc.id;
+  if (moved.hot) {
+    moved.coolMonthsLeft = 3;
+    next.player.heat = clamp(next.player.heat - 8, 0, 100);
+  }
+  npc.heldWeapons.push(moved);
+  const bondDelta = mode === 'cool' ? -3 : 3;
+  npc.bond = clamp(npc.bond + bondDelta, -100, 100);
+
+  next.feed.unshift({
+    id: uid('f'),
+    turn: next.turn,
+    month: next.month,
+    year: next.timeline_year,
+    category: moved.hot ? 'law' : 'social',
+    location: next.prison ? 'County Pod B' : 'Safe Drop',
+    title: mode === 'cool' ? `Stashed Hot ${moved.name} w/ ${npc.name}` : `Lent ${moved.name} to ${npc.name}`,
+    body: moved.hot
+      ? `${npc.name} wrapped it in oilcloth to sit off-body. Cools clean in ${moved.coolMonthsLeft} month${moved.coolMonthsLeft === 1 ? '' : 's'} — watch out for sweeps.`
+      : `${npc.name} is holding your ${moved.name} until you ask for it back.`,
+    speakerId: npc.id,
+    speakerName: npc.name,
+    deltas: [
+      ...(moved.hot ? [{ label: 'cooling 3m', tone: 'blue' as const }, { label: '-8 heat', tone: 'pos' as const }] : []),
+      { label: `${bondDelta >= 0 ? '+' : ''}${bondDelta} bond`, tone: bondDelta >= 0 ? 'pos' : 'neutral' },
+    ],
+  });
+  return {
+    state: next,
+    ok: true,
+    msg: mode === 'cool' ? `${moved.name} cooling with ${npc.name} (3m).` : `Lent ${moved.name} to ${npc.name}.`,
+  };
+}
+
+export function retrieveWeaponFromNpc(
+  prev: GameState,
+  npcId: string,
+  weaponId: string
+): { state: GameState; ok: boolean; msg: string } {
+  const npcSrc = prev.npcs.find((n) => n.id === npcId && n.alive);
+  if (!npcSrc) return { state: prev, ok: false, msg: 'Contact unavailable.' };
+  const isJailed = Boolean(prev.prison);
+  if (isJailed !== Boolean(npcSrc.inPrison)) {
+    return { state: prev, ok: false, msg: 'Not in the same spot to hand off iron.' };
+  }
+  const held = (npcSrc.heldWeapons ?? []).find((w) => w.id === weaponId);
+  if (!held) return { state: prev, ok: false, msg: 'Weapon not held by contact.' };
+  if (held.ownerId !== 'player') return { state: prev, ok: false, msg: 'You gifted that piece — use Borrow instead.' };
+
+  const next = cloneGameState(prev);
+  const npc = next.npcs.find((n) => n.id === npcId)!;
+  npc.heldWeapons = (npc.heldWeapons ?? []).filter((w) => w.id !== weaponId);
+  const returned: WeaponInstance = {
+    ...held,
+    custody: 'player',
+    custodyNpcId: undefined,
+    coolMonthsLeft: undefined,
+  };
+  next.player.weapons.push(returned);
+  if (!next.player.carryWeaponId) next.player.carryWeaponId = returned.id;
+
+  next.feed.unshift({
+    id: uid('f'),
+    turn: next.turn,
+    month: next.month,
+    year: next.timeline_year,
+    category: 'life',
+    location: next.prison ? 'County Pod B' : 'Curb Handoff',
+    title: `Picked Up ${returned.name} From ${npc.name}`,
+    body: returned.hot
+      ? `Still warm (${returned.coolMonthsLeft ?? 1}m cooling left) — careful keeping it in Carry.`
+      : `Got your ${returned.name} back clean and wiped down.`,
+    speakerId: npc.id,
+    speakerName: npc.name,
+    deltas: [{ label: returned.hot ? 'still hot' : 'clean iron', tone: returned.hot ? 'heat' : 'pos' }],
+  });
+  return { state: next, ok: true, msg: `Retrieved ${returned.name} from ${npc.name}.` };
+}
+
+export function borrowWeaponFromNpc(prev: GameState, npcId: string): { state: GameState; ok: boolean; msg: string } {
+  const shareCheck = canShareWeaponWithNpc(prev, npcId);
+  if (!shareCheck.ok) return { state: prev, ok: false, msg: shareCheck.reason ?? 'Cannot borrow.' };
+  const npcSrc = prev.npcs.find((n) => n.id === npcId)!;
+  const cdKey = `borrow:npc:${npcId}`;
+  if (!canUseTurnAction(prev, cdKey, 1)) {
+    return { state: prev, ok: false, msg: `Already asked ${npcSrc.name} for iron this month.` };
+  }
+
+  const next = cloneGameState(prev);
+  recordTurnAction(next, cdKey);
+  const npc = next.npcs.find((n) => n.id === npcId)!;
+  const isJailed = Boolean(next.prison);
+
+  // If NPC already holds a weapon they own, hand that exact item; otherwise spot a fitting piece
+  const ownedHeld = (npc.heldWeapons ?? []).find((w) => w.ownerId === npc.id);
+  let loaned: WeaponInstance | null = null;
+  if (ownedHeld) {
+    if (isJailed && ownedHeld.kind !== 'melee') {
+      return { state: prev, ok: false, msg: 'No firearms inside Pod B.' };
+    }
+    npc.heldWeapons = (npc.heldWeapons ?? []).filter((w) => w.id !== ownedHeld.id);
+    loaned = { ...ownedHeld, ownerId: npc.id, custody: 'player', custodyNpcId: undefined, coolMonthsLeft: undefined };
+  } else {
+    const rng = createRng(next.city.seed + next.turn * 47 + npc.name.length * 19);
+    const pool = isJailed
+      ? ['shank', 'padlock_sock', 'box_cutter']
+      : npc.gangId && npc.crewRank >= 3
+        ? ['pistol9', 'pistol45', 'revolver', 'pump12']
+        : npc.bond >= 55
+          ? ['snub38', 'pistol380', 'pistol9']
+          : ['blade', 'crowbar', 'pistol22', 'snub38'];
+    const defId = pick(pool, rng);
+    loaned = createWeaponInstance(defId, 'loot');
+    if (loaned) {
+      loaned.ownerId = npc.id;
+      loaned.custody = 'player';
+      loaned.durability = 75 + Math.floor(rng() * 25);
+    }
+  }
+
+  if (!loaned) return { state: prev, ok: false, msg: 'Nothing spare to borrow.' };
+  next.player.weapons.push(loaned);
+  if (!next.player.carryWeaponId) next.player.carryWeaponId = loaned.id;
+  npc.bond = clamp(npc.bond - 2, -100, 100);
+  if (isJailed && next.prison && loaned.kind === 'melee') next.prison.hasShank = true;
+
+  next.feed.unshift({
+    id: uid('f'),
+    turn: next.turn,
+    month: next.month,
+    year: next.timeline_year,
+    category: 'social',
+    location: isJailed ? 'County Pod B' : 'Back Porch Loan',
+    title: `Borrowed ${loaned.name} From ${npc.name}`,
+    body: `${npc.name} spotted you their ${loaned.name}. Keep it clean and bring it back when you’re done.`,
+    speakerId: npc.id,
+    speakerName: npc.name,
+    deltas: [{ label: `borrowed`, tone: 'blue' }, { label: `dmg ${loaned.damage}`, tone: 'gold' }],
+  });
+  return { state: next, ok: true, msg: `Borrowed ${loaned.name} from ${npc.name}.` };
+}
+
+export function returnBorrowedWeapon(prev: GameState, weaponId: string): { state: GameState; ok: boolean; msg: string } {
+  const wSrc = prev.player.weapons.find((x) => x.id === weaponId);
+  if (!wSrc || !wSrc.ownerId || wSrc.ownerId === 'player') {
+    return { state: prev, ok: false, msg: 'That weapon isn’t borrowed.' };
+  }
+  const ownerSrc = prev.npcs.find((n) => n.id === wSrc.ownerId && n.alive);
+  const next = cloneGameState(prev);
+  const idx = next.player.weapons.findIndex((x) => x.id === weaponId);
+  const [returned] = next.player.weapons.splice(idx, 1);
+  if (next.player.carryWeaponId === weaponId) next.player.carryWeaponId = null;
+
+  if (ownerSrc) {
+    const owner = next.npcs.find((n) => n.id === ownerSrc.id)!;
+    if (Boolean(next.prison) !== Boolean(owner.inPrison)) {
+      return { state: prev, ok: false, msg: `${owner.name} isn’t in the same spot to take it back.` };
+    }
+    if (!owner.heldWeapons) owner.heldWeapons = [];
+    returned.custody = 'npc';
+    returned.custodyNpcId = owner.id;
+    owner.heldWeapons.push(returned);
+    const delta = returned.hot ? -10 : 8;
+    owner.bond = clamp(owner.bond + delta, -100, 100);
+    if (returned.hot) {
+      owner.grudgeScore = clamp(owner.grudgeScore + 18, 0, 100);
+      owner.grudge = owner.grudgeScore >= 75 ? 'blood' : owner.grudgeScore >= 42 ? 'beef' : owner.grudgeScore >= 16 ? 'tension' : 'none';
+    }
+    next.feed.unshift({
+      id: uid('f'),
+      turn: next.turn,
+      month: next.month,
+      year: next.timeline_year,
+      category: 'social',
+      location: next.prison ? 'County Pod B' : 'Curb Handoff',
+      title: `Returned ${returned.name} to ${owner.name}`,
+      body: returned.hot
+        ? `${owner.name} wasn’t happy getting their piece back hot.`
+        : `Handed back ${returned.name} clean. ${owner.name} respected the word.`,
+      speakerId: owner.id,
+      speakerName: owner.name,
+      deltas: [{ label: `${delta >= 0 ? '+' : ''}${delta} bond`, tone: delta >= 0 ? 'pos' : 'neg' }],
+    });
+    return { state: next, ok: true, msg: `Returned ${returned.name} to ${owner.name}.` };
+  }
+
+  // Owner was a gang stash
+  const g = next.gangs.find((x) => x.id === returned.ownerId);
+  if (g) {
+    if (!g.weaponStash) g.weaponStash = [];
+    returned.custody = 'gang_stash';
+    returned.custodyNpcId = undefined;
+    if (returned.hot) returned.coolMonthsLeft = 2;
+    g.weaponStash.push(returned);
+  }
+  return { state: next, ok: true, msg: `Returned ${returned.name} to crew stash.` };
+}
+
+export function depositWeaponToGangStash(prev: GameState, weaponId: string): { state: GameState; ok: boolean; msg: string } {
+  if (prev.prison) return { state: prev, ok: false, msg: 'No gang stash access from County.' };
+  const gangId = prev.player.gangId;
+  if (!gangId) return { state: prev, ok: false, msg: 'Join a crew to unlock the Gang Stash.' };
+  const gangSrc = prev.gangs.find((g) => g.id === gangId);
+  if (!gangSrc) return { state: prev, ok: false, msg: 'Gang not found.' };
+  if ((gangSrc.weaponStash?.length ?? 0) >= 8) {
+    return { state: prev, ok: false, msg: `${gangSrc.name} stash locker is full (8/8).` };
+  }
+  const wSrc = prev.player.weapons.find((x) => x.id === weaponId);
+  if (!wSrc) return { state: prev, ok: false, msg: 'Weapon not found.' };
+
+  const next = cloneGameState(prev);
+  const gang = next.gangs.find((g) => g.id === gangId)!;
+  if (!gang.weaponStash) gang.weaponStash = [];
+  const idx = next.player.weapons.findIndex((x) => x.id === weaponId);
+  const [moved] = next.player.weapons.splice(idx, 1);
+  if (next.player.carryWeaponId === weaponId) next.player.carryWeaponId = null;
+
+  moved.custody = 'gang_stash';
+  moved.custodyNpcId = undefined;
+  const coolTime = (gang.heat ?? 0) >= 65 ? 3 : 2;
+  if (moved.hot) {
+    moved.coolMonthsLeft = coolTime;
+    gang.stashHeat = clamp((gang.stashHeat ?? 0) + 18, 0, 100);
+    next.player.heat = clamp(next.player.heat - 10, 0, 100);
+  } else {
+    gang.stashHeat = clamp((gang.stashHeat ?? 0) + 4, 0, 100);
+  }
+  gang.weaponStash.push(moved);
+
+  next.feed.unshift({
+    id: uid('f'),
+    turn: next.turn,
+    month: next.month,
+    year: next.timeline_year,
+    category: 'gang',
+    location: `${gang.name} Stash`,
+    title: moved.hot ? `Dropped Hot ${moved.name} in Stash` : `Stashed ${moved.name}`,
+    body: moved.hot
+      ? `Locked behind false paneling in ${gang.name}’s locker. Cools off in ${coolTime} months unless a raid hits.`
+      : `Stored ${moved.name} in ${gang.name}’s shared armory locker.`,
+    deltas: [
+      { label: `${gang.tag} stash`, tone: 'purple' },
+      ...(moved.hot ? [{ label: `cooling ${coolTime}m`, tone: 'blue' as const }, { label: '-10 heat', tone: 'pos' as const }] : []),
+    ],
+  });
+  return { state: next, ok: true, msg: `Stored ${moved.name} in ${gang.name} stash.` };
+}
+
+export function withdrawWeaponFromGangStash(prev: GameState, weaponId: string): { state: GameState; ok: boolean; msg: string } {
+  if (prev.prison) return { state: prev, ok: false, msg: 'No gang stash access from County.' };
+  const gangId = prev.player.gangId;
+  if (!gangId) return { state: prev, ok: false, msg: 'Not in a crew.' };
+  const gangSrc = prev.gangs.find((g) => g.id === gangId);
+  const wSrc = gangSrc?.weaponStash?.find((w) => w.id === weaponId);
+  if (!gangSrc || !wSrc) return { state: prev, ok: false, msg: 'Weapon not in stash.' };
+
+  const next = cloneGameState(prev);
+  const gang = next.gangs.find((g) => g.id === gangId)!;
+  gang.weaponStash = (gang.weaponStash ?? []).filter((w) => w.id !== weaponId);
+  const pulled: WeaponInstance = {
+    ...wSrc,
+    custody: 'player',
+    custodyNpcId: undefined,
+    coolMonthsLeft: undefined,
+  };
+  next.player.weapons.push(pulled);
+  if (!next.player.carryWeaponId) next.player.carryWeaponId = pulled.id;
+
+  next.feed.unshift({
+    id: uid('f'),
+    turn: next.turn,
+    month: next.month,
+    year: next.timeline_year,
+    category: 'gang',
+    location: `${gang.name} Stash`,
+    title: `Pulled ${pulled.name} From Stash`,
+    body: pulled.hot
+      ? `Still hot (${wSrc.coolMonthsLeft ?? 1}m cooling left) — move smart.`
+      : `Clean pull from ${gang.name}’s locker.`,
+    deltas: [{ label: pulled.hot ? 'still hot' : 'clean iron', tone: pulled.hot ? 'heat' : 'pos' }],
+  });
+  return { state: next, ok: true, msg: `Pulled ${pulled.name} from ${gang.name} stash.` };
+}
+
+export function tickWeaponCoolingAndStashes(
+  state: GameState,
+  rng: () => number,
+  addFeed: (entry: Omit<GameState['feed'][number], 'id' | 'turn' | 'month' | 'year'>) => void
+): void {
+  // 1) Cool hot weapons held by NPCs + drop lost items if holder died or cut off
+  for (const npc of state.npcs) {
+    if (!npc.heldWeapons || npc.heldWeapons.length === 0) continue;
+    if (!npc.alive || npc.cutOff) {
+      const playerOwned = npc.heldWeapons.filter((w) => w.ownerId === 'player');
+      if (playerOwned.length > 0) {
+        addFeed({
+          category: 'law',
+          location: 'Street Word',
+          title: `Lost Stashed Iron (${npc.name})`,
+          body: npc.alive
+            ? `${npc.name} cut ties and disappeared with your ${playerOwned.map((w) => w.name).join(', ')}.`
+            : `${npc.name} passed away — your ${playerOwned.map((w) => w.name).join(', ')} vanished in the cleanup.`,
+          deltas: [{ label: `-${playerOwned.length} gun`, tone: 'neg' }],
+        });
+      }
+      npc.heldWeapons = [];
+      continue;
+    }
+    const kept: WeaponInstance[] = [];
+    for (const w of npc.heldWeapons) {
+      if (w.ownerId === 'player' && w.hot && (w.coolMonthsLeft ?? 0) > 0) {
+        w.coolMonthsLeft = (w.coolMonthsLeft ?? 1) - 1;
+        // Small police-sweep risk if NPC is hot or player heat is extreme
+        if (rng() < (state.player.heat >= 80 ? 0.09 : 0.03)) {
+          addFeed({
+            category: 'law',
+            location: 'Precinct Sweep',
+            title: `Homie Pinched — Lost ${w.name}`,
+            body: `Cops tossed ${npc.name}’s spot and seized your cooling ${w.name}.`,
+            speakerId: npc.id,
+            speakerName: npc.name,
+            deltas: [{ label: 'iron seized', tone: 'neg' }, { label: '+6 heat', tone: 'heat' }],
+          });
+          state.player.heat = clamp(state.player.heat + 6, 0, 100);
+          continue;
+        }
+        if (w.coolMonthsLeft <= 0) {
+          w.hot = false;
+          w.hotCount = 0;
+          w.coolMonthsLeft = undefined;
+          addFeed({
+            category: 'life',
+            location: 'Safe Drop',
+            title: `${w.name} Cooled Off`,
+            body: `${npc.name} says the ${w.name} is cold and wiped clean — ready for pickup whenever you want it.`,
+            speakerId: npc.id,
+            speakerName: npc.name,
+            deltas: [{ label: 'iron clean', tone: 'blue' }],
+          });
+        }
+      }
+      kept.push(w);
+    }
+    npc.heldWeapons = kept;
+  }
+
+  // 2) Cool hot weapons inside Gang Stash lockers + high-heat raid chance
+  for (const g of state.gangs) {
+    if (!g.weaponStash || g.weaponStash.length === 0) continue;
+    g.stashHeat = clamp((g.stashHeat ?? 0) - 5, 0, 100);
+    const isPlayerGang = state.player.gangId === g.id;
+    const raidChance =
+      (state.city.activeCrisis?.kind === 'crackdown' ? 0.06 : 0) +
+      ((g.stashHeat ?? 0) >= 60 ? 0.06 : (g.heat ?? 0) >= 75 ? 0.04 : 0.015);
+    if (isPlayerGang && rng() < raidChance) {
+      const hotIdx = g.weaponStash.findIndex((w) => w.hot);
+      const dropIdx = hotIdx >= 0 ? hotIdx : 0;
+      const [seized] = g.weaponStash.splice(dropIdx, 1);
+      g.stashHeat = clamp((g.stashHeat ?? 0) - 20, 0, 100);
+      addFeed({
+        category: 'law',
+        location: `${g.name} Stash`,
+        title: `Stash Raided — Lost ${seized.name}`,
+        body: `Taskforce busted into ${g.name}’s locker and bagged the ${seized.name}.`,
+        deltas: [{ label: 'stash raided', tone: 'neg' }, { label: '+8 heat', tone: 'heat' }],
+      });
+      state.player.heat = clamp(state.player.heat + 8, 0, 100);
+      if (g.weaponStash.length === 0) continue;
+    }
+
+    for (const w of g.weaponStash) {
+      if (w.hot && (w.coolMonthsLeft ?? 0) > 0) {
+        w.coolMonthsLeft = (w.coolMonthsLeft ?? 1) - 1;
+        if (w.coolMonthsLeft <= 0) {
+          w.hot = false;
+          w.hotCount = 0;
+          w.coolMonthsLeft = undefined;
+          if (isPlayerGang) {
+            addFeed({
+              category: 'gang',
+              location: `${g.name} Stash`,
+              title: `${w.name} Cooled Off`,
+              body: `Ballistics heat cleared inside ${g.name}’s locker — ${w.name} is clean to pull.`,
+              deltas: [{ label: 'iron clean', tone: 'blue' }],
+            });
+          }
+        }
+      }
+    }
+  }
+}
+
+// ============================================================
+// Shared Conflict Lethality Formula (Fights / Ambushes / Pod)
+// ============================================================
+
+export function rollConflictLethality(params: {
+  weapon: WeaponInstance | null;
+  roundsFired: boolean;
+  targetHpAfter: number;
+  context: 'ambush' | 'street_fight' | 'pod_fight';
+  rng: () => number;
+}): { fatal: boolean; chance: number } {
+  const { weapon, roundsFired, targetHpAfter, context, rng } = params;
+  if (targetHpAfter <= 0) return { fatal: true, chance: 1 };
+
+  let chance = 0;
+  if (weapon && weapon.kind !== 'melee' && roundsFired) {
+    // Loaded firearm fired during conflict — serious real-world fatality risk
+    const dmgScale = clamp((weapon.damage - 18) / 56, 0, 1);
+    chance = 0.28 + dmgScale * 0.42; // 28% (.22) up to ~70% (ext rifle / shotgun)
+    if (weapon.kind === 'shotgun' || weapon.kind === 'rifle') chance += 0.1;
+    else if (weapon.kind === 'smg') chance += 0.06;
+    if (context === 'ambush') chance += 0.04;
+  } else if (weapon && weapon.kind === 'melee') {
+    // Heavy blades / crowbars / shanks can kill
+    if (weapon.damage >= 22 || weapon.defId === 'shank' || weapon.defId === 'box_cutter' || weapon.defId === 'blade') {
+      chance = 0.14 + clamp((weapon.damage - 14) / 30, 0, 0.16);
+    } else {
+      chance = 0.06;
+    }
+  } else {
+    // Bare hands / light scuffle
+    chance = targetHpAfter <= 18 ? 0.08 : 0.02;
+  }
+
+  // Badly battered targets drop much faster
+  if (targetHpAfter <= 12) chance += 0.25;
+  else if (targetHpAfter <= 25) chance += 0.12;
+
+  chance = clamp(chance, 0.02, 0.92);
+  return { fatal: rng() < chance, chance };
 }
 

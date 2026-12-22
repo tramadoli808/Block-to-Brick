@@ -1,28 +1,33 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Car } from 'lucide-react';
-import { VEHICLE_COLORS, WEAPON_CATALOG } from '../game/data';
+import { VEHICLE_COLORS, WEAPON_CATALOG, WEAPON_TIER_LABELS } from '../game/data';
 import {
   buyVehicle,
   buyWeapon,
   chopVehicle,
   clamp,
+  depositWeaponToGangStash,
   dumpWeapon,
   fortifySinglePropertyState,
   getCurrentAutoLot,
   getKarmaPrice,
+  giveOrLendWeaponToNpc,
   refreshAutoLot,
   reloadWeapon,
   repairVehicle,
   repairWeapon,
   replateVehicle,
+  retrieveWeaponFromNpc,
+  returnBorrowedWeapon,
   sellVehicle,
   sellWeapon,
   setCarryWeapon,
   wipeWeaponSerial,
+  withdrawWeaponFromGangStash,
 } from '../game/engine';
 import { playSfx } from '../game/audio';
 import { canUseTurnAction, getTurnActionCount } from '../game/utils';
-import type { GameState, Tile, WeaponInstance } from '../game/types';
+import type { GameState, Tile, WeaponInstance, WeaponTier } from '../game/types';
 
 interface ArmorySubTabProps {
   state: GameState;
@@ -36,173 +41,386 @@ export const ArmorySubTab: React.FC<ArmorySubTabProps> = ({
   carryWeapon,
   onSetState,
   onToast,
-}) => (
-  <div className="space-y-4">
-    <section className="space-y-2.5 border border-[#262632] bg-[#111115] p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-xs font-semibold text-[#ecebe4]">Active Carry Slot vs Home Stash</h3>
-        <span className="text-[10px] text-[#d96363]">
-          {carryWeapon?.illegal ? 'Warning: illegal item in Carry — seized on police sweep!' : 'Carry slot clean'}
-        </span>
-      </div>
-      {state.player.weapons.length === 0 ? (
-        <p className="text-xs text-[#9896a3]">No weapons owned yet. Browse Goldline Pawn or the Back-Alley Plug below.</p>
-      ) : (
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          {state.player.weapons.map((w) => {
-            const carried = state.player.carryWeaponId === w.id;
-            const dur = w.durability ?? 100;
-            const repFee = getKarmaPrice(Math.max(15, Math.round((100 - dur) * 0.45)), state.player.karma ?? 0, 'clean');
-            return (
-              <div key={w.id} className={`border p-3 text-xs ${carried ? 'border-[#d6a754] bg-[#1d1810]' : 'border-[#262632] bg-[#0a0a0c]'}`}>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-[#ecebe4]">
-                    {w.name}
-                    {w.hot && (
-                      <span className="ml-1.5 border border-[#d96363] bg-[#2a1515] px-1 py-0.5 text-[9px] font-semibold uppercase text-[#f0a3a3]">
-                        HOT{(w.hotCount ?? 0) > 1 ? ` ×${w.hotCount}` : ''}
-                      </span>
-                    )}
-                  </span>
-                  <span className="text-[10px] uppercase text-[#d6a754]">{carried ? 'CARRY' : 'STASH'}</span>
-                </div>
-                <p className="mt-0.5 text-[10px] text-[#9896a3] tabular-nums">
-                  DMG {w.damage} · {w.maxAmmo > 0 ? `Ammo ${w.ammo}/${w.maxAmmo}` : 'Melee'} · Cond{' '}
-                  <span className={dur < 30 ? 'font-semibold text-[#d96363]' : dur < 65 ? 'text-[#c8963e]' : 'text-[#4fb477]'}>
-                    {dur}%{dur < 30 ? ' (Jam risk)' : ''}
-                  </span>
-                </p>
-                <div className="mt-2 flex flex-wrap gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onSetState((p) => setCarryWeapon(p, carried ? null : w.id));
-                      playSfx('metal', state.settings.muted);
-                    }}
-                    className="h-7 border border-[#262632] bg-[#18181f] px-2 text-[10px] text-[#ecebe4]"
-                  >
-                    {carried ? 'Move to Stash' : 'Equip Carry'}
-                  </button>
-                  {w.maxAmmo > 0 && w.ammo < w.maxAmmo && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const r = reloadWeapon(state, w.id);
-                        onSetState(r.state);
-                        onToast(r.msg);
-                        playSfx(r.ok ? 'reload' : 'click', state.settings.muted);
-                      }}
-                      className="h-7 border border-[#4a7ba7] bg-[#141d26] px-2 text-[10px] text-[#6fa2d4]"
-                    >
-                      Reload (${w.ammoCost})
-                    </button>
-                  )}
-                  {dur < 100 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const r = repairWeapon(state, w.id);
-                        onSetState(r.state);
-                        onToast(r.msg);
-                        playSfx(r.ok ? 'metal' : 'click', state.settings.muted);
-                      }}
-                      className="h-7 border border-[#c8963e] bg-[#211a10] px-2 text-[10px] text-[#d6a754]"
-                    >
-                      Repair (${repFee})
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    disabled={Boolean(w.hot)}
-                    title={w.hot ? 'Wipe serial before selling to pawn' : 'Sell weapon'}
-                    onClick={() => {
-                      onSetState((p) => sellWeapon(p, w.id));
-                      playSfx('coin', state.settings.muted);
-                    }}
-                    className="h-7 border border-[#2e8b57] bg-[#132118] px-2 text-[10px] text-[#4fb477] disabled:opacity-40"
-                  >
-                    {w.hot ? 'Sell (Hot)' : `Sell ($${Math.max(10, Math.round(w.resale * clamp(dur / 100, 0.35, 1)))})`}
-                  </button>
-                  {w.hot && (
-                    <button
-                      type="button"
-                      disabled={!canUseTurnAction(state, 'clean:wipe_wep', 2)}
-                      onClick={() => {
-                        const r = wipeWeaponSerial(state, w.id);
-                        onSetState(r.state);
-                        onToast(r.msg);
-                        playSfx(r.ok ? 'metal' : 'click', state.settings.muted);
-                      }}
-                      className="h-7 border border-[#6fa2d4] bg-[#121c26] px-2 text-[10px] text-[#6fa2d4] disabled:opacity-40"
-                    >
-                      Wipe (${getKarmaPrice(90, state.player.karma ?? 0, 'plug')})
-                    </button>
-                  )}
-                  {(w.hot || w.illegal) && (
-                    <button
-                      type="button"
-                      disabled={!canUseTurnAction(state, 'clean:dump_wep', 2)}
-                      onClick={() => {
-                        const r = dumpWeapon(state, w.id);
-                        onSetState(r.state);
-                        onToast(r.msg);
-                        playSfx(r.ok ? 'click' : 'click', state.settings.muted);
-                      }}
-                      className="h-7 border border-[#5a2828] bg-[#1f1313] px-2 text-[10px] text-[#e08282] disabled:opacity-40"
-                    >
-                      Dump Iron
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </section>
+}) => {
+  const [selectedHomieByWep, setSelectedHomieByWep] = useState<Record<string, string>>({});
+  const isJailed = Boolean(state.prison);
+  const trustedHomies = state.npcs.filter(
+    (n) =>
+      n.alive &&
+      (isJailed ? Boolean(n.inPrison) : !n.inPrison && n.bond >= 25 && n.grudge !== 'beef' && n.grudge !== 'blood')
+  );
+  const playerGang = state.player.gangId ? state.gangs.find((g) => g.id === state.player.gangId) ?? null : null;
+  const stashWeapons = playerGang?.weaponStash ?? [];
+  const homiesHoldingPlayerIron = state.npcs
+    .filter((n) => n.alive && (n.heldWeapons ?? []).some((w) => w.ownerId === 'player'))
+    .flatMap((n) => (n.heldWeapons ?? []).filter((w) => w.ownerId === 'player').map((w) => ({ npc: n, weapon: w })));
 
-    <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-      {(['pawn', 'plug'] as const).map((src) => (
-        <section key={src} className="space-y-2 border border-[#262632] bg-[#111115] p-4">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className={`text-xs font-semibold ${src === 'plug' ? 'text-[#d96363]' : 'text-[#d6a754]'}`}>
-              {src === 'plug' ? 'Back-Alley Plug (Illegal Firearms)' : 'Goldline Pawn Shop (Counter Melee)'}
-            </h3>
-            {src === 'plug' && (state.player.karma ?? 0) <= -25 && <span className="text-[10px] text-[#4fb477]">-15% Rep</span>}
-          </div>
-          <div className="space-y-1.5">
-            {WEAPON_CATALOG.filter((w) => w.source === src).map((def) => {
-              const price = getKarmaPrice(def.price, state.player.karma ?? 0, src === 'plug' ? 'plug' : 'clean');
+  return (
+    <div className="space-y-4">
+      <section className="space-y-2.5 border border-[#262632] bg-[#111115] p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-xs font-semibold text-[#ecebe4]">Active Carry Slot vs Home Stash</h3>
+          <span className="text-[10px] text-[#d96363]">
+            {carryWeapon?.illegal ? 'Warning: illegal item in Carry — seized on police sweep!' : 'Carry slot clean'}
+          </span>
+        </div>
+        {state.player.weapons.length === 0 ? (
+          <p className="text-xs text-[#9896a3]">No weapons owned yet. Browse Goldline Pawn, Back-Alley Plug, or borrow from a trusted homie.</p>
+        ) : (
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {state.player.weapons.map((w) => {
+              const carried = state.player.carryWeaponId === w.id;
+              const dur = w.durability ?? 100;
+              const isBorrowed = Boolean(w.ownerId && w.ownerId !== 'player');
+              const ownerNpc = isBorrowed ? state.npcs.find((n) => n.id === w.ownerId) : undefined;
+              const repFee = getKarmaPrice(Math.max(15, Math.round((100 - dur) * 0.45)), state.player.karma ?? 0, 'clean');
+              const defaultHomieId = trustedHomies[0]?.id ?? '';
+              const chosenHomieId =
+                selectedHomieByWep[w.id] && trustedHomies.some((h) => h.id === selectedHomieByWep[w.id])
+                  ? selectedHomieByWep[w.id]
+                  : defaultHomieId;
+              const canPassToHomie = Boolean(chosenHomieId && (!isJailed || w.kind === 'melee'));
+
               return (
-                <div key={def.id} className="flex items-center justify-between gap-2 border border-[#262632] bg-[#0a0a0c] p-2.5 text-xs">
-                  <div className="min-w-0">
-                    <div className="font-semibold text-[#ecebe4]">{def.name}</div>
-                    <div className="truncate text-[10px] text-[#9896a3]">
-                      DMG {def.damage}
-                      {def.maxAmmo > 0 ? ` · ${def.maxAmmo}rd` : ''} · {def.blurb}
-                    </div>
+                <div key={w.id} className={`border p-3 text-xs ${carried ? 'border-[#d6a754] bg-[#1d1810]' : 'border-[#262632] bg-[#0a0a0c]'}`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-[#ecebe4]">
+                      {w.name}
+                      {w.hot && (
+                        <span className="ml-1.5 border border-[#d96363] bg-[#2a1515] px-1 py-0.5 text-[9px] font-semibold uppercase text-[#f0a3a3]">
+                          HOT{(w.hotCount ?? 0) > 1 ? ` ×${w.hotCount}` : ''}
+                        </span>
+                      )}
+                      {isBorrowed && (
+                        <span className="ml-1.5 border border-[#4a7ba7] bg-[#141d26] px-1 py-0.5 text-[9px] font-semibold uppercase text-[#6fa2d4]">
+                          BORROWED
+                        </span>
+                      )}
+                    </span>
+                    <span className="text-[10px] uppercase text-[#d6a754]">{carried ? 'CARRY' : 'STASH'}</span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const r = buyWeapon(state, def.id);
-                      onSetState(r.state);
-                      onToast(r.msg);
-                      playSfx(r.ok ? 'metal' : 'click', state.settings.muted);
-                    }}
-                    className="h-8 shrink-0 border border-[#d8d4c8] bg-[#18181f] px-2.5 text-[11px] font-semibold text-[#ecebe4] tabular-nums"
-                  >
-                    ${price}
-                  </button>
+                  <p className="mt-0.5 text-[10px] text-[#9896a3] tabular-nums">
+                    DMG {w.damage} · {w.maxAmmo > 0 ? `Ammo ${w.ammo}/${w.maxAmmo}` : 'Melee'} · Cond{' '}
+                    <span className={dur < 30 ? 'font-semibold text-[#d96363]' : dur < 65 ? 'text-[#c8963e]' : 'text-[#4fb477]'}>
+                      {dur}%{dur < 30 ? ' (Jam risk)' : ''}
+                    </span>
+                    {ownerNpc && <span className="text-[#6fa2d4]"> · Owner: {ownerNpc.name}</span>}
+                  </p>
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSetState((p) => setCarryWeapon(p, carried ? null : w.id));
+                        playSfx('metal', state.settings.muted);
+                      }}
+                      className="h-7 border border-[#262632] bg-[#18181f] px-2 text-[10px] text-[#ecebe4]"
+                    >
+                      {carried ? 'Move to Stash' : 'Equip Carry'}
+                    </button>
+                    {w.maxAmmo > 0 && w.ammo < w.maxAmmo && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const r = reloadWeapon(state, w.id);
+                          onSetState(r.state);
+                          onToast(r.msg);
+                          playSfx(r.ok ? 'reload' : 'click', state.settings.muted);
+                        }}
+                        className="h-7 border border-[#4a7ba7] bg-[#141d26] px-2 text-[10px] text-[#6fa2d4]"
+                      >
+                        Reload (${w.ammoCost})
+                      </button>
+                    )}
+                    {dur < 100 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const r = repairWeapon(state, w.id);
+                          onSetState(r.state);
+                          onToast(r.msg);
+                          playSfx(r.ok ? 'metal' : 'click', state.settings.muted);
+                        }}
+                        className="h-7 border border-[#c8963e] bg-[#211a10] px-2 text-[10px] text-[#d6a754]"
+                      >
+                        Repair (${repFee})
+                      </button>
+                    )}
+                    {isBorrowed ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const r = returnBorrowedWeapon(state, w.id);
+                          onSetState(r.state);
+                          onToast(r.msg);
+                          playSfx(r.ok ? 'metal' : 'click', state.settings.muted);
+                        }}
+                        className="h-7 border border-[#4a7ba7] bg-[#141d26] px-2 text-[10px] text-[#6fa2d4]"
+                      >
+                        Return
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={Boolean(w.hot)}
+                        title={w.hot ? 'Wipe serial or cool off before selling to pawn' : 'Sell weapon'}
+                        onClick={() => {
+                          onSetState((p) => sellWeapon(p, w.id));
+                          playSfx('coin', state.settings.muted);
+                        }}
+                        className="h-7 border border-[#2e8b57] bg-[#132118] px-2 text-[10px] text-[#4fb477] disabled:opacity-40"
+                      >
+                        {w.hot ? 'Sell (Hot)' : `Sell ($${Math.max(10, Math.round(w.resale * clamp(dur / 100, 0.35, 1)))})`}
+                      </button>
+                    )}
+                    {!isJailed && playerGang && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const r = depositWeaponToGangStash(state, w.id);
+                          onSetState(r.state);
+                          onToast(r.msg);
+                          playSfx(r.ok ? 'metal' : 'click', state.settings.muted);
+                        }}
+                        className="h-7 border border-[#7c5cbf] bg-[#191424] px-2 text-[10px] text-[#a385e0]"
+                      >
+                        {w.hot ? 'Cool in Stash' : 'Gang Stash'}
+                      </button>
+                    )}
+                    {w.hot && (
+                      <button
+                        type="button"
+                        disabled={!canUseTurnAction(state, 'clean:wipe_wep', 2)}
+                        onClick={() => {
+                          const r = wipeWeaponSerial(state, w.id);
+                          onSetState(r.state);
+                          onToast(r.msg);
+                          playSfx(r.ok ? 'metal' : 'click', state.settings.muted);
+                        }}
+                        className="h-7 border border-[#6fa2d4] bg-[#121c26] px-2 text-[10px] text-[#6fa2d4] disabled:opacity-40"
+                      >
+                        Wipe (${getKarmaPrice(90, state.player.karma ?? 0, 'plug')})
+                      </button>
+                    )}
+                    {(w.hot || w.illegal) && (
+                      <button
+                        type="button"
+                        disabled={!canUseTurnAction(state, 'clean:dump_wep', 2)}
+                        onClick={() => {
+                          const r = dumpWeapon(state, w.id);
+                          onSetState(r.state);
+                          onToast(r.msg);
+                          playSfx('click', state.settings.muted);
+                        }}
+                        className="h-7 border border-[#5a2828] bg-[#1f1313] px-2 text-[10px] text-[#e08282] disabled:opacity-40"
+                      >
+                        Dump Iron
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Give / Lend / Cool w/ trusted homie */}
+                  {trustedHomies.length > 0 && canPassToHomie && (
+                    <div className="mt-2 flex flex-wrap items-center gap-1 border-t border-[#262632] pt-2">
+                      <select
+                        value={chosenHomieId}
+                        onChange={(e) => setSelectedHomieByWep((prev) => ({ ...prev, [w.id]: e.target.value }))}
+                        className="h-6 max-w-[130px] border border-[#262632] bg-[#111115] px-1 text-[10px] text-[#d8d4c8]"
+                      >
+                        {trustedHomies.map((h) => (
+                          <option key={h.id} value={h.id}>
+                            {h.name} ({h.bond >= 0 ? `+${h.bond}` : h.bond})
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const r = giveOrLendWeaponToNpc(state, w.id, chosenHomieId, w.hot ? 'cool' : 'lend');
+                          onSetState(r.state);
+                          onToast(r.msg);
+                          playSfx(r.ok ? 'metal' : 'click', state.settings.muted);
+                        }}
+                        className="h-6 border border-[#4a7ba7]/70 bg-[#141d26] px-1.5 text-[10px] text-[#6fa2d4]"
+                      >
+                        {w.hot ? 'Drop Off (Cool)' : 'Lend'}
+                      </button>
+                      {!isBorrowed && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const r = giveOrLendWeaponToNpc(state, w.id, chosenHomieId, 'give');
+                            onSetState(r.state);
+                            onToast(r.msg);
+                            playSfx(r.ok ? 'metal' : 'click', state.settings.muted);
+                          }}
+                          className="h-6 border border-[#2e8b57]/70 bg-[#132118] px-1.5 text-[10px] text-[#4fb477]"
+                        >
+                          Give
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               );
             })}
           </div>
-        </section>
-      ))}
+        )}
+      </section>
+
+      {/* Gang Armory Stash & Homies Holding Your Iron */}
+      {(playerGang || homiesHoldingPlayerIron.length > 0) && (
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          {playerGang && (
+            <section className="space-y-2 border border-[#7c5cbf]/50 bg-[#13101a] p-4">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-[#a385e0]">
+                  {playerGang.name} Weapon Stash ({stashWeapons.length}/8)
+                </h3>
+                <span className="text-[10px] text-[#9896a3] tabular-nums">
+                  Stash Heat {playerGang.stashHeat ?? 0}
+                </span>
+              </div>
+              {stashWeapons.length === 0 ? (
+                <p className="text-[10px] text-[#9896a3]">Empty locker. Drop hot pieces here to cool off-body in 2–3 months.</p>
+              ) : (
+                <div className="space-y-1.5">
+                  {stashWeapons.map((w) => (
+                    <div key={w.id} className="flex items-center justify-between gap-2 border border-[#262632] bg-[#0a0a0c] p-2 text-xs">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-[#ecebe4] truncate">
+                          {w.name}
+                          {w.hot ? (
+                            <span className="ml-1.5 text-[9px] text-[#d96363]">
+                              · COOLING {w.coolMonthsLeft ?? 1}m
+                            </span>
+                          ) : (
+                            <span className="ml-1.5 text-[9px] text-[#4fb477]">· CLEAN</span>
+                          )}
+                        </div>
+                        <div className="text-[10px] text-[#9896a3] tabular-nums">
+                          DMG {w.damage} · {w.maxAmmo > 0 ? `${w.ammo}/${w.maxAmmo}` : 'Melee'}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isJailed}
+                        onClick={() => {
+                          const r = withdrawWeaponFromGangStash(state, w.id);
+                          onSetState(r.state);
+                          onToast(r.msg);
+                          playSfx(r.ok ? 'metal' : 'click', state.settings.muted);
+                        }}
+                        className="h-7 shrink-0 border border-[#7c5cbf] bg-[#191424] px-2 text-[10px] text-[#d5c6f2] disabled:opacity-40"
+                      >
+                        Pull
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+
+          {homiesHoldingPlayerIron.length > 0 && (
+            <section className="space-y-2 border border-[#4a7ba7]/50 bg-[#0e151d] p-4">
+              <h3 className="text-xs font-semibold text-[#6fa2d4]">
+                Homies Holding Your Iron ({homiesHoldingPlayerIron.length})
+              </h3>
+              <div className="space-y-1.5">
+                {homiesHoldingPlayerIron.map(({ npc, weapon }) => {
+                  const sameSpot = Boolean(state.prison) === Boolean(npc.inPrison);
+                  return (
+                    <div key={weapon.id} className="flex items-center justify-between gap-2 border border-[#262632] bg-[#0a0a0c] p-2 text-xs">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-[#ecebe4] truncate">
+                          {weapon.name} <span className="text-[10px] font-normal text-[#9896a3]">w/ {npc.name}</span>
+                        </div>
+                        <div className="text-[10px] text-[#9896a3] tabular-nums">
+                          {weapon.hot ? (
+                            <span className="text-[#d96363]">COOLING {weapon.coolMonthsLeft ?? 1}m left</span>
+                          ) : (
+                            <span className="text-[#4fb477]">CLEAN · ready for pickup</span>
+                          )}
+                          {!sameSpot && <span className="ml-1.5 text-[#d6a754]">· different location</span>}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={!sameSpot}
+                        onClick={() => {
+                          const r = retrieveWeaponFromNpc(state, npc.id, weapon.id);
+                          onSetState(r.state);
+                          onToast(r.msg);
+                          playSfx(r.ok ? 'metal' : 'click', state.settings.muted);
+                        }}
+                        className="h-7 shrink-0 border border-[#4a7ba7] bg-[#141d26] px-2 text-[10px] text-[#6fa2d4] disabled:opacity-40"
+                      >
+                        Pick Up
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+        </div>
+      )}
+
+      {/* Tiered 22-Weapon Catalog (Pawn & Plug) */}
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+        {(['pawn', 'plug'] as const).map((src) => {
+          const items = WEAPON_CATALOG.filter((w) => w.source === src);
+          const tiers = ([1, 2, 3, 4] as WeaponTier[]).filter((t) => items.some((w) => (w.tier ?? 1) === t));
+          return (
+            <section key={src} className="space-y-3 border border-[#262632] bg-[#111115] p-4">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className={`text-xs font-semibold ${src === 'plug' ? 'text-[#d96363]' : 'text-[#d6a754]'}`}>
+                  {src === 'plug' ? 'Back-Alley Plug (Illegal Firearms)' : 'Goldline Pawn Shop (Counter Melee)'}
+                </h3>
+                {src === 'plug' && (state.player.karma ?? 0) <= -25 && <span className="text-[10px] text-[#4fb477]">-15% Rep</span>}
+              </div>
+              {tiers.map((tier) => (
+                <div key={tier} className="space-y-1.5">
+                  <div className="border-b border-[#262632] pb-0.5 text-[9px] font-semibold uppercase tracking-wider text-[#6c6a76]">
+                    {WEAPON_TIER_LABELS[tier]}
+                  </div>
+                  {items
+                    .filter((w) => (w.tier ?? 1) === tier)
+                    .map((def) => {
+                      const price = getKarmaPrice(def.price, state.player.karma ?? 0, src === 'plug' ? 'plug' : 'clean');
+                      return (
+                        <div key={def.id} className="flex items-center justify-between gap-2 border border-[#262632] bg-[#0a0a0c] p-2 text-xs">
+                          <div className="min-w-0">
+                            <div className="font-semibold text-[#ecebe4]">{def.name}</div>
+                            <div className="truncate text-[10px] text-[#9896a3] tabular-nums">
+                              DMG {def.damage}
+                              {def.maxAmmo > 0 ? ` · ${def.maxAmmo}rd` : ''} · Heat {def.heatPenalty} · {def.blurb}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const r = buyWeapon(state, def.id);
+                              onSetState(r.state);
+                              onToast(r.msg);
+                              playSfx(r.ok ? 'metal' : 'click', state.settings.muted);
+                            }}
+                            className="h-8 shrink-0 border border-[#d8d4c8] bg-[#18181f] px-2.5 text-[11px] font-semibold text-[#ecebe4] tabular-nums"
+                          >
+                            ${price}
+                          </button>
+                        </div>
+                      );
+                    })}
+                </div>
+              ))}
+            </section>
+          );
+        })}
+      </div>
     </div>
-  </div>
-);
+  );
+};
 
 interface AssetsSubTabProps {
   state: GameState;

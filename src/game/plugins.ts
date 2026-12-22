@@ -3,14 +3,17 @@ import { adjustCityChaos, tickCityCrisis } from './cityCrises';
 import { getPoiTile } from './cityGenerator';
 import { JOBS, PRISON_JOBS, STREET_RANKS, WORLD_NEWS_POOL } from './data';
 import { getGangTreatyStatus, rollAutoProgressionEvent } from './worldDrama';
+import { tickWeaponCoolingAndStashes } from './economy';
 import {
   attachCellmateToPrison,
   buildTrialFromCrimes,
+  ensurePodContraband,
   ensurePodInmates,
   finalizePrisonRelease,
   getCellmateNpc,
   shouldRememberPodNpc,
   syncPrisonState,
+  tickPodShakedown,
 } from './prisonAndCourt';
 import type { GamePlugin, GameState, PendingAmbush, PendingEvent, PluginContext, ReminderItem, Tile } from './types';
 
@@ -258,6 +261,9 @@ export const policeAndPrisonPlugin: GamePlugin = {
   onTurnTick: ({ state, rng, addFeed, addBanner }) => {
     const p = state.player;
 
+    // Cool hot weapons sitting off-body (homies & gang stashes) + sweep/raid checks
+    tickWeaponCoolingAndStashes(state, rng, addFeed);
+
     // NPC prison release countdown
     for (const npc of state.npcs) {
       if (npc.alive && npc.inPrison) {
@@ -359,6 +365,9 @@ export const policeAndPrisonPlugin: GamePlugin = {
       if (pr.monthsLeft > 1) {
         ensurePodInmates(state, pr, rng, 4);
       }
+
+      ensurePodContraband(state, pr);
+      tickPodShakedown(state, rng, addFeed);
 
       syncPrisonState(state);
       if (pr.monthsLeft <= 0) {

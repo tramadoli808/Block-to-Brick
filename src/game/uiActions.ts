@@ -1,10 +1,11 @@
 import { createInjury, defaultBodyState, getPerceptionBonus } from './bodyAndEncounters';
 import { getFallbackHomeTileId, getPoiTile } from './cityGenerator';
 import { HAIR_COLORS, STREET_RANKS, ZONE_META } from './data';
-import { damageActiveVehicle, damageCarryWeapon, getCarryWeapon, markActiveVehicleHot, markCarryWeaponHot } from './economy';
+import { damageActiveVehicle, damageCarryWeapon, getCarryWeapon, markActiveVehicleHot, markCarryWeaponHot, rollConflictLethality } from './economy';
 import { recordDeath } from './legacy';
 import type { CreateNpcFn } from './gangOps';
 import { setPairTreaty } from './gangPolitics';
+import { recordPlayerCrime } from './prisonAndCourt';
 import { canUseTurnAction, clamp, cloneGameState, createRng, recordTurnAction, uid } from './utils';
 import type { FacialHair, GameState, Gender, HairStyle, StatDelta, Tile } from './types';
 
@@ -54,9 +55,72 @@ export function resolveAmbushAction(
       p.cash += cash;
       p.peakCash = Math.max(p.peakCash, p.cash + p.bank);
       p.clout += 18;
-      title = hasLoaded ? `Cleared ${a.gangName} (${w?.name})` : `Broke Through ${a.gangName}`;
-      body = `You cleared the curb at ${a.location} before backup rounded the corner.`;
-      deltas.push({ label: `+$${cash}`, tone: 'pos' }, { label: '+18 clout', tone: 'gold' });
+      const roundsFired = Boolean(hasLoaded && w && w.kind !== 'melee');
+      const attackerNpc = a.attackerNpcId
+        ? next.npcs.find((n) => n.id === a.attackerNpcId && n.alive)
+        : undefined;
+      const targetHpAfter = attackerNpc ? clamp(attackerNpc.hp - (hasLoaded ? (w!.damage + 18) : 34), 0, 100) : 12;
+      const lethal = rollConflictLethality({
+        weapon: hasLoaded ? w : null,
+        roundsFired,
+        targetHpAfter,
+        context: 'ambush',
+        rng: () => Math.random(),
+      });
+
+      if (attackerNpc) {
+        attackerNpc.hp = lethal.fatal ? 0 : targetHpAfter;
+        attackerNpc.bruises = Math.min(3, attackerNpc.bruises + 2);
+        attackerNpc.lastSeenTurn = next.turn;
+      }
+
+      if (lethal.fatal) {
+        p.kills += 1;
+        // Returning fire during a gang ambush carries lower heat than cold-blooded murder,
+        // but shooting somebody still leaves a body & ballistics trail!
+        p.heat = clamp(p.heat + (roundsFired ? 14 : 9), 0, 100);
+        if (Math.random() < 0.45) recordPlayerCrime(p, roundsFired ? 'murder' : 'assault');
+        if (attackerNpc) {
+          attackerNpc.alive = false;
+          attackerNpc.inPrison = false;
+          attackerNpc.prisonMonths = 0;
+          attackerNpc.married = false;
+          attackerNpc.engaged = false;
+          if (p.partnerNpcId === attackerNpc.id) p.partnerNpcId = null;
+          if (next.prison?.podNpcIds) {
+            next.prison.podNpcIds = next.prison.podNpcIds.filter((id) => id !== attackerNpc.id);
+          }
+          next.memorials.unshift({
+            id: uid('mem'),
+            name: attackerNpc.name,
+            tileId: a.tileId,
+            col: a.col,
+            row: a.row,
+            yearDied: next.timeline_year,
+            cause: `Dropped during ambush (${w?.name ?? 'brawl'})`,
+            rank: attackerNpc.role,
+          });
+        }
+        if (g) {
+          g.strength = Math.max(10, g.strength - 6);
+          g.relation = clamp(g.relation - 24, -100, 100);
+          g.grudge = 'blood';
+        }
+        title = `FATAL · Dropped ${attackerNpc?.name ?? a.attackerName}`;
+        body = roundsFired
+          ? `You returned fire with your ${w!.name} at ${a.location} and put ${attackerNpc?.name ?? a.attackerName} down for good.${w?.hot ? ' Your iron is hot — stash or wipe it.' : ''}`
+          : `The ambush turned deadly at ${a.location} — ${attackerNpc?.name ?? a.attackerName} never got back up.`;
+        deltas.push(
+          { label: `+$${cash}`, tone: 'pos' },
+          { label: '+18 clout', tone: 'gold' },
+          { label: '+1 kill', tone: 'heat' },
+          { label: roundsFired ? 'iron hot' : 'body dropped', tone: 'neg' }
+        );
+      } else {
+        title = hasLoaded ? `Cleared ${a.gangName} (${w?.name})` : `Broke Through ${a.gangName}`;
+        body = `You cleared the curb at ${a.location} before backup rounded the corner.${attackerNpc && attackerNpc.hp <= 20 ? ` Left ${attackerNpc.name} bleeding badly.` : ''}`;
+        deltas.push({ label: `+$${cash}`, tone: 'pos' }, { label: '+18 clout', tone: 'gold' });
+      }
       resumePath = a.remainingPath;
     } else {
       p.tileCol = a.prevCol;
