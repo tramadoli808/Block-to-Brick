@@ -464,6 +464,9 @@ export function runGangOperation(
             yearDied: next.timeline_year,
             cause: `Hit ordered by ${gang.name}`,
             rank: bossNpc?.role ?? `${rival.tag} Shot Caller`,
+            gangColor: rival.color,
+            gangTag: rival.tag,
+            deceasedRole: 'rival_boss',
           });
         }
         p.clout += elim.wasBoss ? 28 : 16;
@@ -807,6 +810,9 @@ export function runGangOperation(
           yearDied: next.timeline_year,
           cause: `Killed by ${p.name}`,
           rank: bossNpc?.role ?? `${rival.tag} Shot Caller`,
+          gangColor: rival.color,
+          gangTag: rival.tag,
+          deceasedRole: 'rival_boss',
         });
       }
       p.kills += 1;

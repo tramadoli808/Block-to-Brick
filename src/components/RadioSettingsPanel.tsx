@@ -33,7 +33,10 @@ interface RadioSettingsPanelProps {
   snap: RadioSnapshot;
   radioSettings: RadioSettings;
   sfxMuted: boolean;
+  ambientEnabled?: boolean;
+  ambientVolume?: number;
   onUpdateRadio: (patch: Partial<RadioSettings>) => void;
+  onUpdateAmbient?: (patch: { ambientEnabled?: boolean; ambientVolume?: number }) => void;
   onToggleSfxMute: () => void;
 }
 
@@ -41,7 +44,10 @@ export const RadioSettingsPanel: React.FC<RadioSettingsPanelProps> = ({
   snap,
   radioSettings,
   sfxMuted,
+  ambientEnabled = true,
+  ambientVolume = 0.38,
   onUpdateRadio,
+  onUpdateAmbient,
   onToggleSfxMute,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -264,6 +270,47 @@ export const RadioSettingsPanel: React.FC<RadioSettingsPanelProps> = ({
               className="h-2 w-full cursor-pointer appearance-none bg-[#262632] accent-[#6fa2d4]"
             />
           </div>
+
+          {onUpdateAmbient && (
+            <div className="space-y-1 sm:col-span-2 border-t border-[#262632] pt-2.5">
+              <div className="flex items-center justify-between text-[11px] text-[#d8d4c8]">
+                <span className="inline-flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onUpdateAmbient({ ambientEnabled: !ambientEnabled })}
+                    className="text-[#9896a3] hover:text-[#ecebe4]"
+                  >
+                    {!ambientEnabled || ambientVolume <= 0.01 ? (
+                      <VolumeX className="h-3.5 w-3.5 text-[#e08282]" />
+                    ) : (
+                      <Volume2 className="h-3.5 w-3.5 text-[#4fb477]" />
+                    )}
+                  </button>
+                  City Soundscape (Docks, Courts, Industrial, Streets)
+                </span>
+                <span className="tabular-nums text-[#9896a3]">
+                  {!ambientEnabled ? 'Muted' : `${Math.round(ambientVolume * 100)}%`}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={!ambientEnabled ? 0 : Math.round(ambientVolume * 100)}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  onUpdateAmbient({
+                    ambientVolume: v / 100,
+                    ambientEnabled: v > 0,
+                  });
+                }}
+                className="h-2 w-full cursor-pointer appearance-none bg-[#262632] accent-[#4fb477]"
+              />
+              <p className="text-[10px] text-[#6c6a76]">
+                Auto-ducks and trims low frequencies whenever radio beats are playing so ambiance never clashes with your music.
+              </p>
+            </div>
+          )}
         </div>
 
         <div className="flex flex-wrap gap-2 pt-1 text-[10px]">

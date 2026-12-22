@@ -34,6 +34,7 @@ import {
 } from 'lucide-react';
 import { ArmorySubTab, AssetsSubTab } from './components/ArmoryAssetsSubTabs';
 import { CityTabPanel } from './components/CityTabPanel';
+import { CityRagModal } from './components/CityRagModal';
 import { DeathScreen } from './components/DeathScreen';
 import { GangCustomizerPanel } from './components/GangCustomizerPanel';
 import { IsoCityCanvas } from './components/IsoCityCanvas';
@@ -46,6 +47,7 @@ import { SelfGangTab } from './components/SelfGangTab';
 import { SelfLifeTab } from './components/SelfLifeTab';
 import { SettingsModal, type SettingsModalTab } from './components/SettingsModal';
 import { TypewriterText } from './components/TypewriterText';
+import { ambientAudio } from './game/ambientAudio';
 import { playSfx } from './game/audio';
 import { DEFAULT_RADIO_SETTINGS, radioEngine } from './game/radioEngine';
 import { applyCustomCityLabelsToState } from './game/cityGenerator';
@@ -210,7 +212,7 @@ import {
   toggleTattooAction,
   upgradePropertyAction,
 } from './game/uiActions';
-import { canUseTurnAction, getTurnActionCount } from './game/utils';
+import { canUseTurnAction, getTurnActionCount, recordTurnAction } from './game/utils';
 import type {
   CityCrisisKind,
   EducationLevel,
@@ -315,6 +317,8 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsModalTab>('general');
   const [remindersOpen, setRemindersOpen] = useState(false);
+  const [ragOpen, setRagOpen] = useState(false);
+  const [ragSeenTurn, setRagSeenTurn] = useState(-1);
   const [showTerritories, setShowTerritories] = useState(false);
   const [focusRequest, setFocusRequest] = useState<{ col: number; row: number; nonce: number } | null>(null);
   const [isMoving, setIsMoving] = useState(false);
@@ -1446,6 +1450,23 @@ export default function App() {
   const isDead = Boolean(state.player.dead);
 
   const activeCrisisKind = state.city.activeCrisis?.kind ?? null;
+
+  useEffect(() => {
+    ambientAudio.applySettings({
+      ambientEnabled: state.settings.ambientEnabled ?? true,
+      ambientVolume: state.settings.ambientVolume ?? 0.38,
+      sfxMuted: state.settings.muted,
+    });
+  }, [state.settings.ambientEnabled, state.settings.ambientVolume, state.settings.muted]);
+
+  useEffect(() => {
+    ambientAudio.updateScene({
+      dead: isDead,
+      inPrison,
+      isMapVisible: activeTab === 'map',
+      crisisKind: activeCrisisKind,
+    });
+  }, [isDead, inPrison, activeTab, activeCrisisKind]);
 
   useEffect(() => {
     radioEngine.setMoodState({
@@ -2676,6 +2697,62 @@ export default function App() {
             </>
           )}
         </div>
+
+        {(() => {
+          const tileMemorials = state.memorials.filter((m) => m.tileId === selectedTile.id);
+          if (tileMemorials.length === 0) return null;
+          const canRespect = canUseTurnAction(state, 'tile:respects', 1);
+          return (
+            <div className="mt-2.5 border border-[#c8963e]/45 bg-[#16130f] p-2.5">
+              <div className="flex items-center justify-between gap-2 text-[10px]">
+                <span className="flex items-center gap-1 font-semibold text-[#d6a754]">
+                  <Flame className="h-3 w-3" /> Street Memorial Shrine
+                </span>
+                <span className="text-[#9896a3] tabular-nums">{tileMemorials.length} mural{tileMemorials.length === 1 ? '' : 's'}</span>
+              </div>
+              <div className="mt-1.5 space-y-1.5">
+                {tileMemorials.slice(-2).map((mem) => (
+                  <div key={mem.id} className="text-[10px] leading-snug">
+                    <div className="font-semibold text-[#ecebe4]">
+                      {mem.name} <span className="font-normal text-[#9896a3] tabular-nums">· {mem.yearDied}</span>
+                    </div>
+                    <div className="text-[#9896a3]">
+                      {mem.rank}{mem.gangTag ? ` (${mem.gangTag})` : ''} · {mem.cause}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              {!state.prison && (
+                <button
+                  type="button"
+                  disabled={!canRespect}
+                  onClick={() => {
+                    if (!canUseTurnAction(state, 'tile:respects', 1)) return;
+                    playSfx('turn', state.settings.muted);
+                    setState((prev) => {
+                      if (!canUseTurnAction(prev, 'tile:respects', 1)) return prev;
+                      const next = {
+                        ...prev,
+                        player: {
+                          ...prev.player,
+                          stress: clamp(prev.player.stress - 5, 0, 100),
+                          clout: prev.player.clout + 1,
+                        },
+                        turnActions: { ...(prev.turnActions ?? {}) },
+                      };
+                      recordTurnAction(next, 'tile:respects');
+                      return next;
+                    });
+                    setToast('Paused at the mural candles (-5 stress · +1 clout)');
+                  }}
+                  className="mt-2 flex h-8 w-full items-center justify-center gap-1 border border-[#c8963e]/60 bg-[#211a10] text-[10px] font-medium text-[#d6a754] hover:border-[#d6a754] disabled:opacity-40"
+                >
+                  {canRespect ? 'Pay Respects at Mural (-5 stress · +1 clout)' : 'Paid Respects This Month'}
+                </button>
+              )}
+            </div>
+          );
+        })()}
       </div>
     );
   };
@@ -2712,10 +2789,37 @@ export default function App() {
                 <RadioMiniBar
                   radioSettings={currentRadioSettings}
                   sfxMuted={state.settings.muted}
-                  onUpdateRadio={handleUpdateRadio}
+                  ambientEnabled={state.settings.ambientEnabled ?? true}
+                  ambientVolume={state.settings.ambientVolume ?? 0.38}
+                  onUpdateRadio={(patch) => {
+                    ambientAudio.wake();
+                    handleUpdateRadio(patch);
+                  }}
+                  onUpdateAmbient={(patch) => {
+                    ambientAudio.wake();
+                    updateSettings(patch);
+                  }}
                   onToggleSfxMute={() => updateSettings({ muted: !state.settings.muted })}
                   onOpenRadioSettings={() => openSettingsModal('radio')}
                 />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRagOpen(true);
+                    setRagSeenTurn(state.turn);
+                    playSfx('click', state.settings.muted);
+                  }}
+                  aria-label="Open The City Rag newspaper"
+                  title="The City Rag (Monthly Edition)"
+                  className={`flex h-8 items-center gap-1 border px-2 text-[10px] ${
+                    state.turn > ragSeenTurn
+                      ? 'border-[#c8963e]/70 bg-[#211a10] text-[#d6a754] hover:border-[#d6a754]'
+                      : 'border-[#262632] bg-[#0a0a0c] text-[#d8d4c8] hover:border-[#d8d4c8]'
+                  }`}
+                >
+                  <Newspaper className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Rag</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => setRemindersOpen((v) => !v)}
@@ -3001,20 +3105,39 @@ export default function App() {
                   </div>
                 </>
               ) : (
-                <div className="flex flex-col divide-y divide-[#262632] border border-[#262632] bg-[#111115]">
-                  {state.newsWire.map((nw) => (
-                    <article key={nw.id} className="p-3.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
-                        <span className={nw.scope === 'local' ? 'font-semibold text-[#d6a754] uppercase' : 'font-semibold text-[#6fa2d4] uppercase'}>
-                          {nw.scope === 'local' ? `${state.city.name} Wire` : 'World News'}
-                        </span>
-                        <span className="text-[#6c6a76] tabular-nums">{formatDate(nw.month, nw.year)}</span>
-                      </div>
-                      <h3 className="mt-1 text-sm font-semibold text-[#ecebe4]">{nw.headline}</h3>
-                      <p className="mt-1 text-xs leading-relaxed text-[#9896a3]">{nw.detail}</p>
-                      <div className="mt-2 text-[10px] font-medium text-[#4fb477]">Active effect: {nw.effectTag}</div>
-                    </article>
-                  ))}
+                <div className="space-y-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRagOpen(true);
+                      setRagSeenTurn(state.turn);
+                      playSfx('click', state.settings.muted);
+                    }}
+                    className="flex w-full items-center justify-between border border-[#c8963e]/60 bg-[#1a150e] px-3.5 py-2.5 text-left hover:border-[#d6a754]"
+                  >
+                    <span className="flex items-center gap-2 text-xs font-semibold text-[#d6a754]">
+                      <Newspaper className="h-4 w-4" />
+                      Read Today&apos;s Front Page — The {state.city.name} Rag
+                    </span>
+                    <span className="text-[10px] text-[#9896a3] tabular-nums">
+                      Vol. {Math.max(1, state.timeline_year - 2005)} · #{state.turn + 1}
+                    </span>
+                  </button>
+                  <div className="flex flex-col divide-y divide-[#262632] border border-[#262632] bg-[#111115]">
+                    {state.newsWire.map((nw) => (
+                      <article key={nw.id} className="p-3.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                          <span className={nw.scope === 'local' ? 'font-semibold text-[#d6a754] uppercase' : 'font-semibold text-[#6fa2d4] uppercase'}>
+                            {nw.scope === 'local' ? `${state.city.name} Wire` : 'World News'}
+                          </span>
+                          <span className="text-[#6c6a76] tabular-nums">{formatDate(nw.month, nw.year)}</span>
+                        </div>
+                        <h3 className="mt-1 text-sm font-semibold text-[#ecebe4]">{nw.headline}</h3>
+                        <p className="mt-1 text-xs leading-relaxed text-[#9896a3]">{nw.detail}</p>
+                        <div className="mt-2 text-[10px] font-medium text-[#4fb477]">Active effect: {nw.effectTag}</div>
+                      </article>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>
@@ -4626,6 +4749,18 @@ export default function App() {
         onCancelDefectGang={() => {
           setConfirmDefectGang(null);
           playSfx('click', state.settings.muted);
+        }}
+      />
+
+      {/* THE CITY RAG NEWSPAPER READER */}
+      <CityRagModal
+        open={ragOpen}
+        state={state}
+        onClose={() => setRagOpen(false)}
+        onJumpToTile={jumpToTile}
+        onOpenWorldWire={() => {
+          setActiveTab('feed');
+          setFeedSubTab('news');
         }}
       />
 

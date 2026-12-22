@@ -1175,6 +1175,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               snap={radioSnap}
               radioSettings={{ ...DEFAULT_RADIO_SETTINGS, ...(s.radio ?? {}) }}
               sfxMuted={s.muted}
+              ambientEnabled={s.ambientEnabled ?? true}
+              ambientVolume={s.ambientVolume ?? 0.38}
               onUpdateRadio={(patch: Partial<RadioSettings>) => {
                 const nextRadio: RadioSettings = {
                   ...DEFAULT_RADIO_SETTINGS,
@@ -1183,6 +1185,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 };
                 onUpdateSettings({ radio: nextRadio });
               }}
+              onUpdateAmbient={(patch) => onUpdateSettings(patch)}
               onToggleSfxMute={() => onUpdateSettings({ muted: !s.muted })}
             />
           )}

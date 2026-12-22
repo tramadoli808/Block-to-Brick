@@ -746,6 +746,9 @@ export interface MemorialRecord {
   yearDied: number;
   cause: string;
   rank: string;
+  gangColor?: string | null;
+  gangTag?: string | null;
+  deceasedRole?: 'player_family' | 'crew' | 'rival_boss' | 'legend';
 }
 
 export interface GraveyardEntry {
@@ -911,6 +914,8 @@ export interface GameSettings {
   colorBlindPatterns: boolean;
   pixelArtRoads?: boolean;
   muted: boolean;
+  ambientEnabled?: boolean;
+  ambientVolume?: number;
   crisisFrequency?: CrisisFrequencySetting;
   enabledPlugins: Record<string, boolean>;
   radio?: RadioSettings;

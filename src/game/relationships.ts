@@ -1162,6 +1162,9 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
             yearDied: next.timeline_year,
             cause: 'Contract hit',
             rank: npc.role,
+            gangColor: gang?.color ?? null,
+            gangTag: gang?.tag ?? null,
+            deceasedRole: npc.crewRank >= 5 ? 'rival_boss' : npc.group === 'family' ? 'player_family' : undefined,
           });
         }
         title = `Contract Fulfilled: ${npc.name}`;
@@ -1226,6 +1229,9 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
             yearDied: next.timeline_year,
             cause: `Killed by ${p.name}`,
             rank: npc.role,
+            gangColor: gang?.color ?? null,
+            gangTag: gang?.tag ?? null,
+            deceasedRole: npc.crewRank >= 5 ? 'rival_boss' : npc.group === 'family' ? 'player_family' : undefined,
           });
         }
       }

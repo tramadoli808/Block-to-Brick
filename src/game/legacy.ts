@@ -74,6 +74,9 @@ export function recordDeath(state: GameState): void {
     yearDied: state.timeline_year,
     cause: entry.causeOfDeath,
     rank: entry.rank,
+    gangColor: band ?? '#d6a754',
+    gangTag: p.gangId ? state.gangs.find((g) => g.id === p.gangId)?.tag ?? null : null,
+    deceasedRole: 'legend',
   });
 }
 

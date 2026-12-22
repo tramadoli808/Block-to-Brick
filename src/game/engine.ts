@@ -294,6 +294,8 @@ export function defaultSettings(): GameSettings {
     colorBlindPatterns: false,
     pixelArtRoads: false,
     muted: false,
+    ambientEnabled: true,
+    ambientVolume: 0.38,
     crisisFrequency: 'standard',
     enabledPlugins,
     radio: {

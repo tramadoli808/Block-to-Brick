@@ -67,6 +67,9 @@ export function killNpc(
       yearDied: state.timeline_year,
       cause: opts.cause,
       rank: npc.role,
+      gangColor: gang?.color ?? null,
+      gangTag: gang?.tag ?? null,
+      deceasedRole: isLovedOne ? 'player_family' : isPlayerCrew ? 'crew' : isBoss ? 'rival_boss' : undefined,
     });
   }
 

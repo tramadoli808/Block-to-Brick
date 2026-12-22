@@ -27,7 +27,10 @@ import type { RadioSettings, RadioStationId } from '../game/types';
 interface RadioMiniBarProps {
   radioSettings: RadioSettings;
   sfxMuted: boolean;
+  ambientEnabled?: boolean;
+  ambientVolume?: number;
   onUpdateRadio: (patch: Partial<RadioSettings>) => void;
+  onUpdateAmbient?: (patch: { ambientEnabled?: boolean; ambientVolume?: number }) => void;
   onToggleSfxMute: () => void;
   onOpenRadioSettings: () => void;
 }
@@ -50,7 +53,10 @@ const POS_STORAGE_KEY = 'b2b_radio_float_pos_v1';
 export const RadioMiniBar: React.FC<RadioMiniBarProps> = ({
   radioSettings,
   sfxMuted,
+  ambientEnabled = true,
+  ambientVolume = 0.38,
   onUpdateRadio,
+  onUpdateAmbient,
   onToggleSfxMute,
   onOpenRadioSettings,
 }) => {
@@ -494,6 +500,7 @@ export const RadioMiniBar: React.FC<RadioMiniBarProps> = ({
                 onClick={() => onUpdateRadio({ musicMuted: !radioSettings.musicMuted })}
                 className="text-[#9896a3] hover:text-[#ecebe4]"
                 aria-label={radioSettings.musicMuted ? 'Unmute music' : 'Mute music'}
+                title="Music Volume"
               >
                 {radioSettings.musicMuted || radioSettings.musicVolume <= 0.01 ? (
                   <VolumeX className="h-3.5 w-3.5 text-[#e08282]" />
@@ -501,6 +508,7 @@ export const RadioMiniBar: React.FC<RadioMiniBarProps> = ({
                   <Volume2 className="h-3.5 w-3.5 text-[#d6a754]" />
                 )}
               </button>
+              <span className="w-7 text-[9px] font-semibold uppercase text-[#6c6a76]">Mus</span>
               <input
                 type="range"
                 min={0}
@@ -519,6 +527,43 @@ export const RadioMiniBar: React.FC<RadioMiniBarProps> = ({
                 {radioSettings.musicMuted ? '0%' : `${Math.round(radioSettings.musicVolume * 100)}%`}
               </span>
             </div>
+
+            {onUpdateAmbient && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onUpdateAmbient({ ambientEnabled: !ambientEnabled })}
+                  className="text-[#9896a3] hover:text-[#ecebe4]"
+                  aria-label={ambientEnabled ? 'Mute city ambiance' : 'Unmute city ambiance'}
+                  title="City Ambiance (water, courts, industrial, streets)"
+                >
+                  {!ambientEnabled || ambientVolume <= 0.01 ? (
+                    <VolumeX className="h-3.5 w-3.5 text-[#e08282]" />
+                  ) : (
+                    <Volume2 className="h-3.5 w-3.5 text-[#4fb477]" />
+                  )}
+                </button>
+                <span className="w-7 text-[9px] font-semibold uppercase text-[#6c6a76]">City</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={!ambientEnabled ? 0 : Math.round(ambientVolume * 100)}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    onUpdateAmbient({
+                      ambientVolume: v / 100,
+                      ambientEnabled: v > 0,
+                    });
+                  }}
+                  className="h-1.5 flex-1 cursor-pointer appearance-none bg-[#262632] accent-[#4fb477]"
+                  aria-label="City ambiance volume"
+                />
+                <span className="w-8 text-right text-[10px] tabular-nums text-[#9896a3]">
+                  {!ambientEnabled ? '0%' : `${Math.round(ambientVolume * 100)}%`}
+                </span>
+              </div>
+            )}
 
             {snap.lastError && (
               <p className="border border-[#5a2828] bg-[#1f1313] px-2 py-1 text-[10px] text-[#f0a3a3]">

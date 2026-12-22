@@ -42,6 +42,8 @@ export interface PixelBuildingKey {
   gangPrimary: string | null;
   gangSecondary: string | null;
   showTurfFlag: boolean;
+  hasMemorial?: boolean;
+  memorialColor?: string | null;
   lod: PixelRoadLod;
 }
 
@@ -328,6 +330,8 @@ export function getPixelBuildingSprite(key: PixelBuildingKey): PixelBuildingResu
     key.gangPrimary ?? '',
     key.gangSecondary ?? '',
     key.showTurfFlag ? 1 : 0,
+    key.hasMemorial ? 1 : 0,
+    key.memorialColor ?? '',
   ].join(':');
 
   const cached = buildingCache.get(cacheId);
@@ -741,6 +745,45 @@ export function getPixelBuildingSprite(key: PixelBuildingKey): PixelBuildingResu
     } else {
       setPx(data, w, h, cx + 3, baseBotY - 3, g1);
       setPx(data, w, h, cx + 4, baseBotY - 3, g2);
+    }
+  }
+
+  // 4b) Street Memorial Mural ("R.I.P." Brick Wall Tribute + Sidewalk Candles/Flowers)
+  if (key.hasMemorial) {
+    const mCol = key.memorialColor || '#d6a754';
+    if (isNear) {
+      // Painted mural canvas on lower front-right/alley masonry so it never hides shop doorway
+      const mStart = 3;
+      const mLen = 7;
+      for (let i = 0; i < mLen; i++) {
+        const d = mStart + i;
+        const mx = cx + 1 + d;
+        const yFloor = baseBotY - Math.floor(d * 0.5);
+        // Painted plaster backdrop (4px tall)
+        for (let my = 2; my <= 6; my++) {
+          const isBorder = i === 0 || i === mLen - 1 || my === 2 || my === 6;
+          setPx(data, w, h, mx, yFloor - my, isBorder ? mCol : '#dfd7c5');
+        }
+        // Center silhouette portrait + halo inside mural frame
+        if (i === 3) {
+          setPx(data, w, h, mx, yFloor - 3, '#23252d');
+          setPx(data, w, h, mx, yFloor - 4, '#2b2d38');
+          setPx(data, w, h, mx, yFloor - 5, '#d6a754'); // halo crown
+        } else if (i === 2 || i === 4) {
+          setPx(data, w, h, mx, yFloor - 3, '#23252d');
+        }
+        // Sidewalk flowers & candle shrine along curb base
+        if (i % 2 === 1) {
+          setPx(data, w, h, mx, yFloor, i === 3 ? '#f0c762' : '#c94c5b');
+        }
+      }
+      // Subtle extra wax candle cluster near front corner
+      setPx(data, w, h, cx + 1, baseBotY, '#e6ba65');
+      setPx(data, w, h, cx + 2, baseBotY - 1, '#c94c5b');
+    } else {
+      setPx(data, w, h, cx + 2, baseBotY - 2, mCol);
+      setPx(data, w, h, cx + 3, baseBotY - 2, '#dfd7c5');
+      setPx(data, w, h, cx + 2, baseBotY - 1, '#e6ba65');
     }
   }
 

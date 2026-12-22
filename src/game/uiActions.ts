@@ -99,6 +99,9 @@ export function resolveAmbushAction(
             yearDied: next.timeline_year,
             cause: `Dropped during ambush (${w?.name ?? 'brawl'})`,
             rank: attackerNpc.role,
+            gangColor: g?.color ?? a.gangColor ?? null,
+            gangTag: g?.tag ?? null,
+            deceasedRole: attackerNpc.crewRank >= 5 ? 'rival_boss' : undefined,
           });
         }
         if (g) {

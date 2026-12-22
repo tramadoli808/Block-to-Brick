@@ -43,6 +43,7 @@ import {
   type LampLightMode,
 } from '../game/pixelLotAndPropSprites';
 import { getPixelBuildingSprite } from '../game/pixelBuildingSprites';
+import { ambientAudio } from '../game/ambientAudio';
 import {
   buildTerritorySignature,
   computeTerritoryOverlay,
@@ -1452,6 +1453,15 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
             tile.owner !== 'player' &&
             (showTerritories || poi === 'stash_house' || (tile.col + tile.row) % 5 === 0)
           );
+          const memRec = memorialMap.get(tile.id);
+          const memorialColor = memRec
+            ? memRec.gangColor ??
+              (memRec.deceasedRole === 'player_family'
+                ? '#4fb477'
+                : memRec.deceasedRole === 'crew'
+                  ? '#6fa2d4'
+                  : '#d6a754')
+            : null;
           const spr = getPixelBuildingSprite({
             assetKey: asset.key,
             shape: proc.shape,
@@ -1470,6 +1480,8 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
             gangPrimary: gang?.color ?? null,
             gangSecondary: turfTokens?.secondary ?? gang?.color ?? null,
             showTurfFlag,
+            hasMemorial: Boolean(memRec),
+            memorialColor,
             lod: bLod,
           });
           const dx0 = Math.round(sx - halfW);
@@ -1977,11 +1989,21 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
           }
         }
         if (cache.memorialCoords.length > 0) {
-          ctx.fillStyle = `rgba(200, 150, 62, ${0.42 + pulse * 0.48})`;
-          for (const m of cache.memorialCoords) {
+          for (let mi = 0; mi < cache.memorialCoords.length; mi++) {
+            const m = cache.memorialCoords[mi];
+            const mx = m.sx * cacheZoomScale + camX + m.bw * cacheZoomScale * 0.52;
+            const my = m.cy * cacheZoomScale + camY - 2.0 * zoom;
+            const flick = 0.55 + 0.45 * Math.sin(now * 0.011 + mi * 2.1);
+            const flick2 = 0.55 + 0.45 * Math.cos(now * 0.015 + mi * 1.4);
+            // Warm glowing halo + two flickering votive candles
+            ctx.fillStyle = `rgba(230, 186, 101, ${0.24 + flick * 0.28})`;
             ctx.beginPath();
-            ctx.arc(m.sx * cacheZoomScale + camX + m.bw * cacheZoomScale * 0.65, m.cy * cacheZoomScale + camY - 2.5 * zoom, 2.8 * zoom, 0, Math.PI * 2);
+            ctx.arc(mx, my, 4.4 * zoom, 0, Math.PI * 2);
             ctx.fill();
+            ctx.fillStyle = `rgba(255, 224, 130, ${0.65 + flick * 0.35})`;
+            ctx.fillRect(mx - 1.4 * zoom, my - 1.4 * zoom, 2.0 * zoom, 2.2 * zoom);
+            ctx.fillStyle = `rgba(255, 198, 92, ${0.6 + flick2 * 0.4})`;
+            ctx.fillRect(mx + 1.6 * zoom, my - 0.6 * zoom, 1.8 * zoom, 2.0 * zoom);
           }
         }
         if (pendingAmbush) {
@@ -2234,11 +2256,60 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
         ctx.restore();
       }
 
+      // Feed spatial proximity weights to procedural ambient synthesizer (~6 times/sec)
+      if (now - lastAudioSampleAt >= 160 && rect.width > 40) {
+        lastAudioSampleAt = now;
+        const dxCenter = (rect.width * 0.5 - screenCamX) / Math.max(1, halfW);
+        const dyCenter = (rect.height * 0.5 - screenCamY) / Math.max(1, halfH);
+        const cCol = clamp(Math.round((dxCenter + dyCenter) * 0.5), 0, gridSize - 1);
+        const cRow = clamp(Math.round((dyCenter - dxCenter) * 0.5), 0, gridSize - 1);
+        let waterAcc = 0;
+        let dockAcc = 0;
+        let indAcc = 0;
+        let courtAcc = 0;
+        let roadAcc = 0;
+        let parkAcc = 0;
+        for (let dr = -4; dr <= 4; dr++) {
+          for (let dc = -4; dc <= 4; dc++) {
+            const t = getTile(tiles, cCol + dc, cRow + dr, gridSize);
+            if (!t) continue;
+            const dist = Math.abs(dc) + Math.abs(dr);
+            const w = dist === 0 ? 1.0 : dist <= 2 ? 0.65 : dist <= 4 ? 0.35 : 0.16;
+            const tPoi = t.poiType ?? t.landmark;
+            if (t.isWater) waterAcc += w;
+            if (tPoi === 'dock') dockAcc += w;
+            if (t.zone === 'industrial' || tPoi === 'factory' || tPoi === 'warehouse') indAcc += w;
+            if (tPoi === 'court') courtAcc += w * 1.45;
+            if (t.isRoad) roadAcc += w;
+            if (tPoi === 'park' || t.zone === 'suburbs' || t.assetKey.includes('park') || t.assetKey.includes('hill')) parkAcc += w;
+          }
+        }
+        ambientAudio.updateScene({
+          waterWeight: Math.min(1, waterAcc / 6.5),
+          dockWeight: Math.min(1, dockAcc / 1.4),
+          industrialWeight: Math.min(1, indAcc / 4.2),
+          courtWeight: Math.min(1, courtAcc / 1.15),
+          roadWeight: Math.min(1, roadAcc / 5.5),
+          parkWeight: Math.min(1, parkAcc / 4.5),
+          zoom,
+          timeOfDay,
+          crisisKind: crisisKind ?? null,
+          policeSweepActive,
+          inPrison: player.prisonMonths > 0,
+          dead: false,
+          isMapVisible: true,
+        });
+      }
+
       rafId = requestAnimationFrame(draw);
     };
 
+    let lastAudioSampleAt = 0;
     rafId = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(rafId);
+    return () => {
+      cancelAnimationFrame(rafId);
+      ambientAudio.updateScene({ isMapVisible: false });
+    };
   }, [
     tiles,
     gridSize,
@@ -2292,6 +2363,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
   }, [commitZoomPct]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    ambientAudio.wake();
     camRef.current.easing = false;
     pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     try {
