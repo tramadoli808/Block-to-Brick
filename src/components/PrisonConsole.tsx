@@ -285,24 +285,26 @@ export const PrisonConsole: React.FC<PrisonConsoleProps> = ({
                     >
                       <MessageSquare className="h-3 w-3" /> {canTalk ? 'Talk' : 'Done'}
                     </button>
-                    {n.romance >= 35 ? (
-                      <button
-                        type="button"
-                        disabled={inSolitary || !canRomance || !onInmateAction}
-                        onClick={() => onInmateAction?.(n.id, 'love')}
-                        className="inline-flex h-7 items-center gap-1 border border-[#7c5cbf]/80 bg-[#1a1326] px-2 text-[10px] text-[#d5c6f2] hover:border-[#a385e0] disabled:opacity-40"
-                      >
-                        <Heart className="h-3 w-3" /> {canRomance ? 'Love' : 'Done'}
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={inSolitary || !canRomance || !onInmateAction}
-                        onClick={() => onInmateAction?.(n.id, 'flirt')}
-                        className="inline-flex h-7 items-center gap-1 border border-[#4a376e] bg-[#191424] px-2 text-[10px] text-[#d5c6f2] hover:border-[#7c5cbf] disabled:opacity-40"
-                      >
-                        <Heart className="h-3 w-3" /> {canRomance ? 'Flirt' : 'Done'}
-                      </button>
+                    {n.group !== 'family' && n.age >= 18 && (
+                      n.romance >= 35 ? (
+                        <button
+                          type="button"
+                          disabled={inSolitary || !canRomance || !onInmateAction}
+                          onClick={() => onInmateAction?.(n.id, 'love')}
+                          className="inline-flex h-7 items-center gap-1 border border-[#7c5cbf]/80 bg-[#1a1326] px-2 text-[10px] text-[#d5c6f2] hover:border-[#a385e0] disabled:opacity-40"
+                        >
+                          <Heart className="h-3 w-3" /> {canRomance ? 'Love' : 'Done'}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={inSolitary || !canRomance || !onInmateAction}
+                          onClick={() => onInmateAction?.(n.id, 'flirt')}
+                          className="inline-flex h-7 items-center gap-1 border border-[#4a376e] bg-[#191424] px-2 text-[10px] text-[#d5c6f2] hover:border-[#7c5cbf] disabled:opacity-40"
+                        >
+                          <Heart className="h-3 w-3" /> {canRomance ? 'Flirt' : 'Done'}
+                        </button>
+                      )
                     )}
                     <button
                       type="button"

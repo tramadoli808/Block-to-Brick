@@ -2103,26 +2103,28 @@ export function keepHeadDownSkip(prev: GameState, months = 6): GameState {
   const released = !cur.prison && !cur.player.dead;
   const servedMonths = Math.max(elapsed, startMonths - endMonths);
 
-  cur.feed.unshift({
-    id: uid('f'),
-    turn: cur.turn,
-    month: cur.month,
-    year: cur.timeline_year,
-    category: 'law',
-    location: released ? 'County Release Gate' : 'County Pod B',
-    title: released
-      ? `Kept Head Down — Served Out (${elapsed}m)`
-      : `Kept Head Down — ${elapsed} Month${elapsed === 1 ? '' : 's'} Passed`,
-    body: released
-      ? `Stayed out of pod politics for ${elapsed} month${elapsed === 1 ? '' : 's'} and walked straight out through the gate.`
-      : `Eyes on your tray and calendar for ${elapsed} quiet month${elapsed === 1 ? '' : 's'}. County time ticked down (${servedMonths}m off the bid).`,
-    deltas: [
-      { label: `-${servedMonths}m bid`, tone: 'pos' },
-      ...(commDiff > 0 ? [{ label: `+$${commDiff} comm`, tone: 'pos' as const }] : []),
-      ...(behDiff > 0 && cur.prison ? [{ label: `+${behDiff} beh`, tone: 'blue' as const }] : []),
-      ...(released ? [{ label: 'released', tone: 'gold' as const }] : []),
-    ],
-  });
+  if (!cur.player.dead) {
+    cur.feed.unshift({
+      id: uid('f'),
+      turn: cur.turn,
+      month: cur.month,
+      year: cur.timeline_year,
+      category: 'law',
+      location: released ? 'County Release Gate' : 'County Pod B',
+      title: released
+        ? `Kept Head Down — Served Out (${elapsed}m)`
+        : `Kept Head Down — ${elapsed} Month${elapsed === 1 ? '' : 's'} Passed`,
+      body: released
+        ? `Stayed out of pod politics for ${elapsed} month${elapsed === 1 ? '' : 's'} and walked straight out through the gate.`
+        : `Eyes on your tray and calendar for ${elapsed} quiet month${elapsed === 1 ? '' : 's'}. County time ticked down (${servedMonths}m off the bid).`,
+      deltas: [
+        { label: `-${servedMonths}m bid`, tone: 'pos' },
+        ...(commDiff > 0 ? [{ label: `+$${commDiff} comm`, tone: 'pos' as const }] : []),
+        ...(behDiff > 0 && cur.prison ? [{ label: `+${behDiff} beh`, tone: 'blue' as const }] : []),
+        ...(released ? [{ label: 'released', tone: 'gold' as const }] : []),
+      ],
+    });
+  }
   return cur;
 }
 

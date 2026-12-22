@@ -464,8 +464,9 @@ export function resolveCourtTrial(
   const recordPenalty = Math.min(0.24, (p.criminalRecord?.length ?? 0) * 0.04);
 
   if (choice === 'private_lawyer') {
-    fee = getKarmaPrice(260, p.karma ?? 0, 'clean');
-    if (p.cash + p.bank >= fee) {
+    const lawyerFee = getKarmaPrice(260, p.karma ?? 0, 'clean');
+    if (p.cash + p.bank >= lawyerFee) {
+      fee = lawyerFee;
       const fromBank = Math.min(p.bank, fee);
       p.bank -= fromBank;
       p.cash -= fee - fromBank;
@@ -585,6 +586,9 @@ export function executePodInmateAction(
       : action === 'fight'
         ? `prison:fight:${npcId}`
         : `prison:romance:${npcId}`;
+  if ((action === 'flirt' || action === 'love') && (targetPrev.group === 'family' || targetPrev.age < 18)) {
+    return prev;
+  }
   if (!canUseTurnAction(prev, limitKey, 1)) return prev;
   if (action === 'love' && targetPrev.romance < 35) return prev;
 
@@ -699,6 +703,12 @@ export function executePodInmateAction(
       npc.alive = false;
       npc.inPrison = false;
       npc.prisonMonths = 0;
+      npc.married = false;
+      npc.engaged = false;
+      if (p.partnerNpcId === npc.id) p.partnerNpcId = null;
+      if (Array.isArray(pr.podNpcIds)) {
+        pr.podNpcIds = pr.podNpcIds.filter((id) => id !== npc.id);
+      }
       p.kills += 1;
       recordPlayerCrime(p, 'murder');
       pr.solitaryMonths = 3;
@@ -716,7 +726,7 @@ export function executePodInmateAction(
     title = !npc.alive ? `Killed ${npc.name} in Pod Brawl!` : win ? `Dropped ${npc.name}` : `Fought ${npc.name} on the Tier`;
     body = !npc.alive
       ? `Fight turned deadly with ${armedWithShank ? 'steel' : 'bare hands'}. Lockdown sirens buried you in the box (+4m).`
-      : 'COs rushed the tier with pepper spray hanging in the air. Keeping your head down is off the table.';
+      : 'COs rushed the tier with pepper spray hanging in the air.';
     deltas.push({ label: win ? '+14 clout' : '-22 hp', tone: win ? 'gold' : 'neg' });
     if (p.hp <= 0) {
       p.dead = true;
@@ -941,7 +951,9 @@ export function executePrisonAction(prev: GameState, action: PrisonActionId): Ga
   } else if (action === 'cellmate_talk') {
     if (mate && (!mate.alive || !mate.inPrison)) return prev;
     if (!canUseTurnAction(prev, 'prison:cellmate_talk', 1)) return prev;
+    if (mate && !canUseTurnAction(prev, `prison:talk:${mate.id}`, 1)) return prev;
     recordTurnAction(next, 'prison:cellmate_talk');
+    if (mate) recordTurnAction(next, `prison:talk:${mate.id}`);
     pr.cellmateBond = clamp(pr.cellmateBond + 16, -100, 100);
     if (mate) {
       mate.bond = clamp(mate.bond + 16, -100, 100);
@@ -963,7 +975,9 @@ export function executePrisonAction(prev: GameState, action: PrisonActionId): Ga
   } else if (action === 'cellmate_fight') {
     if (mate && (!mate.alive || !mate.inPrison)) return prev;
     if (!canUseTurnAction(prev, 'prison:cellmate_fight', 1)) return prev;
+    if (mate && !canUseTurnAction(prev, `prison:fight:${mate.id}`, 1)) return prev;
     recordTurnAction(next, 'prison:cellmate_fight');
+    if (mate) recordTurnAction(next, `prison:fight:${mate.id}`);
     const perc = getPerceptionBonus(p);
     const win = rng() < clamp(0.54 + perc.fightBonus + (armedWithShank ? 0.25 : 0) + (isSouth ? 0.18 : 0), 0.2, 0.94);
     p.hp = clamp(p.hp - (win ? 10 : 22), 0, p.maxHp);

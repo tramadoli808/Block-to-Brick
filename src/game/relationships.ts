@@ -159,15 +159,22 @@ function getBaseRelationshipActionRule(
       }
     }
     if (npcJailed) {
-      if (action === 'talk') return { visible: true, enabled: true, label: 'Chop It Up' };
+      if (action === 'talk') {
+        const ok = canUseTurnAction(state, `prison:talk:${npc.id}`, 1);
+        return { visible: true, enabled: ok, label: ok ? 'Chop It Up' : 'Talk (Done)', reason: ok ? undefined : 'Already talked this month' };
+      }
       if (action === 'compliment') return { visible: true, enabled: true, label: 'Pass Props' };
-      if (action === 'flirt' && !isFamily && !isMinor) return { visible: true, enabled: true, label: 'Flirt (Yard)' };
+      if (action === 'flirt' && !isFamily && !isMinor) {
+        const ok = canUseTurnAction(state, `prison:romance:${npc.id}`, 1);
+        return { visible: true, enabled: ok, label: ok ? 'Flirt (Yard)' : 'Flirt (Done)', reason: ok ? undefined : 'Already made a move this month' };
+      }
       if (action === 'make_love' && !isFamily && !isMinor) {
+        const okRom = canUseTurnAction(state, `prison:romance:${npc.id}`, 1);
         return {
           visible: true,
-          enabled: npc.romance >= 35,
-          label: 'Sneak Away',
-          reason: npc.romance < 35 ? 'Need 35 romance' : undefined,
+          enabled: npc.romance >= 35 && okRom,
+          label: okRom ? 'Sneak Away' : 'Romance (Done)',
+          reason: npc.romance < 35 ? 'Need 35 romance' : !okRom ? 'Already spent time this month' : undefined,
         };
       }
       if (action === 'propose' && !isFamily && !isMinor && !npc.engaged && !npc.married) {
@@ -179,8 +186,14 @@ function getBaseRelationshipActionRule(
         };
       }
       if (action === 'argue' && !isBaby) return { visible: true, enabled: true, label: 'Press / Argue' };
-      if (action === 'beat_up' && !isMinor) return { visible: true, enabled: true, label: 'Pod Fight' };
-      if (action === 'rob' && !isMinor) return { visible: true, enabled: true, label: 'Tax Commissary' };
+      if (action === 'beat_up' && !isMinor) {
+        const ok = canUseTurnAction(state, `prison:fight:${npc.id}`, 1);
+        return { visible: true, enabled: ok, label: ok ? 'Pod Fight' : 'Fight (Done)', reason: ok ? undefined : 'Already scrapped this month' };
+      }
+      if (action === 'rob' && !isMinor) {
+        const ok = canUseTurnAction(state, `prison:tax:${npc.id}`, 1);
+        return { visible: true, enabled: ok, label: ok ? 'Tax Commissary' : 'Taxed (Done)', reason: ok ? undefined : 'Already taxed this month' };
+      }
       if (action === 'break_up') {
         return isPartner && !npc.married && !isMinor
           ? { visible: true, enabled: true, label: 'Break Up' }
@@ -380,6 +393,12 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
 
   const isJailed = Boolean(next.prison);
   const npcJailed = Boolean(npc.inPrison);
+  if (isJailed && npcJailed) {
+    if (action === 'talk') recordTurnAction(next, `prison:talk:${npc.id}`);
+    else if (action === 'flirt' || action === 'make_love') recordTurnAction(next, `prison:romance:${npc.id}`);
+    else if (action === 'beat_up') recordTurnAction(next, `prison:fight:${npc.id}`);
+    else if (action === 'rob') recordTurnAction(next, `prison:tax:${npc.id}`);
+  }
   const rng = createRng(next.city.seed + next.turn * 71 + npc.bond + npc.name.length * 13);
   const spot = isJailed
     ? npcJailed
@@ -759,7 +778,10 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
         deltas.push({ label: 'side flirt', tone: 'heat' });
       }
       title = `Flirted With ${npc.name}`;
-      body = `Shared quiet laughs under the warm awning outside ${spot}.`;
+      body =
+        isJailed && npcJailed
+          ? 'Shared quiet laughs by the dayroom bleachers inside County Pod B.'
+          : `Shared quiet laughs under the warm awning outside ${spot}.`;
       deltas.push({ label: '+16 romance', tone: 'purple' });
       break;
     }

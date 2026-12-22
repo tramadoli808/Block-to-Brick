@@ -9,6 +9,7 @@ import {
   ensurePodInmates,
   finalizePrisonRelease,
   getCellmateNpc,
+  shouldRememberPodNpc,
   syncPrisonState,
 } from './prisonAndCourt';
 import type { GamePlugin, GameState, PendingAmbush, PendingEvent, PluginContext, ReminderItem, Tile } from './types';
@@ -267,8 +268,11 @@ export const policeAndPrisonPlugin: GamePlugin = {
           const wasCellmate = Boolean(
             (state.prison && state.prison.cellmateNpcId === npc.id) || npc.role === 'Cellmate'
           );
+          const remembered = shouldRememberPodNpc(npc);
           if (npc.role === 'Cellmate') {
             npc.role = 'Ex-Cellmate';
+          } else if (npc.podMet && npc.role !== 'Ex-Cellmate') {
+            npc.role = 'Ex-Inmate';
           }
           if (wasCellmate && state.prison) {
             state.prison.cellmateNpcId = undefined;
@@ -280,7 +284,9 @@ export const policeAndPrisonPlugin: GamePlugin = {
             body: wasCellmate
               ? npc.grudge === 'blood' || npc.grudge === 'beef'
                 ? `${npc.name} packed up their bunk and walked out glaring—swore you’d cross paths outside.`
-                : `${npc.name} finished their short bid, packed their sheets, and gave you their outside contact (${npc.bond >= 20 ? 'ready to chop it up on the ave' : 'around town'}).`
+                : remembered
+                  ? `${npc.name} finished their bid, packed their sheets, and gave you their outside contact.`
+                  : `${npc.name} finished their bid, packed their sheets, and walked out without trading numbers.`
               : npc.grudge === 'blood'
                 ? `${npc.name} walked free swearing blood payback.`
                 : `${npc.name} got dropped off near Commercial.`,
@@ -290,7 +296,7 @@ export const policeAndPrisonPlugin: GamePlugin = {
               npc.grudge === 'blood'
                 ? { label: 'blood threat', tone: 'neg' }
                 : wasCellmate
-                  ? { label: 'ex-cellmate free', tone: 'blue' }
+                  ? { label: remembered ? 'ex-cellmate free' : 'bunk vacated', tone: remembered ? 'blue' : 'neutral' }
                   : { label: 'released', tone: 'neutral' },
             ],
           });
