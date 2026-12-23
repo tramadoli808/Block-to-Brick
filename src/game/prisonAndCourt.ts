@@ -181,13 +181,13 @@ export function buildTrialFromCrimes(
   const karmaEvMod = (p.karma ?? 0) >= 30 ? -10 : (p.karma ?? 0) <= -30 ? 8 : 0;
   const bailBase =
     severity === 'misdemeanor'
-      ? 260 + baseMonths * 65
+      ? 750 + baseMonths * 180
       : severity === 'weapons'
-        ? 750 + baseMonths * 45
+        ? 2200 + baseMonths * 160
         : severity === 'violent'
-          ? 1800 + Math.min(3600, baseMonths * 55)
-          : 850 + Math.min(1800, baseMonths * 50);
-  const bailAmount = Math.max(200, Math.round(bailBase + p.heat * 4));
+          ? 5200 + Math.min(12000, baseMonths * 220)
+          : 2400 + Math.min(6000, baseMonths * 180);
+  const bailAmount = Math.max(600, Math.round(bailBase + p.heat * 18));
   const evidence = clamp(Math.round(34 + p.heat * 0.48 + evidenceBonus + (options.sting ? 10 : 0) + karmaEvMod), 20, 96);
 
   return {

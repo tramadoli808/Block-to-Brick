@@ -533,7 +533,7 @@ export const SelfGangTab: React.FC<SelfGangTabProps> = ({
             className="flex flex-col items-start border border-[#262632] bg-[#0a0a0c] p-2.5 text-left hover:border-[#d6a754] disabled:opacity-40"
           >
             <span className="flex items-center gap-1 text-xs font-semibold text-[#ecebe4]">
-              <Shield className="h-3 w-3 text-[#d6a754]" /> Kick In $100{!canDonate && ' · Done'}
+              <Shield className="h-3 w-3 text-[#d6a754]" /> Kick In $500{!canDonate && ' · Done'}
             </span>
             <span className="text-[10px] text-[#9896a3]">+treasury · +clout · +lead bond</span>
           </button>
@@ -544,7 +544,7 @@ export const SelfGangTab: React.FC<SelfGangTabProps> = ({
             className="flex flex-col items-start border border-[#262632] bg-[#0a0a0c] p-2.5 text-left hover:border-[#6fa2d4] disabled:opacity-40"
           >
             <span className="flex items-center gap-1 text-xs font-semibold text-[#ecebe4]">
-              <ShieldAlert className="h-3 w-3 text-[#6fa2d4]" /> Cool Crew Heat ($120 box){!canCoolHeat && ' · Done'}
+              <ShieldAlert className="h-3 w-3 text-[#6fa2d4]" /> Cool Crew Heat ($650 box){!canCoolHeat && ' · Done'}
             </span>
             <span className="text-[10px] text-[#9896a3]">-22 gang heat · lowers raid risk</span>
           </button>
@@ -916,7 +916,7 @@ export const SelfGangTab: React.FC<SelfGangTabProps> = ({
                         onClick={() => onGangOp('truce', r.id)}
                         className="h-7 border border-[#2e8b57] bg-[#132118] px-2 text-[10px] text-[#4fb477] disabled:opacity-40"
                       >
-                        Truce ${tr.status === 'blood' ? 160 : 80}
+                        Truce ${tr.status === 'blood' ? '1,200' : '600'}
                       </button>
                       {tr.status !== 'alliance' && tr.status !== 'blood' && tr.status !== 'beef' && (
                         <button

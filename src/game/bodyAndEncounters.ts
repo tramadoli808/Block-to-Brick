@@ -569,7 +569,8 @@ export function generateStreetEncounter(
   state: GameState,
   locationLabel: string,
   rng: () => number,
-  createNpcFn: CreateNpcFn
+  createNpcFn: CreateNpcFn,
+  forcedKind?: StreetEncounter['kind']
 ): StreetEncounter {
   const perc = getPerceptionBonus(state.player);
   const kinds: StreetEncounter['kind'][] = [
@@ -582,13 +583,83 @@ export function generateStreetEncounter(
     'busker',
     'stray_dog',
   ];
-  const kind = pick(kinds, rng);
+  const currentTile = state.tiles.find((t) => t.col === state.player.tileCol && t.row === state.player.tileRow);
+  const isNight = state.city.timeOfDay === 'night';
+  const isDuskOrNight = isNight || state.city.timeOfDay === 'dusk';
+  const isParkOrGym =
+    currentTile?.zone === 'park' ||
+    currentTile?.poiType === 'park' ||
+    currentTile?.poiType === 'gym' ||
+    currentTile?.poiType === 'court';
+  const isCornerStore = currentTile?.poiType === 'corner';
+
+  const onRareCooldown = (k: StreetEncounter['kind'], gap = 10) => {
+    const last = state.eventCooldowns?.[`enc:${k}`];
+    return last !== undefined && state.turn - last < gap;
+  };
+
+  const rarePool: Array<{ kind: StreetEncounter['kind']; weight: number }> = [];
+  const pushRare = (k: StreetEncounter['kind'], weight: number, gap = 10) => {
+    if (!onRareCooldown(k, gap)) rarePool.push({ kind: k, weight });
+  };
+  pushRare('godman_freeman', 1.0);
+  if (isNight) pushRare('late_night_ufo', 1.15);
+  pushRare('bootleg_opus_plug', 1.0);
+  if (isParkOrGym) pushRare('calisthenics_prophet', 1.4);
+  if (isDuskOrNight) pushRare('calaveras_vampire', isNight ? 1.1 : 0.8);
+  pushRare('corner_store_bigfoot', isCornerStore ? 1.6 : 0.85);
+  pushRare('parked_car_philosophers', 1.0);
+  pushRare('invisible_designer', 1.0);
+
+  let kind: StreetEncounter['kind'];
+  if (forcedKind) {
+    kind = forcedKind;
+  } else if (rarePool.length > 0 && rng() < 0.14) {
+    const totalW = rarePool.reduce((sum, r) => sum + r.weight, 0);
+    let r = rng() * totalW;
+    kind = rarePool[0].kind;
+    for (const item of rarePool) {
+      r -= item.weight;
+      if (r <= 0) {
+        kind = item.kind;
+        break;
+      }
+    }
+  } else {
+    kind = pick(kinds, rng);
+  }
 
   const pickGender: Gender =
-    kind === 'granny' ? 'woman' : kind === 'gang_check' ? (rng() < 0.8 ? 'man' : 'woman') : rng() < 0.5 ? 'man' : 'woman';
-  const tempNpc = createNpcFn('tmp_enc', kind, 'homie', null, `${state.player.tileCol},${state.player.tileRow}`, kind === 'granny' ? 72 : 24 + Math.floor(rng() * 18), 10, rng, {
-    gender: pickGender,
-  });
+    kind === 'granny'
+      ? 'woman'
+      : kind === 'gang_check'
+        ? rng() < 0.8
+          ? 'man'
+          : 'woman'
+        : kind === 'godman_freeman' ||
+            kind === 'bootleg_opus_plug' ||
+            kind === 'calisthenics_prophet' ||
+            kind === 'calaveras_vampire' ||
+            kind === 'corner_store_bigfoot' ||
+            kind === 'parked_car_philosophers' ||
+            kind === 'invisible_designer'
+          ? 'man'
+          : rng() < 0.5
+            ? 'man'
+            : 'woman';
+  const tempNpc = createNpcFn(
+    'tmp_enc',
+    kind,
+    'homie',
+    null,
+    `${state.player.tileCol},${state.player.tileRow}`,
+    kind === 'granny' || kind === 'godman_freeman' ? 72 : 24 + Math.floor(rng() * 18),
+    10,
+    rng,
+    {
+      gender: pickGender,
+    }
+  );
 
   const frameNote =
     perc.frame === 'hulking' || perc.frame === 'unit'
@@ -754,6 +825,169 @@ export function generateStreetEncounter(
         { id: 'tip', label: 'Drop $12 in Case', preview: '+10 karma · -10 stress · +NPC', risk: 'low' },
         { id: 'record', label: 'Hype & Share Clip', preview: '+6 clout · +4 karma', risk: 'low' },
         { id: 'walk', label: 'Keep Headphones On', preview: 'Zero change', risk: 'low' },
+      ],
+    };
+  }
+
+  if (kind === 'godman_freeman') {
+    return {
+      id: uid('enc'),
+      kind,
+      title: 'Godman Freeman',
+      location: locationLabel,
+      body: `A calm older man in an immaculate white suit is quietly sweeping the same four pebbles across the sidewalk outside ${locationLabel}.`,
+      quote: 'Every block teaches the same lesson twice. Some folks just skip the homework.',
+      speakerName: 'Godman Freeman',
+      speakerGender: 'man',
+      speakerSkin: '#5c3c28',
+      speakerHair: 'buzz',
+      speakerHairColor: '#e4e2da',
+      choices: [
+        { id: 'bless', label: 'Ask Him to Bless Your Next Move', preview: '+16 karma · -14 stress · 1m luck shield', risk: 'low' },
+        { id: 'ask_money', label: 'Ask for Money', preview: '+$2 · +4 karma · dry lesson', risk: 'low' },
+        { id: 'press_pockets', label: 'Try to Check His Pockets', preview: '-10 clout · -18 karma · bad omen', risk: 'high' },
+      ],
+    };
+  }
+
+  if (kind === 'late_night_ufo') {
+    return {
+      id: uid('enc'),
+      kind,
+      title: 'Late-Night UFO',
+      location: `${locationLabel} Lot`,
+      body: 'Every sound on the block drops to dead silence. A small silent disc hovers over the empty parking lot, lifting a shopping cart halfway up before gently setting it back down.',
+      quote: 'No engine hum. Just two brake lights blinking in slow confusion.',
+      speakerName: 'Silent Disc',
+      speakerGender: 'non-binary',
+      speakerSkin: '#9ea8b8',
+      speakerHair: 'bald',
+      speakerHairColor: '#cfd6e2',
+      choices: [
+        { id: 'step_in', label: 'Step Into the Beam', preview: '+22 hp · -35 fatigue · -20 stress', risk: 'low' },
+        { id: 'record', label: 'Try to Record It', preview: '-6 clout · +4 stress · blurry clip', risk: 'low' },
+      ],
+    };
+  }
+
+  if (kind === 'bootleg_opus_plug') {
+    return {
+      id: uid('enc'),
+      kind,
+      title: 'Bootleg Opus Plug',
+      location: locationLabel,
+      body: 'A guy in an oversized trench coat eases out from the brick corner holding a scratched microSD wrapped in kitchen foil.',
+      quote: 'Four thousand tracks. Compressed so hard it bends time. Listen in order.',
+      speakerName: 'Coat Plug',
+      speakerGender: 'man',
+      speakerSkin: tempNpc.skinTone,
+      speakerHair: tempNpc.hairStyle,
+      speakerHairColor: tempNpc.hairColor ?? pick(NATURAL_HAIR_COLORS, rng),
+      choices: [
+        { id: 'buy_sd', label: 'Buy Foil microSD ($15)', preview: '-$15 · -18 stress · +6 music · +3 tech', risk: 'low' },
+        { id: 'ask_flac', label: 'Ask for Lossless / FLAC', preview: '+4 clout · +2 tech · he panics', risk: 'low' },
+      ],
+    };
+  }
+
+  if (kind === 'calisthenics_prophet') {
+    return {
+      id: uid('enc'),
+      kind,
+      title: 'Alleyway Calisthenics Prophet',
+      location: isParkOrGym ? locationLabel : 'Neighborhood Park',
+      body: 'A shirtless guy hanging off a rusted burglar bar with a loaded backpack cranks slow bottom-half pushups without blinking.',
+      quote: 'No lockout, all stretch. Gravity charges zero membership fee.',
+      speakerName: 'Bar Prophet',
+      speakerGender: 'man',
+      speakerSkin: tempNpc.skinTone,
+      speakerHair: 'buzz',
+      speakerHairColor: tempNpc.hairColor ?? pick(NATURAL_HAIR_COLORS, rng),
+      choices: [
+        { id: 'match_reps', label: 'Match His Reps', preview: '+chest/arms stim · +8 fatigue · +8 clout', risk: 'med' },
+        { id: 'ask_gym', label: 'Ask Where His Gym Membership Is', preview: '+18 food · -6 stress · rant', risk: 'low' },
+      ],
+    };
+  }
+
+  if (kind === 'calaveras_vampire') {
+    return {
+      id: uid('enc'),
+      kind,
+      title: 'Off-Duty Calaveras Vampire',
+      location: locationLabel,
+      body: 'A pale, overdressed stranger in an old leather duster stands under a flickering streetlight holding a warm carton of orange juice, staring at the asphalt like it betrayed him.',
+      quote: 'These roads were dirt last time I missed the bus.',
+      speakerName: 'Pale Stranger',
+      speakerGender: 'man',
+      speakerSkin: '#d8dce3',
+      speakerHair: 'slick',
+      speakerHairColor: '#1a1920',
+      choices: [
+        { id: 'ask_set', label: 'Ask What Set He Reps', preview: '+$45 coin · +6 clout', risk: 'low' },
+        { id: 'offer_ride', label: 'Offer Him a Ride', preview: '-10 stress · +4 karma · weird exit', risk: 'low' },
+        { id: 'phone_light', label: 'Flash Phone Light at Him', preview: '-4 clout · -2 karma', risk: 'low' },
+      ],
+    };
+  }
+
+  if (kind === 'corner_store_bigfoot') {
+    return {
+      id: uid('enc'),
+      kind,
+      title: 'Bigfoot at the Corner Store',
+      location: isCornerStore ? locationLabel : 'Corner Store',
+      body: 'An eight-foot-tall hairy cryptid calmly compares two bags of frozen peas in the freezer aisle. The cashier does not care and won’t even look up.',
+      quote: '...crinkle... crinkle...',
+      speakerName: 'Freezer Aisle Regular',
+      speakerGender: 'man',
+      speakerSkin: '#4f3a2a',
+      speakerHair: 'afro',
+      speakerHairColor: '#3a291e',
+      choices: [
+        { id: 'nod_mind', label: 'Nod & Mind Your Business', preview: '+14 food · -10 stress · +6 karma', risk: 'low' },
+        { id: 'take_photo', label: 'Try to Take a Photo', preview: '-4 clout · +4 stress · blurry', risk: 'low' },
+        { id: 'ask_cashier', label: 'Ask the Cashier About Him', preview: '-4 stress · honest reply', risk: 'low' },
+      ],
+    };
+  }
+
+  if (kind === 'parked_car_philosophers') {
+    return {
+      id: uid('enc'),
+      kind,
+      title: 'Parked Car Philosophers',
+      location: locationLabel,
+      body: 'Two guys sit inside a dead hatchback with no tires and both front doors swung wide, aggressively debating whether cereal counts as cold soup.',
+      quote: 'Bro, broth is milk. Say it to my face.',
+      speakerName: 'Doorless Debater',
+      speakerGender: 'man',
+      speakerSkin: tempNpc.skinTone,
+      speakerHair: tempNpc.hairStyle,
+      speakerHairColor: tempNpc.hairColor ?? pick(NATURAL_HAIR_COLORS, rng),
+      choices: [
+        { id: 'hot_take', label: 'Drop a Hot Take', preview: '+10 clout or get clowned (-6)', risk: 'med' },
+        { id: 'sit_listen', label: 'Sit in the Back & Listen', preview: '-18 stress · -6 food · +3 fatigue', risk: 'low' },
+      ],
+    };
+  }
+
+  if (kind === 'invisible_designer') {
+    return {
+      id: uid('enc'),
+      kind,
+      title: 'Invisible Designer Seller',
+      location: locationLabel,
+      body: 'A guy leaning against a brick wall in plain shorts holds out two empty hands, insisting he’s got a one-of-one grail jacket only real taste can perceive.',
+      quote: 'If you see air, that’s a personal taste issue.',
+      speakerName: 'Avant-Garde Plug',
+      speakerGender: 'man',
+      speakerSkin: tempNpc.skinTone,
+      speakerHair: tempNpc.hairStyle,
+      speakerHairColor: tempNpc.hairColor ?? pick(NATURAL_HAIR_COLORS, rng),
+      choices: [
+        { id: 'pretend_see', label: 'Pretend You See It', preview: '+6 clout · +4 fresh · nothing gained', risk: 'low' },
+        { id: 'call_out', label: 'Call Him Out', preview: '+6 karma · -6 stress', risk: 'low' },
       ],
     };
   }
@@ -954,6 +1188,143 @@ export function resolveStreetEncounterState(
       body = 'Kept walking past the hum of the amp.';
       deltas.push({ label: 'moved on', tone: 'neutral' });
     }
+  } else if (enc.kind === 'godman_freeman') {
+    if (choiceId === 'bless') {
+      p.karma = clamp((p.karma ?? 0) + 16, -100, 100);
+      p.stress = clamp(p.stress - 14, 0, 100);
+      p.scannerActiveTurn = next.turn;
+      body = 'He rested one thumb on the broom handle and narrated your week like a documentary. Weirdly, the next turn feels lighter.';
+      deltas.push({ label: '+16 karma', tone: 'pos' }, { label: '-14 stress', tone: 'pos' }, { label: '1m luck shield', tone: 'gold' });
+    } else if (choiceId === 'ask_money') {
+      p.cash += 2;
+      p.karma = clamp((p.karma ?? 0) + 4, -100, 100);
+      body = 'He pressed two folded ones into your palm. “Wealth is just patience in a loud coat.” You still only have two dollars.';
+      deltas.push({ label: '+$2', tone: 'pos' }, { label: '+4 karma', tone: 'neutral' });
+    } else {
+      p.clout = Math.max(0, p.clout - 10);
+      p.karma = clamp((p.karma ?? 0) - 18, -100, 100);
+      p.stress = clamp(p.stress + 14, 0, 100);
+      p.hp = clamp(p.hp - 6, 1, p.maxHp);
+      body = 'His pockets were completely empty. On the step back, you rolled your ankle on a single lone pebble while three birds laughed.';
+      deltas.push({ label: '-10 clout', tone: 'neg' }, { label: '-18 karma', tone: 'neg' }, { label: '-6 hp', tone: 'neg' });
+    }
+  } else if (enc.kind === 'late_night_ufo') {
+    if (choiceId === 'step_in') {
+      if (!p.body) p.body = defaultBodyState();
+      p.hp = clamp(p.hp + 22, 1, p.maxHp);
+      p.body.fatigue = clamp(p.body.fatigue - 35, 0, 100);
+      p.stress = clamp(p.stress - 20, 0, 100);
+      p.food = clamp(p.food + 12, 0, 100);
+      body = 'Forty seconds of lukewarm elevator music later, you woke up back on the curb feeling like you slept ten hours straight.';
+      deltas.push({ label: '+22 hp', tone: 'pos' }, { label: '-35 fatigue', tone: 'pos' }, { label: '-20 stress', tone: 'pos' });
+    } else {
+      p.clout = Math.max(0, p.clout - 6);
+      p.stress = clamp(p.stress + 4, 0, 100);
+      body = 'Your phone recorded twelve seconds of glowing pixels and heavy breathing. Nobody on the group chat believes you.';
+      deltas.push({ label: '-6 clout', tone: 'neg' }, { label: '+4 stress', tone: 'neutral' });
+    }
+  } else if (enc.kind === 'bootleg_opus_plug') {
+    if (choiceId === 'buy_sd') {
+      const pay = Math.min(p.cash, 15);
+      p.cash -= pay;
+      p.stress = clamp(p.stress - 18, 0, 100);
+      if (!p.skills) p.skills = { tech: 8, business: 8, music: 8, law: 5, street: 12 };
+      p.skills.music = clamp((p.skills.music ?? 8) + 6, 0, 100);
+      p.skills.tech = clamp((p.skills.tech ?? 8) + 3, 0, 100);
+      body = 'Audio sounds like it passed through two soup cans, yet somehow track #418 fixed your whole mood.';
+      deltas.push({ label: `-$${pay}`, tone: 'neg' }, { label: '-18 stress', tone: 'pos' }, { label: '+6 music', tone: 'purple' }, { label: '+3 tech', tone: 'blue' });
+    } else {
+      p.clout += 4;
+      if (!p.skills) p.skills = { tech: 8, business: 8, music: 8, law: 5, street: 12 };
+      p.skills.tech = clamp((p.skills.tech ?? 8) + 2, 0, 100);
+      body = 'He went dead pale muttering “you know how many gigabytes that is?” and sprinted straight into the dark alley.';
+      deltas.push({ label: '+4 clout', tone: 'gold' }, { label: '+2 tech', tone: 'blue' });
+    }
+  } else if (enc.kind === 'calisthenics_prophet') {
+    if (choiceId === 'match_reps') {
+      if (!p.body) p.body = defaultBodyState();
+      p.food = clamp(p.food - 5, 0, 100);
+      p.body.fatigue = clamp(p.body.fatigue + 8, 0, 100);
+      p.body.pending.chest = clamp((p.body.pending.chest ?? 0) + 2.2, 0, 18);
+      p.body.pending.arms = clamp((p.body.pending.arms ?? 0) + 1.8, 0, 18);
+      p.body.chest = clamp(Number((p.body.chest + 0.6).toFixed(1)), 0, 100);
+      p.body.arms = clamp(Number((p.body.arms + 0.5).toFixed(1)), 0, 100);
+      p.clout += 8;
+      body = 'Matched him forty seconds in pure bottom-half misery. He gave you one solemn nod like you passed a rite of passage.';
+      deltas.push({ label: '+chest/arms stim', tone: 'pos' }, { label: '+8 fatigue', tone: 'neutral' }, { label: '+8 clout', tone: 'gold' });
+    } else {
+      p.food = clamp(p.food + 18, 0, 100);
+      p.stress = clamp(p.stress - 6, 0, 100);
+      body = 'He delivered a four-minute sermon about iron being a subscription scam, then tossed you a warm boiled egg in a napkin.';
+      deltas.push({ label: '+18 food', tone: 'pos' }, { label: '-6 stress', tone: 'pos' });
+    }
+  } else if (enc.kind === 'calaveras_vampire') {
+    if (choiceId === 'ask_set') {
+      p.cash += 45;
+      p.clout += 6;
+      body = '“Before the interstate, before the bridge.” He dropped a heavy silver coin into your palm and vanished behind a dumpster.';
+      deltas.push({ label: '+$45 coin', tone: 'gold' }, { label: '+6 clout', tone: 'gold' });
+    } else if (choiceId === 'offer_ride') {
+      p.stress = clamp(p.stress - 10, 0, 100);
+      p.karma = clamp((p.karma ?? 0) + 4, -100, 100);
+      body = 'He folded into a remarkably clumsy bat, clipped the stop sign with a hollow clang, and wobbled off into the fog.';
+      deltas.push({ label: '-10 stress', tone: 'pos' }, { label: '+4 karma', tone: 'pos' });
+    } else {
+      p.clout = Math.max(0, p.clout - 4);
+      p.karma = clamp((p.karma ?? 0) - 2, -100, 100);
+      body = 'He squinted hard, murmured “no manners this century,” and walked briskly off clutching his orange juice.';
+      deltas.push({ label: '-4 clout', tone: 'neutral' }, { label: '-2 karma', tone: 'neutral' });
+    }
+  } else if (enc.kind === 'corner_store_bigfoot') {
+    if (choiceId === 'nod_mind') {
+      p.food = clamp(p.food + 14, 0, 100);
+      p.stress = clamp(p.stress - 10, 0, 100);
+      p.karma = clamp((p.karma ?? 0) + 6, -100, 100);
+      body = 'You gave the quiet upward chin nod. He silently set a cold fruit drink beside you and shuffled sideways out the glass door.';
+      deltas.push({ label: '+14 food', tone: 'pos' }, { label: '-10 stress', tone: 'pos' }, { label: '+6 karma', tone: 'pos' });
+    } else if (choiceId === 'take_photo') {
+      p.clout = Math.max(0, p.clout - 4);
+      p.stress = clamp(p.stress + 4, 0, 100);
+      body = 'Auto-focus locked violently onto the linoleum tile. He exhaled slowly in disappointment and left with the crinkle-cut peas.';
+      deltas.push({ label: '-4 clout', tone: 'neutral' }, { label: '+4 stress', tone: 'neutral' });
+    } else {
+      p.stress = clamp(p.stress - 4, 0, 100);
+      body = 'The cashier didn’t even blink from the counter. “Pays exact change. Mind your business.”';
+      deltas.push({ label: '-4 stress', tone: 'pos' });
+    }
+  } else if (enc.kind === 'parked_car_philosophers') {
+    if (choiceId === 'hot_take') {
+      if (rng() < 0.55) {
+        p.clout += 10;
+        p.stress = clamp(p.stress - 6, 0, 100);
+        body = 'Dead silence inside the tire-less shell for three seconds. Then both men nodded hard. “That’s actually crazy.”';
+        deltas.push({ label: '+10 clout', tone: 'gold' }, { label: '-6 stress', tone: 'pos' });
+      } else {
+        p.clout = Math.max(0, p.clout - 6);
+        p.stress = clamp(p.stress + 4, 0, 100);
+        body = 'They roasted your logic for ninety seconds straight and waved you off the curb without mercy.';
+        deltas.push({ label: '-6 clout', tone: 'neg' }, { label: '+4 stress', tone: 'neutral' });
+      }
+    } else {
+      if (!p.body) p.body = defaultBodyState();
+      p.stress = clamp(p.stress - 18, 0, 100);
+      p.food = clamp(p.food - 6, 0, 100);
+      p.body.fatigue = clamp(p.body.fatigue + 3, 0, 100);
+      body = 'Burned an hour in the backseat listening to fierce debates about escalator etiquette. Head feels strangely clear.';
+      deltas.push({ label: '-18 stress', tone: 'pos' }, { label: '-6 food', tone: 'neutral' });
+    }
+  } else if (enc.kind === 'invisible_designer') {
+    if (choiceId === 'pretend_see') {
+      p.clout += 6;
+      p.fresh = clamp(p.fresh + 4, 0, 100);
+      body = '“Finally, somebody with real eyes.” He praised your vision loudly to an empty street. You leave holding literally nothing.';
+      deltas.push({ label: '+6 clout', tone: 'gold' }, { label: '+4 fresh', tone: 'purple' });
+    } else {
+      p.karma = clamp((p.karma ?? 0) + 6, -100, 100);
+      p.stress = clamp(p.stress - 6, 0, 100);
+      body = 'He immediately broke character, burst out laughing, said “fair enough,” and walked straight around the corner.';
+      deltas.push({ label: '+6 karma', tone: 'pos' }, { label: '-6 stress', tone: 'pos' });
+    }
   } else {
     // stray_dog
     if (choiceId === 'calm') {
@@ -981,6 +1352,8 @@ export function resolveStreetEncounterState(
   }
 
   p.peakCash = Math.max(p.peakCash, p.cash + p.bank);
+  if (!next.eventCooldowns) next.eventCooldowns = {};
+  next.eventCooldowns[`enc:${enc.kind}`] = next.turn;
   next.pendingEncounter = null;
   next.feed.unshift({
     id: uid('f'),

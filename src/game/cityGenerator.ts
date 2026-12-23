@@ -382,28 +382,28 @@ const ZONE_STREET_NAMES: Record<ZoneType, string[]> = {
 
 const POI_ASSET_MAP: Record<PoiType, { assetKey: string; label: string; height: number; price: number; rent: number; owner: 'city' | null; isIndoor: boolean }> = {
   home: { assetKey: 'poi_home_apt', label: 'Oak Ct Apt 2B', height: 20, price: 0, rent: 0, owner: 'city', isIndoor: true },
-  diner: { assetKey: 'poi_restaurant_diner', label: 'Diner & Grill', height: 15, price: 420, rent: 78, owner: 'city', isIndoor: true },
-  liquor: { assetKey: 'poi_liquor_store', label: 'Corner Liquor & Lotto', height: 14, price: 320, rent: 64, owner: null, isIndoor: true },
-  bar: { assetKey: 'poi_bar_lounge', label: 'Midnight Lounge & Bar', height: 16, price: 460, rent: 88, owner: null, isIndoor: true },
-  gas_station: { assetKey: 'poi_gas_station', label: 'Metro Gas & Mini-Mart', height: 11, price: 390, rent: 74, owner: null, isIndoor: true },
-  strip_mall: { assetKey: 'poi_strip_mall', label: 'Avenue Strip Mall', height: 14, price: 540, rent: 102, owner: null, isIndoor: true },
+  diner: { assetKey: 'poi_restaurant_diner', label: 'Diner & Grill', height: 15, price: 18500, rent: 860, owner: 'city', isIndoor: true },
+  liquor: { assetKey: 'poi_liquor_store', label: 'Corner Liquor & Lotto', height: 14, price: 13500, rent: 640, owner: null, isIndoor: true },
+  bar: { assetKey: 'poi_bar_lounge', label: 'Midnight Lounge & Bar', height: 16, price: 21000, rent: 980, owner: null, isIndoor: true },
+  gas_station: { assetKey: 'poi_gas_station', label: 'Metro Gas & Mini-Mart', height: 11, price: 17500, rent: 820, owner: null, isIndoor: true },
+  strip_mall: { assetKey: 'poi_strip_mall', label: 'Avenue Strip Mall', height: 14, price: 28000, rent: 1320, owner: null, isIndoor: true },
   transit_hub: { assetKey: 'poi_transit_hub', label: 'Metro Rail Transit Hub', height: 18, price: 0, rent: 0, owner: 'city', isIndoor: true },
   clinic: { assetKey: 'poi_clinic_medical', label: 'Mercy Clinic & DNA Lab', height: 20, price: 0, rent: 0, owner: 'city', isIndoor: true },
   courthouse: { assetKey: 'poi_courthouse', label: 'County Courthouse', height: 34, price: 0, rent: 0, owner: 'city', isIndoor: true },
   precinct: { assetKey: 'poi_precinct_pd', label: 'Central Police Precinct', height: 28, price: 0, rent: 0, owner: 'city', isIndoor: true },
   bank: { assetKey: 'poi_bank_civic', label: 'First Civic Bank', height: 38, price: 0, rent: 0, owner: 'city', isIndoor: true },
-  pawn: { assetKey: 'poi_pawn_shop', label: 'Goldline Pawn & Armory', height: 16, price: 380, rent: 70, owner: null, isIndoor: true },
-  stash_house: { assetKey: 'poi_stash_house', label: 'Alley Plug & Stash', height: 14, price: 310, rent: 54, owner: null, isIndoor: true },
-  gym: { assetKey: 'poi_gym_boxing', label: 'Ironhouse Boxing Gym', height: 18, price: 360, rent: 62, owner: null, isIndoor: true },
-  studio: { assetKey: 'poi_studio_rec', label: 'Midnight Sound Studio', height: 28, price: 680, rent: 132, owner: null, isIndoor: true },
-  barber: { assetKey: 'poi_barber_shop', label: 'Fade Lab Barbershop', height: 16, price: 360, rent: 64, owner: 'city', isIndoor: true },
-  laundromat: { assetKey: 'poi_laundromat', label: 'Spin Cycle Laundromat', height: 15, price: 320, rent: 56, owner: null, isIndoor: true },
-  autoshop: { assetKey: 'poi_autoshop', label: 'Main St Auto Shop', height: 17, price: 440, rent: 82, owner: null, isIndoor: true },
-  warehouse: { assetKey: 'poi_stash_house', label: 'Old Freight Warehouse', height: 17, price: 340, rent: 60, owner: null, isIndoor: true },
-  factory: { assetKey: 'poi_factory_plant', label: 'Foundry & Freight Plant', height: 22, price: 520, rent: 96, owner: null, isIndoor: true },
-  corner: { assetKey: 'poi_corner_store', label: '24/7 Corner Store', height: 13, price: 240, rent: 44, owner: null, isIndoor: true },
-  dock: { assetKey: 'poi_dock_pier', label: 'Harbor Cargo Pier', height: 8, price: 410, rent: 76, owner: null, isIndoor: false },
-  mansion: { assetKey: 'bldg_suburb_mansion_01', label: 'Ridgecrest Mansion', height: 22, price: 1450, rent: 245, owner: null, isIndoor: true },
+  pawn: { assetKey: 'poi_pawn_shop', label: 'Goldline Pawn & Armory', height: 16, price: 16500, rent: 760, owner: null, isIndoor: true },
+  stash_house: { assetKey: 'poi_stash_house', label: 'Alley Plug & Stash', height: 14, price: 12000, rent: 540, owner: null, isIndoor: true },
+  gym: { assetKey: 'poi_gym_boxing', label: 'Ironhouse Boxing Gym', height: 18, price: 15500, rent: 690, owner: null, isIndoor: true },
+  studio: { assetKey: 'poi_studio_rec', label: 'Midnight Sound Studio', height: 28, price: 34000, rent: 1650, owner: null, isIndoor: true },
+  barber: { assetKey: 'poi_barber_shop', label: 'Fade Lab Barbershop', height: 16, price: 14500, rent: 660, owner: 'city', isIndoor: true },
+  laundromat: { assetKey: 'poi_laundromat', label: 'Spin Cycle Laundromat', height: 15, price: 13000, rent: 590, owner: null, isIndoor: true },
+  autoshop: { assetKey: 'poi_autoshop', label: 'Main St Auto Shop', height: 17, price: 19500, rent: 910, owner: null, isIndoor: true },
+  warehouse: { assetKey: 'poi_stash_house', label: 'Old Freight Warehouse', height: 17, price: 14000, rent: 630, owner: null, isIndoor: true },
+  factory: { assetKey: 'poi_factory_plant', label: 'Foundry & Freight Plant', height: 22, price: 24500, rent: 1120, owner: null, isIndoor: true },
+  corner: { assetKey: 'poi_corner_store', label: '24/7 Corner Store', height: 13, price: 9500, rent: 440, owner: null, isIndoor: true },
+  dock: { assetKey: 'poi_dock_pier', label: 'Harbor Cargo Pier', height: 8, price: 18000, rent: 820, owner: null, isIndoor: false },
+  mansion: { assetKey: 'bldg_suburb_mansion_01', label: 'Ridgecrest Mansion', height: 22, price: 58000, rent: 2600, owner: null, isIndoor: true },
   court: { assetKey: 'env_park_court', label: 'Streetball Court', height: 3, price: 0, rent: 0, owner: 'city', isIndoor: false },
   park: { assetKey: 'env_park_trees', label: 'City Park', height: 4, price: 0, rent: 0, owner: 'city', isIndoor: false },
 };
@@ -1693,40 +1693,40 @@ export function generateProceduralCity(
         isIndoor = z !== 'park' && assetKey !== 'env_dock_pier';
 
         if (z === 'projects') {
-          price = 175 + Math.floor(rng() * 115);
-          rent = 32 + Math.floor(rng() * 22);
+          price = 5500 + Math.floor(rng() * 3500);
+          rent = 260 + Math.floor(rng() * 170);
           height = 17 + Math.floor(rng() * 12);
           heat = 32 + Math.floor(rng() * 26);
           rep = 22 + Math.floor(rng() * 18);
           footTraffic = 62 + Math.floor(rng() * 24);
           visibility = 36 + Math.floor(rng() * 20);
         } else if (z === 'hood') {
-          price = 210 + Math.floor(rng() * 130);
-          rent = 38 + Math.floor(rng() * 24);
+          price = 7500 + Math.floor(rng() * 4500);
+          rent = 340 + Math.floor(rng() * 210);
           height = 12 + Math.floor(rng() * 9);
           heat = 26 + Math.floor(rng() * 22);
           rep = 18 + Math.floor(rng() * 18);
           footTraffic = 52 + Math.floor(rng() * 22);
           visibility = 46 + Math.floor(rng() * 22);
         } else if (z === 'commercial') {
-          price = 360 + Math.floor(rng() * 190);
-          rent = 65 + Math.floor(rng() * 36);
+          price = 14500 + Math.floor(rng() * 8500);
+          rent = 680 + Math.floor(rng() * 390);
           height = 14 + Math.floor(rng() * 12);
           heat = 16 + Math.floor(rng() * 16);
           rep = 14 + Math.floor(rng() * 16);
           footTraffic = 74 + Math.floor(rng() * 20);
           visibility = 72 + Math.floor(rng() * 18);
         } else if (z === 'downtown') {
-          price = 640 + Math.floor(rng() * 360);
-          rent = 120 + Math.floor(rng() * 62);
+          price = 28000 + Math.floor(rng() * 16000);
+          rent = 1280 + Math.floor(rng() * 720);
           height = 30 + Math.floor(rng() * 30);
           heat = 16 + Math.floor(rng() * 18);
           rep = 20 + Math.floor(rng() * 18);
           footTraffic = 84 + Math.floor(rng() * 14);
           visibility = 80 + Math.floor(rng() * 16);
         } else if (z === 'industrial') {
-          price = 290 + Math.floor(rng() * 160);
-          rent = 52 + Math.floor(rng() * 28);
+          price = 11500 + Math.floor(rng() * 6500);
+          rent = 510 + Math.floor(rng() * 290);
           height = 15 + Math.floor(rng() * 10);
           heat = 18 + Math.floor(rng() * 16);
           rep = 14 + Math.floor(rng() * 12);
@@ -1734,8 +1734,8 @@ export function generateProceduralCity(
           visibility = 34 + Math.floor(rng() * 18);
           if (hash2d(citySeed + 719, c, r) < 0.35) propKeys.push('prop_smokestack');
         } else if (z === 'waterfront') {
-          price = 340 + Math.floor(rng() * 160);
-          rent = 62 + Math.floor(rng() * 30);
+          price = 13500 + Math.floor(rng() * 7500);
+          rent = 600 + Math.floor(rng() * 330);
           height = assetKey === 'env_dock_pier' ? 4 : 11 + Math.floor(rng() * 8);
           heat = 20 + Math.floor(rng() * 18);
           rep = 14 + Math.floor(rng() * 14);
@@ -1753,8 +1753,8 @@ export function generateProceduralCity(
           visibility = 72 + Math.floor(rng() * 18);
           propKeys.push('prop_tree');
         } else {
-          price = 520 + Math.floor(rng() * 280);
-          rent = 88 + Math.floor(rng() * 44);
+          price = 26000 + Math.floor(rng() * 15000);
+          rent = 1120 + Math.floor(rng() * 640);
           height = 10 + Math.floor(rng() * 7);
           heat = 4 + Math.floor(rng() * 7);
           rep = 6 + Math.floor(rng() * 10);

@@ -987,8 +987,8 @@ export function runGangOperation(
     if (!canUseTurnAction(prev, 'gang:donate_treasury', 1)) {
       return { state: prev, ok: false, msg: 'Already kicked in to the crew box this month.' };
     }
-    const cost = 100;
-    if (p.cash < cost) return { state: prev, ok: false, msg: 'Need $100 street cash.' };
+    const cost = 500;
+    if (p.cash < cost) return { state: prev, ok: false, msg: 'Need $500 street cash.' };
     recordTurnAction(next, 'gang:donate_treasury');
     p.cash -= cost;
     gang.treasury = (gang.treasury ?? 1500) + cost;
@@ -1003,19 +1003,19 @@ export function runGangOperation(
       year: next.timeline_year,
       category: 'gang',
       location: `${gang.name} Box`,
-      title: 'Kicked In $100 to Crew',
+      title: 'Kicked In $500 to Crew',
       body: `Built trust with the shot caller and strengthened ${gang.name}.`,
-      deltas: [{ label: '-$100', tone: 'neg' }, { label: '+10 clout', tone: 'gold' }, { label: '+3 gang str', tone: 'purple' }],
+      deltas: [{ label: '-$500', tone: 'neg' }, { label: '+10 clout', tone: 'gold' }, { label: '+3 gang str', tone: 'purple' }],
     });
-    return { state: next, ok: true, msg: 'Donated $100 to gang treasury (+10 clout).' };
+    return { state: next, ok: true, msg: 'Donated $500 to gang treasury (+10 clout).' };
   }
 
   if (op === 'cool_heat') {
     if (!canUseTurnAction(prev, 'gang:cool_heat', 1)) {
       return { state: prev, ok: false, msg: 'Already ran crew heat cover this month.' };
     }
-    const cost = 120;
-    if ((gang.treasury ?? 0) < cost) return { state: prev, ok: false, msg: 'Crew treasury needs $120.' };
+    const cost = 650;
+    if ((gang.treasury ?? 0) < cost) return { state: prev, ok: false, msg: 'Crew treasury needs $650.' };
     recordTurnAction(next, 'gang:cool_heat');
     gang.treasury -= cost;
     gang.heat = clamp(gang.heat - 22, 0, 100);
@@ -1028,7 +1028,7 @@ export function runGangOperation(
       category: 'law',
       location: `${gang.name} Turf`,
       title: 'Cooled Crew Heat',
-      body: `Spent $120 from the crew box on clean plates and lookout rotations.`,
+      body: `Spent $650 from the crew box on clean plates and lookout rotations.`,
       deltas: [{ label: '-22 crew heat', tone: 'blue' }, { label: '-8 heat', tone: 'pos' }],
     });
     return { state: next, ok: true, msg: 'Crew heat dropped -22!' };
@@ -1108,7 +1108,7 @@ export function runGangOperation(
     const cur = getPairTreaty(gang, other.id);
 
     if (op === 'truce') {
-      const cost = cur.status === 'blood' ? 160 : 80;
+      const cost = cur.status === 'blood' ? 1200 : 600;
       if (p.cash < cost) return { state: prev, ok: false, msg: `Need $${cost} parley money (${cur.status === 'blood' ? 'blood war sit-down' : 'truce tab'}).` };
       recordTurnAction(next, `gang:diplo:${other.id}`);
       p.cash -= cost;
@@ -1138,11 +1138,11 @@ export function runGangOperation(
       if (cur.status === 'blood' || cur.status === 'beef') {
         return { state: prev, ok: false, msg: 'Settle beef/blood war with a truce before proposing an alliance.' };
       }
-      if (cur.score < 12 && p.cash < 150) {
-        return { state: prev, ok: false, msg: 'Need better standing or $150 goodwill tribute.' };
+      if (cur.score < 12 && p.cash < 900) {
+        return { state: prev, ok: false, msg: 'Need better standing or $900 goodwill tribute.' };
       }
       recordTurnAction(next, `gang:diplo:${other.id}`);
-      if (cur.score < 12) p.cash -= 150;
+      if (cur.score < 12) p.cash -= 900;
       setPairTreaty(gang, other, 'alliance', next.turn, {
         score: Math.max(cur.score + 30, 68),
         disrespect: 0,

@@ -597,6 +597,7 @@ export const nemesisHuntPlugin: GamePlugin = {
     // 2. Live Corner Ambush Trap
     if (!state.pendingAmbush && rng() < 0.32) {
       const gang = hunter.gangId ? state.gangs.find((g) => g.id === hunter.gangId) : null;
+      p.lastAmbushTurn = state.turn;
       state.pendingAmbush = {
         tileId: tile?.id ?? `${p.tileCol},${p.tileRow}`,
         col: p.tileCol,
@@ -608,7 +609,7 @@ export const nemesisHuntPlugin: GamePlugin = {
         attackerNpcId: hunter.id,
         attackerName: hunter.name,
         reason: isSevere ? 'Blood retaliation ambush — boxed your exit.' : 'Unfinished beef — caught you slipping.',
-        tollCost: Math.min(Math.max(45, Math.round((p.cash || 50) * 0.2)), 140),
+        tollCost: Math.min(Math.max(180, Math.round((p.cash || 300) * 0.16)), 950),
         remainingPath: [],
         prevCol: p.tileCol,
         prevRow: p.tileRow,
@@ -1064,38 +1065,107 @@ export const transitAmbushPlugin: GamePlugin = {
     if (!tile.gangId || tile.gangId === state.player.gangId) return null;
 
     const gang = state.gangs.find((g) => g.id === tile.gangId);
-    if (!gang) return null;
+    if (!gang || !gang.isActive) return null;
 
-    const homeTile = state.tiles.find((t) => t.id === state.player.homeTileId);
-    const maxRivalGrudge = state.npcs
-      .filter((n) => n.alive && !n.inPrison && n.gangId === gang.id)
-      .reduce((m, n) => Math.max(m, n.grudgeScore), gang.grudge === 'blood' ? 85 : gang.grudge === 'beef' ? 50 : 15);
+    const p = state.player;
+    const playerGang = p.gangId ? state.gangs.find((g) => g.id === p.gangId) : null;
+    const treatyStatus = playerGang ? getGangTreatyStatus(playerGang, gang.id) : null;
 
-    const scannerBonus = state.player.scannerActiveTurn === state.turn ? -0.14 : 0;
+    // 1. Check direct hostility: blood wars, beef, or individual hostile NPCs in this crew
+    const gangNpcs = state.npcs.filter((n) => n.alive && !n.inPrison && n.gangId === gang.id);
+    const maxNpcGrudge = gangNpcs.reduce((m, n) => Math.max(m, n.grudgeScore), 0);
+    const hasPersonalHostile = gangNpcs.some((n) => n.grudge === 'beef' || n.grudge === 'blood');
+    const inBloodWar = treatyStatus === 'blood' || treatyStatus === 'war' || gang.grudge === 'blood';
+    const hasBeef = treatyStatus === 'beef' || gang.grudge === 'beef' || hasPersonalHostile || maxNpcGrudge >= 40;
+    const isHostile = inBloodWar || hasBeef;
+
+    // 2. Skip allied, truce, or positively bonded turf unless personally beefing
+    if (!isHostile) {
+      if (treatyStatus === 'alliance' || treatyStatus === 'truce' || treatyStatus === 'ceasefire' || treatyStatus === 'allied') {
+        return null;
+      }
+      if (gang.relation >= 20 && gang.grudge === 'none') {
+        return null;
+      }
+      // Cooldown prevents unaffiliated / neutral civilians from getting chain-mugged on adjacent tiles
+      if (p.lastAmbushTurn !== undefined && state.turn - p.lastAmbushTurn < 2) {
+        return null;
+      }
+    }
+
+    const roughZone = tile.zone === 'projects' || tile.zone === 'hood' || tile.zone === 'industrial' || tile.zone === 'waterfront';
+    const crisis = state.city.activeCrisis?.kind;
+    const highChaos = crisis === 'riot' || crisis === 'armageddon';
+
+    // 3. Unaffiliated civilians with zero beef only face light random muggings in rough hoods (or chaos crises)
+    if (!isHostile && !roughZone && !highChaos) {
+      return null;
+    }
+
+    const homeTile = state.tiles.find((t) => t.id === p.homeTileId);
+    const scannerBonus = p.scannerActiveTurn === state.turn ? -0.14 : 0;
     const crisisMod =
-      state.city.activeCrisis?.kind === 'armageddon'
+      crisis === 'armageddon'
         ? 0.14
-        : state.city.activeCrisis?.kind === 'riot'
-          ? 0.07
-          : state.city.activeCrisis?.kind === 'crackdown'
+        : crisis === 'riot'
+          ? 0.08
+          : crisis === 'crackdown'
             ? -0.09
             : 0;
 
-    const chance = clamp(
-      (gang.aggression ?? 0.55) * 0.18 +
-        maxRivalGrudge / 250 +
-        state.player.heat * 0.002 +
-        scannerBonus +
-        crisisMod -
-        (homeTile?.zone === 'suburbs' ? 0.08 : 0) -
-        (state.player.hasCar ? 0.06 : 0),
-      0.03,
-      0.72
-    );
+    let chance = 0;
+    if (isHostile) {
+      // Blood wars and real beef keep their brutal pressure intact
+      const baseHostile = inBloodWar ? 0.28 : 0.16;
+      const grudgeBoost = Math.max(maxNpcGrudge, inBloodWar ? 85 : 50) / 230;
+      chance = clamp(
+        baseHostile +
+          (gang.aggression ?? 0.55) * 0.16 +
+          grudgeBoost +
+          p.heat * 0.002 +
+          scannerBonus +
+          crisisMod -
+          (homeTile?.zone === 'suburbs' ? 0.06 : 0) -
+          (p.hasCar ? 0.06 : 0),
+        0.08,
+        0.74
+      );
+    } else if (!p.gangId) {
+      // Light random street mugging risk for unaffiliated civilians in rough hoods (~2%–5%)
+      const roughBase = tile.zone === 'projects' ? 0.04 : tile.zone === 'hood' ? 0.032 : 0.022;
+      chance = clamp(
+        roughBase +
+          p.heat * 0.0005 +
+          (p.cash >= 2500 ? 0.015 : 0) +
+          crisisMod * 0.4 +
+          scannerBonus -
+          (p.hasCar ? 0.02 : 0),
+        0.01,
+        0.065
+      );
+    } else {
+      // Affiliated member crossing neutral rival hood without active beef: tense but manageable
+      chance = clamp(
+        0.05 +
+          (gang.aggression ?? 0.55) * 0.08 +
+          p.heat * 0.001 +
+          crisisMod +
+          scannerBonus -
+          (p.hasCar ? 0.04 : 0),
+        0.02,
+        0.16
+      );
+    }
+
     if (rng() >= chance) return null;
 
-    const crewNpc = state.npcs.find((n) => n.alive && !n.inPrison && n.gangId === gang.id);
-    const tollCost = Math.min(Math.max(25, Math.round((state.player.cash || 40) * 0.14)), 110);
+    const crewNpc =
+      gangNpcs.find((n) => n.grudge === 'blood' || n.grudge === 'beef') ??
+      gangNpcs[0];
+    const isMugging = !isHostile && !p.gangId;
+    const tollCost = isMugging
+      ? Math.min(Math.max(60, Math.round((p.cash || 150) * 0.08)), 380)
+      : Math.min(Math.max(150, Math.round((p.cash || 250) * 0.14)), 850);
 
     return {
       tileId: tile.id,
@@ -1103,15 +1173,21 @@ export const transitAmbushPlugin: GamePlugin = {
       row: tile.row,
       location: tile.label,
       gangId: gang.id,
-      gangName: gang.name,
+      gangName: isMugging ? `${gang.name} Corner Crew` : gang.name,
       gangColor: gang.color,
       attackerNpcId: crewNpc?.id,
-      attackerName: crewNpc?.name ?? `${gang.tag} Lookouts`,
-      reason: gang.grudge === 'blood' ? 'Blood grudge — they spotted you immediately.' : gang.grudge === 'beef' ? 'Unfinished beef on their corner.' : 'Taxing outsiders cutting across turf.',
+      attackerName: crewNpc?.name ?? (isMugging ? 'Corner Muggers' : `${gang.tag} Lookouts`),
+      reason: inBloodWar
+        ? 'Blood war — they spotted you immediately.'
+        : hasBeef
+          ? 'Unfinished beef on their corner.'
+          : isMugging
+            ? 'Wrong block after dark — demanding pocket cash.'
+            : 'Taxing rival colors cutting across turf.',
       tollCost,
       remainingPath: [],
-      prevCol: state.player.tileCol,
-      prevRow: state.player.tileRow,
+      prevCol: p.tileCol,
+      prevRow: p.tileRow,
     };
   },
 };

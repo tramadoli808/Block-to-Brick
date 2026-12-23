@@ -40,16 +40,18 @@ import { createRng } from '../game/utils';
 import { DEFAULT_RADIO_SETTINGS, type RadioSnapshot, radioEngine } from '../game/radioEngine';
 import { CRISIS_META } from '../game/engine';
 import type { CityCrisisKind, CrisisFrequencySetting, GameSettings, GameState, Gang, RadioSettings } from '../game/types';
+import { DevToolsPanel } from './DevToolsPanel';
 import { GangCustomizerPanel } from './GangCustomizerPanel';
 import { PWAInstallButton } from './PWAControls';
 import { RadioSettingsPanel } from './RadioSettingsPanel';
 
-export type SettingsModalTab = 'general' | 'radio' | 'custom' | 'saves';
+export type SettingsModalTab = 'general' | 'radio' | 'custom' | 'saves' | 'dev';
 
 interface SettingsModalProps {
   open: boolean;
   initialTab?: SettingsModalTab;
   state: GameState;
+  selectedTileId?: string | null;
   onClose: () => void;
   onUpdateSettings: (patch: Partial<GameSettings>) => void;
   onTogglePlugin: (pluginId: string) => void;
@@ -60,6 +62,8 @@ interface SettingsModalProps {
   onSyncCustomGangs?: (gangs: Gang[]) => void;
   onCustomPacksChanged?: (bundle: CustomPacksBundle) => void;
   onTriggerCrisis?: (kind: CityCrisisKind | null) => void;
+  onDevUpdateState?: (next: GameState) => void;
+  onDevFocusTile?: (col: number, row: number) => void;
 }
 
 interface PoolFieldEditorProps {
@@ -118,6 +122,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
   initialTab = 'general',
   state,
+  selectedTileId,
   onClose,
   onUpdateSettings,
   onTogglePlugin,
@@ -128,6 +133,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSyncCustomGangs,
   onCustomPacksChanged,
   onTriggerCrisis,
+  onDevUpdateState,
+  onDevFocusTile,
 }) => {
   const fileRef = useRef<HTMLInputElement | null>(null);
   const packFileRef = useRef<HTMLInputElement | null>(null);
@@ -371,13 +378,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         {/* Primary Tabs */}
-        <div className="grid shrink-0 grid-cols-4 border-b border-[#262632] bg-[#0d0d11]">
+        <div className={`grid shrink-0 border-b border-[#262632] bg-[#0d0d11] ${onDevUpdateState ? 'grid-cols-5' : 'grid-cols-4'}`}>
           {(
             [
               { id: 'general', label: 'Gameplay & Look' },
               { id: 'radio', label: 'Radio' },
               { id: 'custom', label: 'Custom Tings' },
               { id: 'saves', label: 'Plugins & Saves' },
+              ...(onDevUpdateState ? [{ id: 'dev' as const, label: 'Dev' }] : []),
             ] as const
           ).map((t) => (
             <button
@@ -386,8 +394,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               onClick={() => setActiveTab(t.id)}
               className={`h-10 border-r border-[#262632] px-2 text-[11px] font-semibold last:border-r-0 ${
                 activeTab === t.id
-                  ? 'border-b-2 border-b-[#d8d4c8] bg-[#18181f] text-[#ecebe4]'
-                  : 'text-[#9896a3] hover:text-[#ecebe4]'
+                  ? t.id === 'dev'
+                    ? 'border-b-2 border-b-[#d6a754] bg-[#211a10] text-[#d6a754]'
+                    : 'border-b-2 border-b-[#d8d4c8] bg-[#18181f] text-[#ecebe4]'
+                  : t.id === 'dev'
+                    ? 'text-[#c8963e] hover:text-[#ecebe4]'
+                    : 'text-[#9896a3] hover:text-[#ecebe4]'
               }`}
             >
               {t.label}
@@ -544,7 +556,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   </div>
 
-                  {onTriggerCrisis && (
+                  {onTriggerCrisis && !onDevUpdateState && (
                     <div className="space-y-1.5">
                       <span className="text-[11px] text-[#9896a3]">
                         Sandbox Crisis Trigger (Chaos {Math.round(state.city.chaosScore ?? 14)}%)
@@ -1358,6 +1370,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </section>
             </>
+          )}
+
+          {/* ===================== TAB 5: DEV CONSOLE ===================== */}
+          {activeTab === 'dev' && onDevUpdateState && (
+            <DevToolsPanel
+              state={state}
+              selectedTileId={selectedTileId}
+              onUpdateState={onDevUpdateState}
+              onFocusTile={onDevFocusTile}
+              onTriggerCrisis={onTriggerCrisis}
+              onStatus={(msg) => setStatusMsg(msg)}
+              onCloseAfterSpawn={onClose}
+              onWipeNewCity={onWipeNewCity}
+            />
           )}
         </div>
       </div>

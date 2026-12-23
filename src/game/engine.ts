@@ -495,7 +495,7 @@ export function createNewGameState(
   const gangs: Gang[] = customGangs && customGangs.length > 0
     ? customGangs.map((g, idx) => ({
         ...g,
-        treasury: g.treasury ?? 1800 + Math.floor(rng() * 1800),
+        treasury: g.treasury ?? 8500 + Math.floor(rng() * 9500),
         aggression: g.aggression ?? Number((0.4 + rng() * 0.4).toFixed(2)),
         cohesion: g.cohesion ?? Number((0.65 + rng() * 0.3).toFixed(2)),
         relations: g.relations ?? {},
@@ -860,11 +860,11 @@ export function attemptJoinGang(
     }
   } else if (g.initiationType === 'tax_run') {
     hasCar = p.vehicles.length > 0;
-    if (!hasCar && p.cash < 180) {
+    if (!hasCar && p.cash < 1200) {
       if (!isDefecting) {
-        p.activeInitiation = { gangId: g.id, type: 'tax_run', progress: p.cash, target: 180, label: `Bring $180 cut or own a whip for ${g.name}` };
+        p.activeInitiation = { gangId: g.id, type: 'tax_run', progress: p.cash, target: 1200, label: `Bring $1,200 cut or own a whip for ${g.name}` };
       }
-      return { state: isDefecting ? prev : next, ok: false, msg: 'Need $180 buy-in cash or an owned vehicle.' };
+      return { state: isDefecting ? prev : next, ok: false, msg: 'Need $1,200 buy-in cash or an owned vehicle.' };
     }
   }
 
@@ -991,12 +991,12 @@ export function attemptJoinGang(
   }
 
   // tax_run
-  if (!hasCar) p.cash -= 180;
+  if (!hasCar) p.cash -= 1200;
   p.gangId = g.id;
   p.streetRankIndex = 1;
   p.clout += isDefecting ? 4 : 12;
   p.activeInitiation = null;
-  next.banners.unshift({ id: uid('bn'), title: isDefecting ? `Defected to ${g.name}` : `Joined ${g.name}`, detail: hasCar ? 'Whip earned your seat.' : 'Dropped $180 tribute.', tone: isDefecting ? 'brick' : 'gold' });
+  next.banners.unshift({ id: uid('bn'), title: isDefecting ? `Defected to ${g.name}` : `Joined ${g.name}`, detail: hasCar ? 'Whip earned your seat.' : 'Dropped $1,200 tribute.', tone: isDefecting ? 'brick' : 'gold' });
   next.feed.unshift({
     id: uid('f'),
     turn: next.turn,
@@ -1005,8 +1005,8 @@ export function attemptJoinGang(
     category: 'gang',
     location: `${g.name} Lot`,
     title: `Bought Into ${g.name}`,
-    body: hasCar ? 'Pulling up with your own keys convinced the crew you move smart.' : 'Dropped $180 cleanly on the hood and earned runner status.',
-    deltas: [{ label: g.tag, tone: 'gold' }, ...(hasCar ? [] : [{ label: '-$180', tone: 'neg' as const }])],
+    body: hasCar ? 'Pulling up with your own keys convinced the crew you move smart.' : 'Dropped $1,200 cleanly on the hood and earned runner status.',
+    deltas: [{ label: g.tag, tone: 'gold' }, ...(hasCar ? [] : [{ label: '-$1,200', tone: 'neg' as const }])],
   });
   return { state: ensureGangRoster(next, createNpc, 6), ok: true, msg: isDefecting ? `Defected into ${g.name}!` : `Joined ${g.name}!` };
 }

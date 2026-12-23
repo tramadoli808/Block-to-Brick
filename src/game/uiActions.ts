@@ -529,7 +529,7 @@ export function taxCornerAction(prev: GameState, tile: Tile, isOwn: boolean, gan
   const p = next.player;
   const gang = next.gangs.find((x) => x.id === tile.gangId);
   const pGang = p.gangId ? next.gangs.find((x) => x.id === p.gangId) : null;
-  const cash = 35 + Math.floor(Math.random() * 55) + (isOwn ? STREET_RANKS[p.streetRankIndex].taxBonus * 0.4 : 0);
+  const cash = 220 + Math.floor(Math.random() * 260) + (isOwn ? STREET_RANKS[p.streetRankIndex].taxBonus * 0.4 : 0);
   p.cash += Math.round(cash);
   p.peakCash = Math.max(p.peakCash, p.cash + p.bank);
   p.heat = clamp(p.heat + (isOwn ? 8 : 16), 0, 100);
@@ -588,10 +588,10 @@ export function pickupBallAction(prev: GameState): GameState {
 }
 
 export function gasStationAction(prev: GameState): GameState {
-  if (prev.prison || prev.player.cash < 12 || !canUseTurnAction(prev, 'tile:gas', 1)) return prev;
+  if (prev.prison || prev.player.cash < 45 || !canUseTurnAction(prev, 'tile:gas', 1)) return prev;
   const next = cloneGameState(prev);
   recordTurnAction(next, 'tile:gas');
-  next.player.cash -= 12;
+  next.player.cash -= 45;
   next.player.food = clamp(next.player.food + 20, 0, 100);
   const v = next.player.vehicles.find((x) => x.id === next.player.activeVehicleId && !x.impounded);
   if (v) v.condition = clamp(v.condition + 8, 0, 100);
@@ -600,7 +600,7 @@ export function gasStationAction(prev: GameState): GameState {
 
 export function laborShiftAction(prev: GameState, kind: 'dock' | 'factory', locationLabel: string): GameState {
   if (prev.prison || !canUseTurnAction(prev, 'tile:labor', 1)) return prev;
-  const pay = kind === 'dock' ? 96 : 82;
+  const pay = kind === 'dock' ? 580 : 490;
   const heatGain = kind === 'dock' ? 9 : 2;
   const next = cloneGameState(prev);
   recordTurnAction(next, 'tile:labor');
@@ -631,14 +631,14 @@ export function liquorScratchAction(prev: GameState): { state: GameState; ok: bo
   if (!canUseTurnAction(prev, 'poi:liquor', 1)) {
     return { state: prev, ok: false, msg: 'Already played a scratcher here this month.', won: 0 };
   }
-  if (prev.player.cash < 14) return { state: prev, ok: false, msg: 'Need $14 cash.', won: 0 };
+  if (prev.player.cash < 35) return { state: prev, ok: false, msg: 'Need $35 cash.', won: 0 };
   const next = cloneGameState(prev);
   recordTurnAction(next, 'poi:liquor');
-  next.player.cash -= 14;
+  next.player.cash -= 35;
   next.player.stress = clamp(next.player.stress - 12, 0, 100);
   next.player.food = clamp(next.player.food + 8, 0, 100);
   const roll = Math.random();
-  const won = roll < 0.08 ? 85 : roll < 0.34 ? 22 : 0;
+  const won = roll < 0.08 ? 250 : roll < 0.34 ? 75 : 0;
   next.player.cash += won;
   next.player.peakCash = Math.max(next.player.peakCash, next.player.cash + next.player.bank);
   return {
@@ -654,10 +654,10 @@ export function barPourAction(prev: GameState): { state: GameState; ok: boolean;
   if (!canUseTurnAction(prev, 'poi:bar', 1)) {
     return { state: prev, ok: false, msg: 'Already grabbed a pour at the lounge this month.' };
   }
-  if (prev.player.cash < 18) return { state: prev, ok: false, msg: 'Need $18 cash.' };
+  if (prev.player.cash < 45) return { state: prev, ok: false, msg: 'Need $45 cash.' };
   const next = cloneGameState(prev);
   recordTurnAction(next, 'poi:bar');
-  next.player.cash -= 18;
+  next.player.cash -= 45;
   next.player.stress = clamp(next.player.stress - 16, 0, 100);
   next.player.clout += 3;
   return { state: next, ok: true, msg: 'Lounge pour (-16 stress, +3 clout)' };
@@ -668,10 +668,10 @@ export function stashCoolHeatAction(prev: GameState): { state: GameState; ok: bo
   if (!canUseTurnAction(prev, 'poi:stash_heat', 1)) {
     return { state: prev, ok: false, msg: 'Already tucked gear at the safe spot this month.' };
   }
-  if (prev.player.cash < 85) return { state: prev, ok: false, msg: 'Need $85 cash.' };
+  if (prev.player.cash < 450) return { state: prev, ok: false, msg: 'Need $450 cash.' };
   const next = cloneGameState(prev);
   recordTurnAction(next, 'poi:stash_heat');
-  next.player.cash -= 85;
+  next.player.cash -= 450;
   next.player.heat = clamp(next.player.heat - 18, 0, 100);
   next.player.stress = clamp(next.player.stress - 8, 0, 100);
   return { state: next, ok: true, msg: 'Stashed heat cleanly (-18 heat)' };
@@ -682,10 +682,10 @@ export function stripMallAction(prev: GameState): { state: GameState; ok: boolea
   if (!canUseTurnAction(prev, 'poi:strip_mall', 1)) {
     return { state: prev, ok: false, msg: 'Already updated your fit at the Strip Mall this month.' };
   }
-  if (prev.player.cash < 40) return { state: prev, ok: false, msg: 'Need $40 cash.' };
+  if (prev.player.cash < 180) return { state: prev, ok: false, msg: 'Need $180 cash.' };
   const next = cloneGameState(prev);
   recordTurnAction(next, 'poi:strip_mall');
-  next.player.cash -= 40;
+  next.player.cash -= 180;
   next.player.fresh = clamp(next.player.fresh + 16, 0, 100);
   next.player.stress = clamp(next.player.stress - 8, 0, 100);
   return { state: next, ok: true, msg: 'New streetwear (+16 fresh).' };

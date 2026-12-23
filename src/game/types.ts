@@ -125,7 +125,23 @@ export interface StreetEncounterChoice {
 
 export interface StreetEncounter {
   id: string;
-  kind: 'fiend' | 'gang_check' | 'granny' | 'cat_rescue' | 'hustler' | 'lost_outsider' | 'busker' | 'stray_dog';
+  kind:
+    | 'fiend'
+    | 'gang_check'
+    | 'granny'
+    | 'cat_rescue'
+    | 'hustler'
+    | 'lost_outsider'
+    | 'busker'
+    | 'stray_dog'
+    | 'godman_freeman'
+    | 'late_night_ufo'
+    | 'bootleg_opus_plug'
+    | 'calisthenics_prophet'
+    | 'calaveras_vampire'
+    | 'corner_store_bigfoot'
+    | 'parked_car_philosophers'
+    | 'invisible_designer';
   title: string;
   location: string;
   body: string;
@@ -880,6 +896,7 @@ export interface PlayerState {
   cheatingCount?: number;
   activeMission?: GangMission | null;
   scannerActiveTurn?: number;
+  lastAmbushTurn?: number;
   nextPropDiscountPct?: number;
 }
 

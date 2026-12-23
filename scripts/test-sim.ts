@@ -1548,8 +1548,8 @@ test('radio metadata filename parsing & Rap/Soul playlist auto-sorting', () => {
 // 16. Expanded Self > Actions, Property Discount, Grid Sabotage & High-Roller Gambling
 test('expanded self actions, finder deed discount, grid sabotage, and ceelo/prop gambling work cleanly', () => {
   let s = createNewGameState(7719);
-  s.player.cash = 3500;
-  s.player.bank = 2000;
+  s.player.cash = 35000;
+  s.player.bank = 20000;
   s.player.heat = 55;
   s.player.clout = 60;
   s.player.karma = 25;
@@ -1647,8 +1647,8 @@ test('expanded self actions, finder deed discount, grid sabotage, and ceelo/prop
 // 17. City Crises Engine, Fortification Immunity & All 19 Crisis/Parody Events
 test('city crises engine, fortification immunity, and all 19 crisis/parody events resolve cleanly', () => {
   let s = createNewGameState(9182);
-  s.player.cash = 4000;
-  s.player.bank = 2000;
+  s.player.cash = 70000;
+  s.player.bank = 40000;
   s.player.clout = 70;
   s.player.karma = 25;
   if (s.player.skills) {

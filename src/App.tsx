@@ -811,7 +811,7 @@ export default function App() {
         if (ambush) {
           return {
             ...prev,
-            player: { ...prev.player, tileCol: nextPos.col, tileRow: nextPos.row },
+            player: { ...prev.player, tileCol: nextPos.col, tileRow: nextPos.row, lastAmbushTurn: prev.turn },
             pendingAmbush: ambush,
             feed: [
               {
@@ -2647,7 +2647,7 @@ export default function App() {
                   className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#7c5cbf] bg-[#1e182b] text-[11px] text-[#ecebe4] disabled:opacity-40"
                 >
                   <Sparkles className="h-3.5 w-3.5 text-[#a385e0]" />
-                  {canUseTurnAction(state, 'poi:liquor', 1) ? 'Liquor & Scratch-Off ($14)' : 'Scratcher Played (Done)'}
+                  {canUseTurnAction(state, 'poi:liquor', 1) ? 'Liquor & Scratch-Off ($35)' : 'Scratcher Played (Done)'}
                 </button>
               )}
 
@@ -2664,7 +2664,7 @@ export default function App() {
                   className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#7c5cbf] bg-[#1e182b] text-[11px] text-[#ecebe4] disabled:opacity-40"
                 >
                   <Flame className="h-3.5 w-3.5 text-[#a385e0]" />
-                  {canUseTurnAction(state, 'poi:bar', 1) ? 'Midnight Lounge Pour ($18)' : 'Lounge Pour (Done)'}
+                  {canUseTurnAction(state, 'poi:bar', 1) ? 'Midnight Lounge Pour ($45)' : 'Lounge Pour (Done)'}
                 </button>
               )}
 
@@ -2673,7 +2673,7 @@ export default function App() {
                   type="button"
                   disabled={!canUseTurnAction(state, 'tile:gas', 1)}
                   onClick={() => {
-                    if (state.player.cash < 12) return setToast('Need $12.');
+                    if (state.player.cash < 45) return setToast('Need $45.');
                     const updated = gasStationAction(state);
                     if (updated === state) return setToast('Already fueled up this month.');
                     playSfx('coin', state.settings.muted);
@@ -2683,7 +2683,7 @@ export default function App() {
                   className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#4fb477] bg-[#132018] text-[11px] text-[#ecebe4] disabled:opacity-40"
                 >
                   <Car className="h-3.5 w-3.5 text-[#4fb477]" />
-                  {canUseTurnAction(state, 'tile:gas', 1) ? 'Quick Gas & Snacks ($12)' : 'Fueled Up (Done)'}
+                  {canUseTurnAction(state, 'tile:gas', 1) ? 'Quick Gas & Snacks ($45)' : 'Fueled Up (Done)'}
                 </button>
               )}
 
@@ -2700,7 +2700,7 @@ export default function App() {
                     }}
                     className="h-8 border border-[#b23a3a] bg-[#1f1313] text-[10px] text-[#e08282] disabled:opacity-40"
                   >
-                    {canUseTurnAction(state, 'poi:stash_heat', 1) ? 'Cool Heat ($85)' : 'Heat Tucked (Done)'}
+                    {canUseTurnAction(state, 'poi:stash_heat', 1) ? 'Cool Heat ($450)' : 'Heat Tucked (Done)'}
                   </button>
                   <button
                     type="button"
@@ -2721,7 +2721,7 @@ export default function App() {
                   disabled={!canUseTurnAction(state, 'tile:labor', 1)}
                   onClick={() => {
                     const kind = activePoi === 'dock' ? 'dock' : 'factory';
-                    const pay = kind === 'dock' ? 96 : 82;
+                    const pay = kind === 'dock' ? 580 : 490;
                     const updated = laborShiftAction(state, kind, selectedTile.label);
                     if (updated === state) return setToast('Already worked a labor shift this month.');
                     playSfx('coin', state.settings.muted);
@@ -2734,8 +2734,8 @@ export default function App() {
                   {!canUseTurnAction(state, 'tile:labor', 1)
                     ? 'Shift Worked (Done)'
                     : activePoi === 'dock'
-                      ? 'Unload Harbor Cargo (+$96)'
-                      : 'Work Foundry Shift (+$82)'}
+                      ? 'Unload Harbor Cargo (+$580)'
+                      : 'Work Foundry Shift (+$490)'}
                 </button>
               )}
 
@@ -2752,7 +2752,7 @@ export default function App() {
                   className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#4a7ba7] bg-[#141d26] text-[11px] text-[#ecebe4] disabled:opacity-40"
                 >
                   <Sparkles className="h-3.5 w-3.5 text-[#6fa2d4]" />
-                  {canUseTurnAction(state, 'poi:strip_mall', 1) ? 'Shop Avenue Gear ($40)' : 'Shopped Fit (Done)'}
+                  {canUseTurnAction(state, 'poi:strip_mall', 1) ? 'Shop Avenue Gear ($180)' : 'Shopped Fit (Done)'}
                 </button>
               )}
 
@@ -4943,6 +4943,7 @@ export default function App() {
         open={settingsOpen}
         initialTab={settingsInitialTab}
         state={state}
+        selectedTileId={selectedTileId}
         onClose={() => setSettingsOpen(false)}
         onUpdateSettings={updateSettings}
         onTogglePlugin={togglePlugin}
@@ -4959,6 +4960,11 @@ export default function App() {
           setState((prev) => (kind ? triggerManualCrisis(prev, kind) : clearCityCrisis(prev)));
           playSfx(kind ? 'ambush' : 'click', state.settings.muted);
           setToast(kind ? `${CRISIS_META[kind].title} triggered.` : 'City crisis cleared.');
+        }}
+        onDevUpdateState={(next) => setState(next)}
+        onDevFocusTile={(col, row) => {
+          setSelectedTileId(`${col},${row}`);
+          setFocusRequest({ col, row, nonce: Date.now() });
         }}
       />
 

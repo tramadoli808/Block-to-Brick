@@ -267,9 +267,9 @@ export const ORIGINS: Array<{
   {
     id: 'two-parent',
     label: 'Two-Parent',
-    blurb: 'Steady roof · +$340 cash · $120 bank · high bond',
-    cash: 340,
-    bank: 120,
+    blurb: 'Steady roof · +$1,200 cash · $800 bank · high bond',
+    cash: 1200,
+    bank: 800,
     hp: 100,
     clout: 6,
     stress: 10,
@@ -281,8 +281,8 @@ export const ORIGINS: Array<{
     id: 'single parent',
     label: 'Single Parent',
     blurb: 'Tight bills · balanced grit · loyal household',
-    cash: 220,
-    bank: 40,
+    cash: 800,
+    bank: 250,
     hp: 96,
     clout: 12,
     stress: 18,
@@ -294,8 +294,8 @@ export const ORIGINS: Array<{
     id: 'aunty/grandma',
     label: 'Aunty / Grandma',
     blurb: 'Warm kitchen, strict rules · strong neighborhood roots',
-    cash: 190,
-    bank: 60,
+    cash: 700,
+    bank: 350,
     hp: 98,
     clout: 14,
     stress: 12,
@@ -307,7 +307,7 @@ export const ORIGINS: Array<{
     id: 'older sibling only',
     label: 'Older Sibling Only',
     blurb: 'Street-raised early · +clout · crew tie possible',
-    cash: 165,
+    cash: 550,
     bank: 0,
     hp: 94,
     clout: 24,
@@ -320,7 +320,7 @@ export const ORIGINS: Array<{
     id: 'giant household',
     label: 'Giant Household',
     blurb: 'Loud roof, 4 relatives · favors everywhere, zero privacy',
-    cash: 140,
+    cash: 450,
     bank: 0,
     hp: 95,
     clout: 18,
@@ -333,8 +333,8 @@ export const ORIGINS: Array<{
     id: 'adopted/foster',
     label: 'Adopted / Foster',
     blurb: 'Unknown DNA mix · unlock clinic test to reveal roots',
-    cash: 150,
-    bank: 30,
+    cash: 520,
+    bank: 180,
     hp: 93,
     clout: 16,
     stress: 24,
@@ -359,31 +359,31 @@ export const WEAPON_CATALOG: WeaponDef[] = [
   { id: 'box_cutter', name: 'Taped Box Cutter', kind: 'melee', tier: 0, damage: 18, maxAmmo: 0, ammoCost: 0, price: 0, resale: 30, heatPenalty: 14, illegal: true, source: 'prison', blurb: 'Razor blade slipped out of the print shop.' },
 
   // Tier 1 · Pocket / Street (6)
-  { id: 'knuckles', name: 'Brass Knuckles', kind: 'melee', tier: 1, damage: 12, maxAmmo: 0, ammoCost: 0, price: 75, resale: 40, heatPenalty: 8, illegal: false, source: 'pawn', blurb: 'Compact punch multiplier.' },
-  { id: 'blade', name: 'Switchblade', kind: 'melee', tier: 1, damage: 16, maxAmmo: 0, ammoCost: 0, price: 110, resale: 60, heatPenalty: 10, illegal: false, source: 'pawn', blurb: 'Easy to tuck in a hoodie pocket.' },
-  { id: 'bat', name: 'Aluminum Bat', kind: 'melee', tier: 1, damage: 20, maxAmmo: 0, ammoCost: 0, price: 95, resale: 50, heatPenalty: 14, illegal: false, source: 'pawn', blurb: 'Trunk classic with serious swing.' },
-  { id: 'crowbar', name: 'Steel Crowbar', kind: 'melee', tier: 1, damage: 23, maxAmmo: 0, ammoCost: 0, price: 125, resale: 65, heatPenalty: 15, illegal: false, source: 'pawn', blurb: 'Pries deadbolts and cracks ribs alike.' },
-  { id: 'machete', name: 'Short Machete', kind: 'melee', tier: 1, damage: 27, maxAmmo: 0, ammoCost: 0, price: 165, resale: 90, heatPenalty: 18, illegal: false, source: 'pawn', blurb: 'Long cleaver edge — intimidating draw.' },
-  { id: 'pistol22', name: '.22 Pocket Pistol', kind: 'handgun', tier: 1, damage: 24, maxAmmo: 8, ammoCost: 16, price: 210, resale: 120, heatPenalty: 18, illegal: true, source: 'plug', blurb: 'Tiny Saturday-night special; quiet, low punch.' },
+  { id: 'knuckles', name: 'Brass Knuckles', kind: 'melee', tier: 1, damage: 12, maxAmmo: 0, ammoCost: 0, price: 240, resale: 125, heatPenalty: 8, illegal: false, source: 'pawn', blurb: 'Compact punch multiplier.' },
+  { id: 'blade', name: 'Switchblade', kind: 'melee', tier: 1, damage: 16, maxAmmo: 0, ammoCost: 0, price: 320, resale: 170, heatPenalty: 10, illegal: false, source: 'pawn', blurb: 'Easy to tuck in a hoodie pocket.' },
+  { id: 'bat', name: 'Aluminum Bat', kind: 'melee', tier: 1, damage: 20, maxAmmo: 0, ammoCost: 0, price: 280, resale: 145, heatPenalty: 14, illegal: false, source: 'pawn', blurb: 'Trunk classic with serious swing.' },
+  { id: 'crowbar', name: 'Steel Crowbar', kind: 'melee', tier: 1, damage: 23, maxAmmo: 0, ammoCost: 0, price: 340, resale: 175, heatPenalty: 15, illegal: false, source: 'pawn', blurb: 'Pries deadbolts and cracks ribs alike.' },
+  { id: 'machete', name: 'Short Machete', kind: 'melee', tier: 1, damage: 27, maxAmmo: 0, ammoCost: 0, price: 420, resale: 220, heatPenalty: 18, illegal: false, source: 'pawn', blurb: 'Long cleaver edge — intimidating draw.' },
+  { id: 'pistol22', name: '.22 Pocket Pistol', kind: 'handgun', tier: 1, damage: 24, maxAmmo: 8, ammoCost: 40, price: 480, resale: 260, heatPenalty: 18, illegal: true, source: 'plug', blurb: 'Tiny Saturday-night special; quiet, low punch.' },
 
   // Tier 2 · Compact / Runner (5)
-  { id: 'snub38', name: '.38 Special', kind: 'handgun', tier: 2, damage: 28, maxAmmo: 6, ammoCost: 22, price: 290, resale: 165, heatPenalty: 22, illegal: true, source: 'plug', blurb: 'Old five-and-dime revolver, zero shells.' },
-  { id: 'pistol380', name: '.380 Subcompact', kind: 'handgun', tier: 2, damage: 31, maxAmmo: 9, ammoCost: 24, price: 360, resale: 205, heatPenalty: 23, illegal: true, source: 'plug', blurb: 'Slips flat in a waistband without printing.' },
-  { id: 'pistol9', name: '9mm Pistol', kind: 'handgun', tier: 2, damage: 34, maxAmmo: 12, ammoCost: 30, price: 440, resale: 250, heatPenalty: 26, illegal: true, source: 'plug', blurb: 'Reliable street standard.' },
-  { id: 'pistol45', name: 'Compact .45 ACP', kind: 'handgun', tier: 2, damage: 40, maxAmmo: 8, ammoCost: 34, price: 540, resale: 310, heatPenalty: 28, illegal: true, source: 'plug', blurb: 'Heavy stopper with stiff recoil.' },
-  { id: 'snub_mag', name: 'Snub .357 Magnum', kind: 'handgun', tier: 2, damage: 44, maxAmmo: 5, ammoCost: 36, price: 590, resale: 340, heatPenalty: 31, illegal: true, source: 'plug', blurb: 'Pocket cannon — deafening flash, leaves no brass.' },
+  { id: 'snub38', name: '.38 Special', kind: 'handgun', tier: 2, damage: 28, maxAmmo: 6, ammoCost: 55, price: 650, resale: 350, heatPenalty: 22, illegal: true, source: 'plug', blurb: 'Old five-and-dime revolver, zero shells.' },
+  { id: 'pistol380', name: '.380 Subcompact', kind: 'handgun', tier: 2, damage: 31, maxAmmo: 9, ammoCost: 60, price: 780, resale: 420, heatPenalty: 23, illegal: true, source: 'plug', blurb: 'Slips flat in a waistband without printing.' },
+  { id: 'pistol9', name: '9mm Pistol', kind: 'handgun', tier: 2, damage: 34, maxAmmo: 12, ammoCost: 75, price: 950, resale: 520, heatPenalty: 26, illegal: true, source: 'plug', blurb: 'Reliable street standard.' },
+  { id: 'pistol45', name: 'Compact .45 ACP', kind: 'handgun', tier: 2, damage: 40, maxAmmo: 8, ammoCost: 85, price: 1250, resale: 680, heatPenalty: 28, illegal: true, source: 'plug', blurb: 'Heavy stopper with stiff recoil.' },
+  { id: 'snub_mag', name: 'Snub .357 Magnum', kind: 'handgun', tier: 2, damage: 44, maxAmmo: 5, ammoCost: 90, price: 1450, resale: 790, heatPenalty: 31, illegal: true, source: 'plug', blurb: 'Pocket cannon — deafening flash, leaves no brass.' },
 
   // Tier 3 · Heavy / Block (5)
-  { id: 'revolver', name: 'Heavy Revolver', kind: 'handgun', tier: 3, damage: 42, maxAmmo: 6, ammoCost: 34, price: 610, resale: 350, heatPenalty: 30, illegal: true, source: 'plug', blurb: 'Loud thunder, heavy knockdown.' },
-  { id: 'pump12', name: 'Pump 12-Gauge', kind: 'shotgun', tier: 3, damage: 52, maxAmmo: 6, ammoCost: 42, price: 760, resale: 435, heatPenalty: 35, illegal: true, source: 'plug', blurb: 'Rack sound clears a hallway before a shot fires.' },
-  { id: 'shotgun', name: 'Sawed-Off Shotgun', kind: 'shotgun', tier: 3, damage: 54, maxAmmo: 4, ammoCost: 40, price: 820, resale: 470, heatPenalty: 38, illegal: true, source: 'plug', blurb: 'Brutal close-range block clearer.' },
-  { id: 'smg', name: 'Compact SMG', kind: 'smg', tier: 3, damage: 48, maxAmmo: 18, ammoCost: 52, price: 980, resale: 560, heatPenalty: 40, illegal: true, source: 'plug', blurb: 'Fast spray, burns ammo quickly.' },
-  { id: 'mac10', name: 'MAC-10 Spray', kind: 'smg', tier: 3, damage: 56, maxAmmo: 24, ammoCost: 58, price: 1180, resale: 680, heatPenalty: 43, illegal: true, source: 'plug', blurb: 'Wild rate of fire · shreds close ambushes.' },
+  { id: 'revolver', name: 'Heavy Revolver', kind: 'handgun', tier: 3, damage: 42, maxAmmo: 6, ammoCost: 85, price: 1550, resale: 840, heatPenalty: 30, illegal: true, source: 'plug', blurb: 'Loud thunder, heavy knockdown.' },
+  { id: 'pump12', name: 'Pump 12-Gauge', kind: 'shotgun', tier: 3, damage: 52, maxAmmo: 6, ammoCost: 110, price: 1850, resale: 1020, heatPenalty: 35, illegal: true, source: 'plug', blurb: 'Rack sound clears a hallway before a shot fires.' },
+  { id: 'shotgun', name: 'Sawed-Off Shotgun', kind: 'shotgun', tier: 3, damage: 54, maxAmmo: 4, ammoCost: 105, price: 2100, resale: 1150, heatPenalty: 38, illegal: true, source: 'plug', blurb: 'Brutal close-range block clearer.' },
+  { id: 'smg', name: 'Compact SMG', kind: 'smg', tier: 3, damage: 48, maxAmmo: 18, ammoCost: 140, price: 2600, resale: 1450, heatPenalty: 40, illegal: true, source: 'plug', blurb: 'Fast spray, burns ammo quickly.' },
+  { id: 'mac10', name: 'MAC-10 Spray', kind: 'smg', tier: 3, damage: 56, maxAmmo: 24, ammoCost: 160, price: 3200, resale: 1780, heatPenalty: 43, illegal: true, source: 'plug', blurb: 'Wild rate of fire · shreds close ambushes.' },
 
   // Tier 4 · Apex / Rare (3)
-  { id: 'carbine', name: 'Shorty Carbine', kind: 'rifle', tier: 4, damage: 60, maxAmmo: 16, ammoCost: 60, price: 1320, resale: 760, heatPenalty: 45, illegal: true, source: 'plug', blurb: 'Folded stock · drops cars and blocks fast.' },
-  { id: 'arpistol', name: 'AR Pistol', kind: 'rifle', tier: 4, damage: 64, maxAmmo: 20, ammoCost: 65, price: 1450, resale: 840, heatPenalty: 48, illegal: true, source: 'plug', blurb: 'Maximum firepower · severe gun charge.' },
-  { id: 'ext_rifle', name: 'Extended-Mag Rifle', kind: 'rifle', tier: 4, damage: 72, maxAmmo: 30, ammoCost: 82, price: 1890, resale: 1090, heatPenalty: 55, illegal: true, source: 'plug', blurb: 'Drum-fed overkill · instant taskforce heat.' },
+  { id: 'carbine', name: 'Shorty Carbine', kind: 'rifle', tier: 4, damage: 60, maxAmmo: 16, ammoCost: 175, price: 3750, resale: 2100, heatPenalty: 45, illegal: true, source: 'plug', blurb: 'Folded stock · drops cars and blocks fast.' },
+  { id: 'arpistol', name: 'AR Pistol', kind: 'rifle', tier: 4, damage: 64, maxAmmo: 20, ammoCost: 190, price: 4200, resale: 2350, heatPenalty: 48, illegal: true, source: 'plug', blurb: 'Maximum firepower · severe gun charge.' },
+  { id: 'ext_rifle', name: 'Extended-Mag Rifle', kind: 'rifle', tier: 4, damage: 72, maxAmmo: 30, ammoCost: 240, price: 5600, resale: 3150, heatPenalty: 55, illegal: true, source: 'plug', blurb: 'Drum-fed overkill · instant taskforce heat.' },
 ];
 
 export const CONTRABAND_CATALOG: Array<{
@@ -420,15 +420,15 @@ export const VEHICLE_COLORS: Array<{ name: string; swatch: string }> = [
 ];
 
 export const VEHICLE_CATALOG: VehicleDef[] = [
-  { id: 'sedan', name: 'Beat-Up Sedan', price: 620, resale: 360, speedBonus: 1, escapeBonus: 10, cloutBonus: 4, blurb: 'Dented bumper, gets you off corners.' },
-  { id: 'hatch', name: 'Boxy Hatchback', price: 890, resale: 520, speedBonus: 1, escapeBonus: 13, cloutBonus: 6, blurb: 'Nimble alley car, sips gas quietly.' },
-  { id: 'coupe', name: 'Tuned Coupe', price: 1280, resale: 760, speedBonus: 2, escapeBonus: 18, cloutBonus: 12, blurb: 'Quick pull away from precinct lights.' },
-  { id: 'van', name: 'Utility Van', price: 1550, resale: 940, speedBonus: 1, escapeBonus: 12, cloutBonus: 8, blurb: 'Extra stash space & quiet delivery runs.' },
-  { id: 'pickup', name: 'Crew-Cab Pickup', price: 1920, resale: 1180, speedBonus: 1, escapeBonus: 15, cloutBonus: 15, blurb: 'Heavy frame built for bad pavement.' },
-  { id: 'muscle', name: 'Classic Muscle', price: 2350, resale: 1480, speedBonus: 2, escapeBonus: 22, cloutBonus: 21, blurb: 'Loud V8 rumble, mean highway pull.' },
-  { id: 'suv', name: 'Luxury SUV', price: 2900, resale: 1850, speedBonus: 2, escapeBonus: 20, cloutBonus: 24, blurb: 'Tinted glass across suburbs & downtown.' },
-  { id: 'lowrider', name: 'Drop-Top Lowrider', price: 3450, resale: 2220, speedBonus: 2, escapeBonus: 19, cloutBonus: 34, blurb: 'Hydraulics turn every head on the block.' },
-  { id: 'sports', name: 'Midnight Sports Car', price: 4800, resale: 3100, speedBonus: 3, escapeBonus: 28, cloutBonus: 40, blurb: 'Loud exhaust, unmatched escape speed.' },
+  { id: 'sedan', name: 'Beat-Up Sedan', price: 2800, resale: 1550, speedBonus: 1, escapeBonus: 10, cloutBonus: 4, blurb: 'Dented bumper, gets you off corners.' },
+  { id: 'hatch', name: 'Boxy Hatchback', price: 4200, resale: 2400, speedBonus: 1, escapeBonus: 13, cloutBonus: 6, blurb: 'Nimble alley car, sips gas quietly.' },
+  { id: 'coupe', name: 'Tuned Coupe', price: 6800, resale: 3900, speedBonus: 2, escapeBonus: 18, cloutBonus: 12, blurb: 'Quick pull away from precinct lights.' },
+  { id: 'van', name: 'Utility Van', price: 8500, resale: 4950, speedBonus: 1, escapeBonus: 12, cloutBonus: 8, blurb: 'Extra stash space & quiet delivery runs.' },
+  { id: 'pickup', name: 'Crew-Cab Pickup', price: 11500, resale: 6800, speedBonus: 1, escapeBonus: 15, cloutBonus: 15, blurb: 'Heavy frame built for bad pavement.' },
+  { id: 'muscle', name: 'Classic Muscle', price: 14500, resale: 8900, speedBonus: 2, escapeBonus: 22, cloutBonus: 21, blurb: 'Loud V8 rumble, mean highway pull.' },
+  { id: 'suv', name: 'Luxury SUV', price: 19500, resale: 12200, speedBonus: 2, escapeBonus: 20, cloutBonus: 24, blurb: 'Tinted glass across suburbs & downtown.' },
+  { id: 'lowrider', name: 'Drop-Top Lowrider', price: 24000, resale: 15200, speedBonus: 2, escapeBonus: 19, cloutBonus: 34, blurb: 'Hydraulics turn every head on the block.' },
+  { id: 'sports', name: 'Midnight Sports Car', price: 34000, resale: 21500, speedBonus: 3, escapeBonus: 28, cloutBonus: 40, blurb: 'Loud exhaust, unmatched escape speed.' },
 ];
 
 export const PRISON_GANGS: Array<{ id: PrisonGangId; name: string; color: string; perk: string }> = [
@@ -463,11 +463,11 @@ export const WORLD_NEWS_POOL: Array<{
 
 export const STREET_RANKS = [
   { index: 0, title: 'Nobody', cloutReq: 0, taxBonus: 0 },
-  { index: 1, title: 'Runner', cloutReq: 25, taxBonus: 20 },
-  { index: 2, title: 'Soldier', cloutReq: 60, taxBonus: 45 },
-  { index: 3, title: 'Enforcer', cloutReq: 110, taxBonus: 80 },
-  { index: 4, title: 'Lieutenant', cloutReq: 175, taxBonus: 130 },
-  { index: 5, title: 'Shot Caller', cloutReq: 260, taxBonus: 220 },
+  { index: 1, title: 'Runner', cloutReq: 25, taxBonus: 180 },
+  { index: 2, title: 'Soldier', cloutReq: 60, taxBonus: 420 },
+  { index: 3, title: 'Enforcer', cloutReq: 110, taxBonus: 780 },
+  { index: 4, title: 'Lieutenant', cloutReq: 175, taxBonus: 1350 },
+  { index: 5, title: 'Shot Caller', cloutReq: 260, taxBonus: 2200 },
 ];
 
 export const EDUCATION_ORDER: Array<'none' | 'ged' | 'trade' | 'college' | 'law'> = [
@@ -486,42 +486,42 @@ export const EDUCATION_PROGRAMS: Array<{
   skillBoost: { key: 'tech' | 'business' | 'music' | 'law' | 'street'; amount: number };
   blurb: string;
 }> = [
-  { id: 'ged', label: 'Night GED', months: 3, tuitionPerMonth: 35, skillBoost: { key: 'business', amount: 10 }, blurb: 'Baseline diploma · opens trade & clerk tracks.' },
-  { id: 'trade', label: 'Trade Cert', months: 5, tuitionPerMonth: 65, skillBoost: { key: 'tech', amount: 22 }, blurb: 'Hands-on auto, HVAC & repair license.' },
-  { id: 'college', label: 'Business / Tech Degree', months: 8, tuitionPerMonth: 110, skillBoost: { key: 'business', amount: 28 }, blurb: 'Unlocks IT, Real Estate & corporate pay.' },
-  { id: 'law', label: 'Law School JD', months: 10, tuitionPerMonth: 170, skillBoost: { key: 'law', amount: 35 }, blurb: 'Unlocks Defense Lawyer & stronger court appeals.' },
+  { id: 'ged', label: 'Night GED', months: 3, tuitionPerMonth: 180, skillBoost: { key: 'business', amount: 10 }, blurb: 'Baseline diploma · opens trade & clerk tracks.' },
+  { id: 'trade', label: 'Trade Cert', months: 5, tuitionPerMonth: 420, skillBoost: { key: 'tech', amount: 22 }, blurb: 'Hands-on auto, HVAC & repair license.' },
+  { id: 'college', label: 'Business / Tech Degree', months: 8, tuitionPerMonth: 850, skillBoost: { key: 'business', amount: 28 }, blurb: 'Unlocks IT, Real Estate & corporate pay.' },
+  { id: 'law', label: 'Law School JD', months: 10, tuitionPerMonth: 1400, skillBoost: { key: 'law', amount: 35 }, blurb: 'Unlocks Defense Lawyer & stronger court appeals.' },
 ];
 
 export const SKILL_META: Array<{ key: 'tech' | 'business' | 'music' | 'law' | 'street'; label: string; practiceCost: number; desc: string }> = [
-  { key: 'tech', label: 'Tech / Code', practiceCost: 20, desc: 'Boosts IT pay & bypasses traps.' },
-  { key: 'business', label: 'Business', practiceCost: 25, desc: 'Boosts rent negotiation & corporate jobs.' },
-  { key: 'music', label: 'Music', practiceCost: 15, desc: 'Boosts mixtape sales & studio gigs.' },
-  { key: 'law', label: 'Street Law', practiceCost: 25, desc: 'Improves trial defense & appeals.' },
+  { key: 'tech', label: 'Tech / Code', practiceCost: 110, desc: 'Boosts IT pay & bypasses traps.' },
+  { key: 'business', label: 'Business', practiceCost: 140, desc: 'Boosts rent negotiation & corporate jobs.' },
+  { key: 'music', label: 'Music', practiceCost: 90, desc: 'Boosts mixtape sales & studio gigs.' },
+  { key: 'law', label: 'Street Law', practiceCost: 140, desc: 'Improves trial defense & appeals.' },
   { key: 'street', label: 'Street Smarts', practiceCost: 0, desc: 'Boosts turf hits, crimes & ambushes.' },
 ];
 
 export const ZONE_LIVING_COST: Record<ZoneType, { rent: number; utils: number; propTax: number }> = {
-  projects: { rent: 72, utils: 22, propTax: 18 },
-  hood: { rent: 88, utils: 26, propTax: 24 },
-  industrial: { rent: 110, utils: 34, propTax: 30 },
-  waterfront: { rent: 135, utils: 38, propTax: 36 },
-  commercial: { rent: 155, utils: 42, propTax: 42 },
-  park: { rent: 140, utils: 30, propTax: 32 },
-  downtown: { rent: 245, utils: 60, propTax: 68 },
-  suburbs: { rent: 360, utils: 85, propTax: 95 },
+  projects: { rent: 550, utils: 120, propTax: 90 },
+  hood: { rent: 720, utils: 150, propTax: 120 },
+  industrial: { rent: 900, utils: 190, propTax: 160 },
+  waterfront: { rent: 1150, utils: 220, propTax: 210 },
+  commercial: { rent: 1300, utils: 240, propTax: 250 },
+  park: { rent: 1200, utils: 190, propTax: 190 },
+  downtown: { rent: 2200, utils: 340, propTax: 420 },
+  suburbs: { rent: 3100, utils: 480, propTax: 650 },
 };
 
 export const JOBS: JobDef[] = [
-  { id: 'clerk', title: 'Corner Clerk', pay: 115, cloutReq: 0, maxHeat: 90, suit: false, glasses: false, tileLandmark: 'corner', vibe: 'Night register shifts' },
-  { id: 'barber', title: 'Apprentice Barber', pay: 155, cloutReq: 8, maxHeat: 75, suit: false, glasses: false, tileLandmark: 'barber', vibe: 'Steady fades & tips' },
-  { id: 'warehouse', title: 'Warehouse Hand', pay: 185, cloutReq: 10, maxHeat: 70, suit: false, glasses: false, tileLandmark: 'warehouse', vibe: 'Early forklift runs' },
-  { id: 'mechanic', title: 'Auto Mechanic', pay: 240, cloutReq: 15, maxHeat: 65, suit: false, glasses: false, tileLandmark: 'autoshop', vibe: 'Wrenches & clean bays', reqEdu: 'trade' },
-  { id: 'driver', title: 'Courier Driver', pay: 255, cloutReq: 25, maxHeat: 60, suit: false, glasses: false, tileLandmark: 'diner', vibe: 'Routes across four zones' },
-  { id: 'producer', title: 'Studio Producer', pay: 340, cloutReq: 45, maxHeat: 55, suit: false, glasses: true, tileLandmark: 'studio', vibe: 'Late beats & bookings', reqSkill: { key: 'music', min: 25 } },
-  { id: 'it', title: 'IT / Coding', pay: 440, cloutReq: 55, maxHeat: 35, suit: true, glasses: true, tileLandmark: 'bank', vibe: 'Remote tickets & clean pay', reqEdu: 'college', reqSkill: { key: 'tech', min: 25 }, cleanRecord: true },
-  { id: 'realtor', title: 'Real Estate Agent', pay: 560, cloutReq: 80, maxHeat: 30, suit: true, glasses: false, tileLandmark: 'mansion', vibe: 'Suburbs closings', reqEdu: 'college', reqSkill: { key: 'business', min: 25 }, cleanRecord: true },
-  { id: 'lawyer', title: 'Defense Lawyer', pay: 740, cloutReq: 110, maxHeat: 25, suit: true, glasses: true, tileLandmark: 'courthouse', vibe: 'Downtown court dockets', reqEdu: 'law', cleanRecord: true },
-  { id: 'entrepreneur', title: 'Entrepreneur', pay: 940, cloutReq: 160, maxHeat: 40, suit: true, glasses: false, tileLandmark: 'bank', vibe: 'Clean holding company', reqSkill: { key: 'business', min: 45 } },
+  { id: 'clerk', title: 'Corner Clerk', pay: 1450, cloutReq: 0, maxHeat: 90, suit: false, glasses: false, tileLandmark: 'corner', vibe: 'Night register shifts' },
+  { id: 'barber', title: 'Apprentice Barber', pay: 1950, cloutReq: 8, maxHeat: 75, suit: false, glasses: false, tileLandmark: 'barber', vibe: 'Steady fades & tips' },
+  { id: 'warehouse', title: 'Warehouse Hand', pay: 2300, cloutReq: 10, maxHeat: 70, suit: false, glasses: false, tileLandmark: 'warehouse', vibe: 'Early forklift runs' },
+  { id: 'mechanic', title: 'Auto Mechanic', pay: 2950, cloutReq: 15, maxHeat: 65, suit: false, glasses: false, tileLandmark: 'autoshop', vibe: 'Wrenches & clean bays', reqEdu: 'trade' },
+  { id: 'driver', title: 'Courier Driver', pay: 3100, cloutReq: 25, maxHeat: 60, suit: false, glasses: false, tileLandmark: 'diner', vibe: 'Routes across four zones' },
+  { id: 'producer', title: 'Studio Producer', pay: 4200, cloutReq: 45, maxHeat: 55, suit: false, glasses: true, tileLandmark: 'studio', vibe: 'Late beats & bookings', reqSkill: { key: 'music', min: 25 } },
+  { id: 'it', title: 'IT / Coding', pay: 5400, cloutReq: 55, maxHeat: 35, suit: true, glasses: true, tileLandmark: 'bank', vibe: 'Remote tickets & clean pay', reqEdu: 'college', reqSkill: { key: 'tech', min: 25 }, cleanRecord: true },
+  { id: 'realtor', title: 'Real Estate Agent', pay: 6800, cloutReq: 80, maxHeat: 30, suit: true, glasses: false, tileLandmark: 'mansion', vibe: 'Suburbs closings', reqEdu: 'college', reqSkill: { key: 'business', min: 25 }, cleanRecord: true },
+  { id: 'lawyer', title: 'Defense Lawyer', pay: 8900, cloutReq: 110, maxHeat: 25, suit: true, glasses: true, tileLandmark: 'courthouse', vibe: 'Downtown court dockets', reqEdu: 'law', cleanRecord: true },
+  { id: 'entrepreneur', title: 'Entrepreneur', pay: 11500, cloutReq: 160, maxHeat: 40, suit: true, glasses: false, tileLandmark: 'bank', vibe: 'Clean holding company', reqSkill: { key: 'business', min: 45 } },
 ];
 
 export const DEFAULT_GANGS: Array<{
@@ -545,7 +545,7 @@ export const INITIATION_LABELS: Record<Gang['initiationType'], { name: string; r
   jump_in: { name: 'Jump-In Fight', req: 'Survive a 2-on-1 brawl on their block' },
   vouch: { name: 'Member Vouch', req: 'Hit +40 bond with an active member' },
   clout: { name: 'Clout Trial', req: 'Reach 40+ clout and prove nerve' },
-  tax_run: { name: 'Tribute / Cut', req: 'Pay $180 hustle buy-in or own a whip' },
+  tax_run: { name: 'Tribute / Cut', req: 'Pay $1,200 hustle buy-in or own a whip' },
 };
 
 export const CITY_NAME_PRESETS = ['Port Marrow', 'East Camden', 'Alder Basin', 'Cinder Row', 'Brick Haven', 'New Harlow'];
