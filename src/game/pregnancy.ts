@@ -1,6 +1,7 @@
 import type { CreateNpcFn } from './gangOps';
 import { upgradeGrudge } from './heritage';
 import { getPrimaryCommittedPartner } from './lifeSim';
+import { isBiologicalKin, playerEntityId } from './lineage';
 import type {
   FeedEntry,
   GameState,
@@ -333,6 +334,9 @@ export function tickPregnancies(
 
       const childHeritage = blendHeritage(p.heritage, other?.heritage);
       const childSkin = other && rng() < 0.5 ? other.skinTone : p.skinTone;
+      const myGenId = playerEntityId(p.timelineGen);
+      const bioMotherId = pr.carrier === 'npc' ? (other?.id ?? null) : myGenId;
+      const bioFatherId = pr.carrier === 'player' ? (other?.id ?? null) : myGenId;
       const child = createNpcFn(
         uid('child'),
         role,
@@ -346,6 +350,10 @@ export function tickPregnancies(
           heritage: childHeritage,
           isChild: true,
           skinTone: childSkin,
+          motherNpcId: bioMotherId,
+          fatherNpcId: bioFatherId,
+          parentNpcId: other?.id ?? myGenId,
+          otherParentNpcId: other?.id ? myGenId : undefined,
         },
         useMotherSurname
       );
@@ -792,6 +800,8 @@ export function tickWorldNpcPregnancies(
           isChild: false,
           parentNpcId: anchor.id,
           otherParentNpcId: coParent?.id,
+          motherNpcId: mother?.id ?? (anchor.gender === 'woman' ? anchor.id : coParent?.id ?? null),
+          fatherNpcId: father?.id ?? (anchor.gender === 'man' ? anchor.id : coParent?.id ?? null),
         },
         childSurname
       );
@@ -879,7 +889,12 @@ export function tickWorldNpcPregnancies(
   if (eligibleWomen.length > 0 && (eligibleMen.length === 0 || rng() < 0.72)) {
     const mother = pick(eligibleWomen, rng);
     const nonFamMen = eligibleMen.filter(
-      (m) => m.id !== mother.id && !(mother.group === 'family' && m.group === 'family')
+      (m) =>
+        m.id !== mother.id &&
+        !(mother.group === 'family' && m.group === 'family') &&
+        !(isBiologicalKin(state, mother) && isBiologicalKin(state, m)) &&
+        m.motherNpcId !== mother.id &&
+        mother.fatherNpcId !== m.id
     );
     const father = nonFamMen.length > 0 && rng() < 0.55 ? pick(nonFamMen, rng) : null;
     state.worldPregnancies.push({
@@ -892,7 +907,12 @@ export function tickWorldNpcPregnancies(
   } else if (eligibleMen.length > 0) {
     const father = pick(eligibleMen, rng);
     const nonFamWomen = eligibleWomen.filter(
-      (w) => w.id !== father.id && !(father.group === 'family' && w.group === 'family')
+      (w) =>
+        w.id !== father.id &&
+        !(father.group === 'family' && w.group === 'family') &&
+        !(isBiologicalKin(state, father) && isBiologicalKin(state, w)) &&
+        w.fatherNpcId !== father.id &&
+        father.motherNpcId !== w.id
     );
     const mother = nonFamWomen.length > 0 && rng() < 0.45 ? pick(nonFamWomen, rng) : null;
     state.worldPregnancies.push({

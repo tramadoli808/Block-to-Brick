@@ -2,6 +2,7 @@ import React from 'react';
 import { RotateCcw } from 'lucide-react';
 import { PixelPortrait } from './PixelPortrait';
 import { formatPersonName } from '../game/engine';
+import { getEligibleHeirs } from '../game/lineage';
 import type { GameState, Gang } from '../game/types';
 
 interface DeathScreenProps {
@@ -19,9 +20,8 @@ export const DeathScreen: React.FC<DeathScreenProps> = ({
   onSameTimeline,
   onWipeNewCity,
 }) => {
-  const potentialHeirs = state.npcs
-    .filter((n) => n.alive && (n.isChild || n.group === 'family' || n.group === 'homie'))
-    .slice(0, 3);
+  const candidates = getEligibleHeirs(state);
+  const hasBloodline = candidates.some((c) => c.tier === 'child' || c.tier === 'family');
 
   return (
     <div className="safe-screen flex h-full w-full flex-col overflow-y-auto bg-[#0a0a0c]">
@@ -71,21 +71,35 @@ export const DeathScreen: React.FC<DeathScreenProps> = ({
           </div>
         </div>
 
-        {potentialHeirs.length > 0 && (
+        {candidates.length > 0 && (
           <div className="mt-5 text-left">
-            <div className="mb-2 text-[11px] font-semibold text-[#d8d4c8]">Continue as heir / close contact</div>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-              {potentialHeirs.map((h) => (
+            <div className="mb-2 flex items-center justify-between text-[11px] font-semibold text-[#d8d4c8]">
+              <span>{hasBloodline ? 'Continue Your Bloodline (Heir)' : 'Fallback: Take Over Trusted Ally'}</span>
+              <span className="font-normal text-[10px] text-[#9896a3]">Keeps properties, cars &amp; true parents</span>
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {candidates.map(({ npc: h, tier, relationLabel, ageJump, startAge, parentsPreview }) => (
                 <button
                   key={h.id}
                   type="button"
                   onClick={() => onContinueAsHeir(h.id)}
                   className="flex flex-col items-start border border-[#262632] bg-[#18181f] p-2.5 text-left hover:border-[#c8963e]"
                 >
-                  <span className="truncate text-xs font-semibold text-[#ecebe4]">{h.name}</span>
-                  <span className="text-[10px] text-[#9896a3]">
-                    {h.role} · {h.age}y
+                  <div className="flex w-full items-center justify-between gap-2">
+                    <span className="truncate text-xs font-semibold text-[#ecebe4]">{h.name}</span>
+                    <span
+                      className={`shrink-0 text-[9px] font-semibold uppercase ${
+                        tier === 'child' ? 'text-[#4fb477]' : tier === 'family' ? 'text-[#c8963e]' : 'text-[#9896a3]'
+                      }`}
+                    >
+                      {relationLabel}
+                    </span>
+                  </div>
+                  <span className="mt-0.5 text-[10px] text-[#9896a3]">
+                    {h.age < 18 ? `Age ${h.age} → ${startAge} (+${ageJump} yrs)` : `Age ${h.age} → ${startAge}`}
+                    {h.inPrison ? ' · Freed on time-skip' : ''}
                   </span>
+                  {parentsPreview && <span className="mt-0.5 truncate text-[10px] text-[#7e9cc4]">{parentsPreview}</span>}
                 </button>
               ))}
             </div>
@@ -96,17 +110,18 @@ export const DeathScreen: React.FC<DeathScreenProps> = ({
           <button
             type="button"
             onClick={onSameTimeline}
-            className="h-11 border border-[#c8963e] bg-[#211a10] text-xs font-semibold text-[#d8d4c8] hover:bg-[#2d2316]"
+            className="flex min-h-11 flex-col items-center justify-center border border-[#c8963e] bg-[#211a10] px-2 py-1.5 text-xs font-semibold text-[#d8d4c8] hover:bg-[#2d2316]"
           >
-            Same Timeline (+5–10 yrs)
+            <span>Start Fresh Stranger (+5–10 yrs)</span>
+            <span className="font-normal text-[9px] text-[#9896a3]">New unrelated parents · keeps city turf</span>
           </button>
           <button
             type="button"
             onClick={onWipeNewCity}
-            className="flex h-11 items-center justify-center gap-1.5 border border-[#d8d4c8] bg-[#d8d4c8] text-xs font-semibold text-[#0a0a0c] hover:bg-[#ecebe4]"
+            className="flex min-h-11 items-center justify-center gap-1.5 border border-[#d8d4c8] bg-[#d8d4c8] px-2 text-xs font-semibold text-[#0a0a0c] hover:bg-[#ecebe4]"
           >
             <RotateCcw className="h-3.5 w-3.5" />
-            New Timeline (Fresh Seed)
+            New City (Fresh Seed)
           </button>
         </div>
       </div>

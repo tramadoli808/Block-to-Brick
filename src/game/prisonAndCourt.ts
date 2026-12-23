@@ -12,6 +12,7 @@ import { createInjury, getPerceptionBonus, trainMuscleState } from './bodyAndEnc
 import { createWeaponInstance, getCarryWeapon, getKarmaPrice, rollConflictLethality } from './economy';
 import { generateHeritage, nameFromHeritage } from './heritage';
 import { recordDeath } from './legacy';
+import { isBiologicalKin } from './lineage';
 import { canUseTurnAction, clamp, cloneGameState, createRng, formatDate, pick, recordTurnAction, uid } from './utils';
 import type {
   ContrabandId,
@@ -590,7 +591,7 @@ export function executePodInmateAction(
       : action === 'fight'
         ? `prison:fight:${npcId}`
         : `prison:romance:${npcId}`;
-  if ((action === 'flirt' || action === 'love') && (targetPrev.group === 'family' || targetPrev.age < 18)) {
+  if ((action === 'flirt' || action === 'love') && (isBiologicalKin(prev, targetPrev) || targetPrev.age < 18)) {
     return prev;
   }
   if (!canUseTurnAction(prev, limitKey, 1)) return prev;
@@ -631,6 +632,7 @@ export function executePodInmateAction(
         : 'Traded stories about outside neighborhoods and kept the hour moving.';
     deltas.push({ label: `+${gain} bond`, tone: 'pos' }, { label: '-6 stress', tone: 'pos' });
   } else if (action === 'flirt') {
+    if (isBiologicalKin(next, npc)) return prev;
     const committed = next.npcs.find(
       (x) => x.alive && x.id !== npc.id && (x.married || x.engaged || (x.group === 'partner' && x.id === p.partnerNpcId))
     );
@@ -644,6 +646,11 @@ export function executePodInmateAction(
       deltas.push({ label: 'side flirt', tone: 'heat' });
     }
     if (npc.romance >= 40 && !committed) {
+      for (const x of next.npcs) {
+        if (x.id !== npc.id && x.group === 'partner' && !x.married && !x.engaged) {
+          x.group = 'homie';
+        }
+      }
       npc.group = 'partner';
       p.partnerNpcId = npc.id;
     }
@@ -656,6 +663,7 @@ export function executePodInmateAction(
     body = 'Shared low laughs over instant coffee by the bleachers while COs watched the gate.';
     deltas.push({ label: '+16 romance', tone: 'purple' }, { label: '+6 bond', tone: 'pos' });
   } else if (action === 'love') {
+    if (isBiologicalKin(next, npc)) return prev;
     const committed = next.npcs.find(
       (x) => x.alive && x.id !== npc.id && (x.married || x.engaged || (x.group === 'partner' && x.id === p.partnerNpcId))
     );
@@ -669,6 +677,11 @@ export function executePodInmateAction(
       p.cheatingCount = (p.cheatingCount ?? 0) + 1;
       deltas.push({ label: 'affair', tone: 'heat' });
     } else {
+      for (const x of next.npcs) {
+        if (x.id !== npc.id && x.group === 'partner' && !x.married && !x.engaged) {
+          x.group = 'homie';
+        }
+      }
       npc.group = 'partner';
       p.partnerNpcId = npc.id;
     }

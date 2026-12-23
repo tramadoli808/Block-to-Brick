@@ -367,6 +367,7 @@ export function dnaTestAction(prev: GameState, cost: number, createNpcFn: Create
       heritage: next.player.heritage,
       skinTone: next.player.skinTone,
       isSecretBio: true,
+      motherNpcId: next.player.bioMotherId ?? undefined,
     }
   );
   next.npcs.unshift(bio);

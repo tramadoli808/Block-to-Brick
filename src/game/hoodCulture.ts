@@ -3,6 +3,7 @@ import { getKarmaPrice } from './economy';
 import { getPairTreaty, shiftPairRelation } from './gangPolitics';
 import { upgradeGrudge } from './heritage';
 import { addHealthCondition, defaultSkills } from './lifeSim';
+import { recordDeath } from './legacy';
 import { killNpc } from './mortality';
 import { buildTrialFromCrimes, recordPlayerCrime } from './prisonAndCourt';
 import type {
@@ -632,6 +633,7 @@ export function useFromDrugStash(
     if (p.hp <= 0) {
       p.dead = true;
       p.causeOfDeath = `Accidental overdose from personal ${spec.name.toLowerCase()} stash.`;
+      recordDeath(next);
     }
     return { ok: true, msg: 'Overdose scare — rushed to ER!', state: next };
   }

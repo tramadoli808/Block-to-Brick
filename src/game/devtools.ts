@@ -2,6 +2,7 @@ import { defaultBodyState, generateStreetEncounter } from './bodyAndEncounters';
 import { JOBS, ZONE_LIVING_COST } from './data';
 import { advanceTurnState, createNpc } from './engine';
 import { getPairTreaty, setPairTreaty } from './gangPolitics';
+import { recordDeath } from './legacy';
 import { killNpc } from './mortality';
 import { createPrisonState, finalizePrisonRelease } from './prisonAndCourt';
 import { clamp, cloneGameState, createRng, uid } from './utils';
@@ -247,6 +248,7 @@ export function devApplyPreset(prev: GameState, preset: DevPlayerPreset): { stat
       p.hp = 0;
       p.dead = true;
       p.causeOfDeath = 'Dev console termination.';
+      recordDeath(next);
       return { state: next, msg: 'Player marked deceased.' };
   }
 }

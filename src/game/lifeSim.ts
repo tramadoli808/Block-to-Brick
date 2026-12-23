@@ -14,6 +14,7 @@ import type {
 
 import { killNpc } from './mortality';
 import { ensureHoodCultureFields } from './hoodCulture';
+import { nieceNephewRoleLabel, repairLineageState } from './lineage';
 import { canUseTurnAction, clamp, cloneGameState, recordTurnAction, uid } from './utils';
 
 export function defaultSkills(): Record<SkillKey, number> {
@@ -46,6 +47,7 @@ export function ensureLifeFields(state: GameState): void {
     if (pr.damagedMonths === undefined) pr.damagedMonths = 0;
   }
   ensureHoodCultureFields(state);
+  repairLineageState(state);
 }
 
 export function meetsEducation(current: EducationLevel, req?: EducationLevel): boolean {
@@ -197,9 +199,11 @@ export function tickAgingBillsAndHealth(
             deltas: [{ label: 'age 18', tone: 'pos' }],
           });
         }
-      } else if (npc.parentNpcId) {
+      } else if (npc.parentNpcId || npc.motherNpcId || npc.fatherNpcId) {
         if (npc.age === 1 && npc.role.endsWith("'s Baby")) {
           npc.role = npc.role.replace(/'s Baby$/, "'s Kid");
+        } else if (npc.age === 1 && npc.role === "Sibling's Baby") {
+          npc.role = "Sibling's Kid";
         } else if (npc.age === 15 && npc.role.endsWith("'s Kid")) {
           npc.role = npc.role.replace(/'s Kid$/, "'s Teen");
         } else if (npc.age === 18 && (npc.role.endsWith("'s Teen") || npc.role.endsWith("'s Kid"))) {
@@ -215,6 +219,8 @@ export function tickAgingBillsAndHealth(
               deltas: [{ label: 'age 18', tone: 'blue' }],
             });
           }
+        } else if (npc.age === 18 && /\b(niece|nephew|sibling's kid)\b/i.test(npc.role)) {
+          npc.role = nieceNephewRoleLabel(npc.gender, npc.age);
         }
       }
 
@@ -303,6 +309,8 @@ export function tickAgingBillsAndHealth(
           committed.married = false;
           committed.engaged = false;
           committed.romance = 0;
+          committed.suspicion = 0;
+          committed.affairWithPlayer = false;
           committed.group = 'homie';
           if (p.partnerNpcId === committed.id) p.partnerNpcId = null;
           addBanner({ title: 'Divorce Papers', detail: `${committed.name} walked over street heat.`, tone: 'brick' });
@@ -318,6 +326,8 @@ export function tickAgingBillsAndHealth(
         } else {
           committed.romance = 0;
           committed.engaged = false;
+          committed.suspicion = 0;
+          committed.affairWithPlayer = false;
           committed.group = 'homie';
           if (p.partnerNpcId === committed.id) p.partnerNpcId = null;
           addFeed({
@@ -337,14 +347,19 @@ export function tickAgingBillsAndHealth(
       const side = sideAffairs[0];
       committed.bond = clamp(committed.bond - 45, -100, 100);
       committed.romance = clamp(committed.romance - 40, 0, 100);
-      committed.suspicion = 35;
+      committed.suspicion = 25;
+      side.affairWithPlayer = false;
+      if (side.group === 'partner' && !side.married && !side.engaged) {
+        side.group = 'homie';
+        side.romance = clamp(side.romance - 25, 0, 100);
+      }
       p.stress = clamp(p.stress + 22, 0, 100);
       addBanner({ title: 'Caught Cheating!', detail: `${committed.name} found out about ${side.name}.`, tone: 'brick' });
       addFeed({
         category: 'social',
         location: 'Home',
         title: `${committed.name} Caught Receipts (${side.name})`,
-        body: `Late texts lit up the dresser screen—${committed.name} saw everything about ${side.name}.`,
+        body: `Late texts lit up the dresser screen—${committed.name} confronted you and shut down things with ${side.name}.`,
         speakerName: committed.name,
         speakerId: committed.id,
         deltas: [{ label: '-45 bond', tone: 'neg' }, { label: '-40 romance', tone: 'neg' }],

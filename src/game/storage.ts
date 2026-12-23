@@ -11,6 +11,7 @@ import { getFallbackHomeTileId } from './cityGenerator';
 import { hydrateGangPolitics } from './gangPolitics';
 import { firstNameForGender, generateHeritage, inferGenderFromRole, nameFromHeritage } from './heritage';
 import { defaultSkills, ensureLifeFields } from './lifeSim';
+import { repairLineageState } from './lineage';
 import { ALL_PLUGINS } from './plugins';
 import { seedAllGangNpcs } from './worldDrama';
 import { createRng, pick } from './utils';
@@ -33,8 +34,8 @@ function repairSavedNpc(n: Npc, seed: number, idx: number): Npc {
   const rng = createRng(seed + idx * 53 + n.name.length);
   const roleLow = (n.role || '').toLowerCase();
   let gender: Gender = n.gender ?? inferGenderFromRole(n.role, rng);
-  if (/(mother|mom|mama|sister|grandma|grandmother|aunty|aunt)/.test(roleLow)) gender = 'woman';
-  if (/(father|dad|pops|brother|grandpa|grandfather|uncle)/.test(roleLow)) gender = 'man';
+  if (/\b(mother|mom|mama|sister|grandma|grandmother|aunty|aunt|niece|daughter|mother-in-law)\b/.test(roleLow)) gender = 'woman';
+  if (/\b(father|dad|pops|brother|grandpa|grandfather|uncle|nephew|son|father-in-law)\b/.test(roleLow)) gender = 'man';
 
   const parts = (n.name || '').trim().split(/\s+/);
   let fixedName = n.name;
@@ -238,6 +239,7 @@ export function loadSavedGameWithFactory(
     };
     ensureLifeFields(assembled);
     const seeded = seedAllGangNpcs(assembled, createNpcFn, 3);
+    repairLineageState(seeded);
     return hydrateGangPolitics(seeded, createRng(seed + 421));
   } catch {
     return createNewGameState();

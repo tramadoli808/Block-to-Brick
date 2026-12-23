@@ -672,6 +672,8 @@ export interface Npc {
   isChild: boolean;
   parentNpcId?: string;
   otherParentNpcId?: string;
+  motherNpcId?: string | null;
+  fatherNpcId?: string | null;
   suspicion?: number; // 0..100 infidelity suspicion on committed partner
   affairWithPlayer?: boolean;
   cheatedOnPlayer?: boolean;
@@ -876,6 +878,7 @@ export interface GraveyardEntry {
   heritage: HeritageMixEntry[];
   timelineGen: number;
   lastTileId: string;
+  playerEntityId?: string;
 }
 
 export interface MilestoneBanner {
@@ -959,6 +962,8 @@ export interface PlayerState {
   causeOfDeath: string;
   timelineGen: number;
   partnerNpcId: string | null;
+  bioMotherId?: string | null;
+  bioFatherId?: string | null;
   education?: EducationLevel;
   skills?: Record<SkillKey, number>;
   enrolled?: EnrollmentState | null;

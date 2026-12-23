@@ -7,6 +7,7 @@ import { canUseTurnAction, clamp, cloneGameState, createRng, pick, recordTurnAct
 import type {
   AutoLotListing,
   GameState,
+  Npc,
   VehicleRecord,
   WeaponInstance,
 } from './types';
@@ -1179,28 +1180,76 @@ export function withdrawWeaponFromGangStash(prev: GameState, weaponId: string): 
   return { state: next, ok: true, msg: `Pulled ${pulled.name} from ${gang.name} stash.` };
 }
 
+/**
+ * Reclaims or strips player-owned weapons held by an NPC upon death, incarceration, or cut-off.
+ * Prevents borrowed firearms from staying stranded forever on dead or jailed NPCs.
+ */
+export function reclaimOrDropNpcWeapons(
+  state: GameState,
+  npc: Npc,
+  reason: 'death_friendly' | 'death_hostile' | 'prison' | 'cut_off',
+  addFeed?: (entry: Omit<GameState['feed'][number], 'id' | 'turn' | 'month' | 'year'>) => void
+): void {
+  if (!npc.heldWeapons || npc.heldWeapons.length === 0) return;
+  const playerOwned = npc.heldWeapons.filter((w) => w.ownerId === 'player');
+  npc.heldWeapons = [];
+  if (playerOwned.length === 0) return;
+
+  const canReturn = reason === 'death_friendly' && (npc.group === 'family' || npc.bond >= 30);
+  if (canReturn) {
+    for (const w of playerOwned) {
+      w.custody = 'player';
+      w.custodyNpcId = undefined;
+      w.coolMonthsLeft = undefined;
+      state.player.weapons.push(w);
+    }
+    if (addFeed) {
+      addFeed({
+        category: 'life',
+        location: 'Family Return',
+        title: `Recovered Held Gear (${npc.name})`,
+        body: `Kin returned your ${playerOwned.map((w) => w.name).join(', ')} after ${npc.name} passed.`,
+        speakerId: npc.id,
+        speakerName: npc.name,
+        deltas: [{ label: `+${playerOwned.length} gun`, tone: 'blue' }],
+      });
+    }
+    return;
+  }
+
+  if (addFeed) {
+    addFeed({
+      category: 'law',
+      location: reason === 'prison' ? 'Precinct Intake' : 'Street Word',
+      title: reason === 'prison' ? `Iron Seized in Arrest (${npc.name})` : `Lost Stashed Iron (${npc.name})`,
+      body:
+        reason === 'prison'
+          ? `Police booked ${npc.name} and confiscated your ${playerOwned.map((w) => w.name).join(', ')}.`
+          : reason === 'cut_off'
+            ? `${npc.name} cut ties and vanished with your ${playerOwned.map((w) => w.name).join(', ')}.`
+            : `${npc.name} went down — your ${playerOwned.map((w) => w.name).join(', ')} vanished in the chaos.`,
+      speakerId: npc.id,
+      speakerName: npc.name,
+      deltas: [{ label: `-${playerOwned.length} gun`, tone: 'neg' }],
+    });
+  }
+}
+
 export function tickWeaponCoolingAndStashes(
   state: GameState,
   rng: () => number,
   addFeed: (entry: Omit<GameState['feed'][number], 'id' | 'turn' | 'month' | 'year'>) => void
 ): void {
-  // 1) Cool hot weapons held by NPCs + drop lost items if holder died or cut off
+  // 1) Cool hot weapons held by NPCs + reclaim/drop lost items if holder died, got jailed, or cut off
   for (const npc of state.npcs) {
     if (!npc.heldWeapons || npc.heldWeapons.length === 0) continue;
-    if (!npc.alive || npc.cutOff) {
-      const playerOwned = npc.heldWeapons.filter((w) => w.ownerId === 'player');
-      if (playerOwned.length > 0) {
-        addFeed({
-          category: 'law',
-          location: 'Street Word',
-          title: `Lost Stashed Iron (${npc.name})`,
-          body: npc.alive
-            ? `${npc.name} cut ties and disappeared with your ${playerOwned.map((w) => w.name).join(', ')}.`
-            : `${npc.name} passed away — your ${playerOwned.map((w) => w.name).join(', ')} vanished in the cleanup.`,
-          deltas: [{ label: `-${playerOwned.length} gun`, tone: 'neg' }],
-        });
-      }
-      npc.heldWeapons = [];
+    if (!npc.alive || npc.cutOff || npc.inPrison) {
+      reclaimOrDropNpcWeapons(
+        state,
+        npc,
+        !npc.alive ? 'death_friendly' : npc.inPrison ? 'prison' : 'cut_off',
+        addFeed
+      );
       continue;
     }
     const kept: WeaponInstance[] = [];

@@ -1,4 +1,5 @@
 import { createInjury } from './bodyAndEncounters';
+import { reclaimOrDropNpcWeapons } from './economy';
 import { eliminateGangLeader, getPairTreaty, recordPoliticsEvent } from './gangPolitics';
 import type { FeedEntry, GameState, Gang, MilestoneBanner, Npc, Tile } from './types';
 import { clamp, pick, uid } from './utils';
@@ -38,7 +39,11 @@ export function killNpc(
   npc.prisonMonths = 0;
   npc.married = false;
   npc.engaged = false;
+  npc.affairWithPlayer = false;
+  npc.cheatedOnPlayer = false;
+  npc.suspicion = 0;
   if (p.partnerNpcId === npc.id) p.partnerNpcId = null;
+  reclaimOrDropNpcWeapons(state, npc, 'death_friendly', addFeed);
 
   const isLovedOne = npc.group === 'family' || npc.group === 'partner';
   const isPlayerCrew = Boolean(p.gangId && npc.gangId === p.gangId);

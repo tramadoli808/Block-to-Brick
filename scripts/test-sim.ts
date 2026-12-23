@@ -53,6 +53,7 @@ import {
   getRankLabel,
   getSetTransferRelation,
   hydrateGangPolitics,
+  mergeFactions,
   promoteSuccessorFromMembers,
   setPairTreaty,
 } from '../src/game/gangPolitics';
@@ -120,6 +121,17 @@ import { nameFromHeritage } from '../src/game/heritage';
 import { buildTrialFromCrimes, getCellmateNpc, hasPrisonShank, recordPlayerCrime } from '../src/game/prisonAndCourt';
 import { launderCash, practiceSkill, quashFugitiveWarrant, scrubOpenCrimes, treatCondition } from '../src/game/lifeSim';
 import { bodyActionState, computeStrength, trainMuscleState } from '../src/game/bodyAndEncounters';
+import {
+  getEligibleHeirs,
+  isBiologicalKin,
+  playerEntityId,
+  repairLineageState,
+} from '../src/game/lineage';
+import { ensureHoodCultureFields, useFromDrugStash } from '../src/game/hoodCulture';
+import { tickWeaponCoolingAndStashes } from '../src/game/economy';
+import { policeAndPrisonPlugin } from '../src/game/plugins';
+import { tickPregnancies } from '../src/game/pregnancy';
+import { getRelationshipActionRule } from '../src/game/engine';
 import type { PendingEvent } from '../src/game/types';
 
 function test(name: string, fn: () => void): void {
@@ -2240,6 +2252,290 @@ test('22-weapon catalog, weapon sharing/cooling, gang stash, Pod B contraband & 
   assert.equal(h2.ok, true);
   const h3 = executePodHustle(h2.state, 'hold_gang_pack');
   assert.equal(h3.ok, true);
+});
+
+// 24. Heir & Lineage Overhaul + 7 Systemic Safeguards
+test('heir succession, lineage restoration, incest block, Jr. rank safeguard, asset transfer, and systemic edge fixes', () => {
+  // 1) Co-parent outside 'family' (e.g. Shop Contact coworker) births player's kid -> death -> heir takeover
+  let s = createNewGameState(919191);
+  s.player.name = 'Dante Cole';
+  s.player.gender = 'man';
+  s.player.ageYears = 24;
+  s.player.cash = 10000;
+  s.player.bank = 500000;
+
+  // Buy a store/commercial property & a better mansion/suburb residence + car so estate transfer is tested
+  const openShop = s.tiles.find(
+    (t) => !t.isRoad && !t.isWater && t.owner !== 'player' && (t.poiType === 'corner' || t.poiType === 'liquor' || t.zone === 'commercial')
+  );
+  assert.ok(openShop);
+  s = buyPropertyAction(s, openShop);
+  s.tiles.find((t) => t.id === openShop.id)!.turfOwnerId = s.gangs[0].id;
+
+  const mansionTile = s.tiles.find(
+    (t) =>
+      !t.isRoad &&
+      !t.isWater &&
+      t.owner !== 'player' &&
+      t.id !== openShop.id &&
+      t.id !== s.player.homeTileId &&
+      (t.poiType === 'mansion' || t.poiType === 'home' || t.zone === 'suburbs')
+  );
+  assert.ok(mansionTile);
+  s = buyPropertyAction(s, mansionTile);
+  assert.equal(s.properties.length, 2, 'Expected both test properties to be purchased');
+  s.player.homeTileId = mansionTile.id;
+
+  s = buyVehicle(s, VEHICLE_CATALOG[0].id).state;
+  const boughtVeh = s.player.vehicles[0];
+  assert.ok(boughtVeh);
+  boughtVeh.hot = true;
+
+  // Put dead player as Shot Caller & give them Jr. child with identical name prefix check
+  const pGang = s.gangs[0];
+  s.player.gangId = pGang.id;
+  s.player.streetRankIndex = 5;
+  pGang.leaderName = s.player.name;
+
+  // Music releases, beefs & drug tolerance must reset on heir takeover
+  ensureHoodCultureFields(s);
+  s.player.musicReleases = [
+    {
+      id: 'rel_1',
+      title: 'Block Anthem',
+      format: 'single',
+      quality: 80,
+      buzz: 75,
+      monthsLeft: 4,
+      monthlyBase: 200,
+      totalEarned: 200,
+      releasedTurn: 1,
+    },
+  ];
+  s.player.musicBeefs = [
+    {
+      id: 'mb_1',
+      artistName: 'Opp Camp',
+      gangId: s.gangs[1].id,
+      intensity: 2,
+      startedTurn: 1,
+      tracksDropped: 1,
+    },
+  ];
+  s.player.drugTolerance = 65;
+
+  // Coworker Shop Contact becomes co-parent of player's two children (including same-name heir)
+  const bioMom = createNpc(
+    'npc_shop_mom',
+    'Shop Contact',
+    'coworker',
+    null,
+    openShop.id,
+    23,
+    68,
+    createRng(11),
+    {
+      name: 'Tasha Brooks',
+      gender: 'woman',
+      romance: 55,
+      affairWithPlayer: true,
+      alive: true,
+    }
+  );
+  s.npcs.push(bioMom);
+
+  // Trigger pregnancy + fast-forward to birth via tickPregnancies so parentNpcId/motherNpcId/fatherNpcId stamp cleanly
+  s.pregnancies = s.pregnancies ?? [];
+  s.pregnancies.push({
+    id: 'preg_test_1',
+    carrier: 'npc',
+    motherNpcId: bioMom.id,
+    fatherNpcId: playerEntityId(s.player.timelineGen),
+    partnerName: bioMom.name,
+    conceivedTurn: s.turn - 8,
+    monthsElapsed: 8,
+    discoveryMonth: 2,
+    discovered: true,
+    status: 'accepted',
+    wasAffair: true,
+    abortionAsked: false,
+  });
+  tickPregnancies(s, createRng(77), createNpc, () => {}, () => {});
+
+  const bornHeir = s.npcs.find((n) => n.isChild && n.motherNpcId === bioMom.id)!;
+  assert.ok(bornHeir, 'Newborn must stamp bioMom.id into motherNpcId');
+  // Rename born child to exact same name as parent to verify Jr. Shot Caller collision fix!
+  bornHeir.name = s.player.name;
+  bornHeir.age = 4;
+  bornHeir.gangId = pGang.id;
+  bornHeir.crewRank = 2;
+
+  // Add a second child (2 years old) from same parents to check sibling transition
+  const siblingKid = createNpc(
+    'npc_sib_kid',
+    'Your Kid',
+    'family',
+    null,
+    mansionTile.id,
+    2,
+    60,
+    createRng(12),
+    {
+      name: 'Maya Cole',
+      gender: 'woman',
+      isChild: true,
+      alive: true,
+      motherNpcId: bioMom.id,
+      fatherNpcId: playerEntityId(s.player.timelineGen),
+      parentNpcId: bioMom.id,
+      otherParentNpcId: playerEntityId(s.player.timelineGen),
+    }
+  );
+  s.npcs.push(siblingKid);
+
+  // Eligible heirs must prioritize kids over Gen-1 parents and homies
+  s.player.dead = true;
+  s.player.causeOfDeath = 'Rival ambush';
+  const eligible = getEligibleHeirs(s);
+  assert.ok(eligible.length >= 2);
+  assert.equal(eligible[0].tier, 'child', 'Kids must be listed first among eligible heirs');
+  assert.equal(eligible[0].ageJump, 14, '4-year-old heir requires +14 year time-skip to 18');
+  assert.ok(eligible[0].parentsPreview?.includes('Tasha Brooks'), 'Death screen preview should show co-parent name');
+
+  // Homie fallback only triggers when zero kids & zero living family remain
+  const emptyFamState = cloneGameState(s);
+  for (const n of emptyFamState.npcs) {
+    if (n.group === 'family' || n.isChild || n.motherNpcId === bioMom.id) n.alive = false;
+  }
+  const homieFallback = getEligibleHeirs(emptyFamState);
+  assert.ok(homieFallback.length > 0 && homieFallback.every((h) => h.tier === 'homie'), 'Homies should appear as fallback when no kids/family exist');
+
+  // Execute heir takeover
+  const yearBefore = s.timeline_year;
+  const gen1MomAgeBefore = s.npcs.find((n) => n.group === 'family' && /mom|mother/i.test(n.role))?.age ?? 45;
+  const afterHeir = continueAsHeir(s, bornHeir.id);
+
+  assert.equal(afterHeir.player.ageYears, 18, 'Under-18 heir must start at age 18');
+  assert.equal(afterHeir.timeline_year, yearBefore + 14, 'Timeline year must advance by ageJump (14 yrs)');
+  assert.equal(afterHeir.player.bioMotherId, bioMom.id, 'Canon bioMotherId must be preserved on heir');
+
+  // Canon mom (who was 'coworker' Shop Contact with romance:55 & affairWithPlayer:true) must be restored into 'family' & Mother with 0 romance!
+  const restoredMom = afterHeir.npcs.find((n) => n.id === bioMom.id)!;
+  assert.equal(restoredMom.group, 'family', 'Canon bio mom must move into family group');
+  assert.equal(restoredMom.role, 'Mother', 'Canon bio mom must receive Mother role');
+  assert.equal(restoredMom.romance, 0, 'Canon bio mom romance must be scrubbed to 0');
+  assert.equal(restoredMom.affairWithPlayer, false, 'Canon bio mom affair flag must be cleared');
+  assert.equal(restoredMom.age, 23 + 14, 'Surviving NPC must age by exact ageJump');
+  assert.equal(isBiologicalKin(afterHeir, restoredMom), true);
+  assert.equal(getRelationshipActionRule(afterHeir, restoredMom, 'flirt').visible, false, 'Flirt must never be visible for Mother');
+  assert.equal(getRelationshipActionRule(afterHeir, restoredMom, 'date').visible, false, 'Date must never be visible for Mother');
+  assert.equal(getRelationshipActionRule(afterHeir, restoredMom, 'make_love').visible, false, 'Intimate must never be visible for Mother');
+
+  // Second child must become Younger Sister with isChild === false
+  const convertedSib = afterHeir.npcs.find((n) => n.id === siblingKid.id)!;
+  assert.equal(convertedSib.isChild, false, 'Previous generation sibling must clear isChild flag');
+  assert.equal(convertedSib.role, 'Younger Sister');
+  assert.equal(convertedSib.age, 2 + 14);
+  assert.equal(getRelationshipActionRule(afterHeir, convertedSib, 'flirt').visible, false, 'Sibling romance must remain blocked');
+
+  // Gen-1 grandma aged cleanly
+  const grandma = afterHeir.npcs.find((n) => n.group === 'family' && /grandma/i.test(n.role));
+  if (grandma) {
+    assert.equal(grandma.age, gen1MomAgeBefore + 14, 'Gen-1 parent promoted to Grandma and aged cleanly');
+  }
+
+  // Properties, better home tile, clean vehicles transfer; music & tolerance reset; Jr. Shot Caller vacated
+  assert.equal(afterHeir.properties.length, 2, 'Properties must transfer to heir');
+  assert.equal(afterHeir.player.homeTileId, mansionTile.id, 'Heir must inherit best owned residence tile');
+  assert.equal(afterHeir.player.vehicles.length, 1, 'Vehicles must transfer to heir');
+  assert.equal(afterHeir.player.vehicles[0].hot, false, 'Inherited garage vehicles must have hot flags cleared');
+  assert.equal(afterHeir.player.musicReleases?.length ?? 0, 0, 'Personal music catalog resets for new heir');
+  assert.equal(afterHeir.player.musicBeefs?.length ?? 0, 0, 'Personal music beefs reset for new heir');
+  assert.equal(afterHeir.player.drugTolerance ?? 0, 0, 'Drug tolerance resets for new heir');
+  assert.equal(afterHeir.player.gangId, pGang.id, 'Heir keeps existing crew membership');
+  assert.equal(afterHeir.player.streetRankIndex, 2, 'Same-name heir must NOT auto-inherit Boss rank 5');
+  assert.notEqual(afterHeir.gangs[0].leaderName, afterHeir.player.name, 'Dead parent must vacate leaderName even when heir shares exact name');
+
+  // 2) Self-healing repairLineageState fixes legacy broken saves
+  const brokenSave = cloneGameState(afterHeir);
+  const brokenMom = brokenSave.npcs.find((n) => n.id === bioMom.id)!;
+  brokenMom.group = 'coworker';
+  brokenMom.role = 'Shop Contact';
+  brokenMom.romance = 62;
+  brokenMom.married = true;
+  brokenMom.affairWithPlayer = true;
+  brokenSave.player.partnerNpcId = brokenMom.id;
+  const brokenSib = brokenSave.npcs.find((n) => n.id === siblingKid.id)!;
+  brokenSib.isChild = true;
+  repairLineageState(brokenSave);
+  assert.equal(brokenMom.group, 'family', 'repairLineageState heals non-family bio mom');
+  assert.equal(brokenMom.role, 'Mother');
+  assert.equal(brokenMom.romance, 0);
+  assert.equal(brokenMom.married, false);
+  assert.equal(brokenSave.player.partnerNpcId, null);
+  assert.equal(brokenSib.isChild, false, 'repairLineageState heals stale sibling isChild flag');
+
+  // 3) Systemic fix: mergeFactions preserves player property owner
+  const gA = afterHeir.gangs[0];
+  const gB = afterHeir.gangs[1];
+  const playerShop = afterHeir.tiles.find((t) => t.id === openShop.id)!;
+  playerShop.turfOwnerId = gB.id;
+  playerShop.gangId = gB.id;
+  playerShop.owner = 'player';
+  mergeFactions(afterHeir, gA, gB, createRng(5), () => {}, () => {}, 'test merge');
+  assert.equal(playerShop.owner, 'player', 'mergeFactions must NEVER overwrite player property ownership');
+  assert.equal(playerShop.turfOwnerId, gA.id);
+
+  // 4) Systemic fix: weapon confiscation when NPC is jailed & reclaim on death
+  const gunBuy = buyWeapon(afterHeir, 'pistol9');
+  assert.equal(gunBuy.ok, true);
+  let wTest = gunBuy.state;
+  const wId = wTest.player.weapons[0].id;
+  const holder = wTest.npcs.find((n) => n.alive && !n.inPrison && n.age >= 18 && n.group === 'homie')!;
+  holder.bond = 65;
+  holder.grudge = 'none';
+  wTest = giveOrLendWeaponToNpc(wTest, wId, holder.id, 'cool').state;
+  const jailedHolder = wTest.npcs.find((n) => n.id === holder.id)!;
+  jailedHolder.inPrison = true;
+  tickWeaponCoolingAndStashes(wTest, createRng(5), () => {});
+  assert.equal(jailedHolder.heldWeapons?.length ?? 0, 0, 'Jailed NPC cooling/held weapon must be confiscated or cleared');
+
+  // 5) Systemic fix: fatal stash OD records graveyard entry
+  const odState = createNewGameState(12345);
+  ensureHoodCultureFields(odState);
+  odState.player.hp = 1;
+  odState.player.drugStash = { herb: 0, pills: 0, hard: 2 };
+  odState.player.drugTolerance = 90;
+  let finalOd = odState;
+  for (let i = 0; i < 6 && !finalOd.player.dead; i++) {
+    const r = useFromDrugStash(finalOd, 'hard');
+    if (r.ok) finalOd = r.state;
+    // reset per-turn cap for deterministic test check if still alive
+    if (finalOd.turnActions) delete finalOd.turnActions['drug:use'];
+  }
+  if (finalOd.player.dead) {
+    assert.ok(finalOd.graveyard.length >= 1, 'Fatal stash overdose must record a graveyard entry immediately');
+  }
+
+  // 6) Systemic fix: policeAndPrisonPlugin prunes forgotten low-bond podMet inmates on natural release
+  const relState = createNewGameState(765432);
+  const pr = createPrisonState(1, createRng(19), relState.player.gender);
+  relState.prison = pr;
+  relState.player.prisonMonths = 1;
+  ensurePodInmates(relState, pr, createRng(21), 4);
+  const forgetTarget = getPodInmates(relState)[0];
+  forgetTarget.bond = 2;
+  forgetTarget.romance = 0;
+  forgetTarget.grudge = 'none';
+  forgetTarget.grudgeScore = 0;
+  policeAndPrisonPlugin.onTurnTick?.({
+    state: relState,
+    rng: createRng(22),
+    addFeed: () => {},
+    addBanner: () => {},
+  });
+  assert.equal(relState.prison, null);
+  assert.equal(relState.npcs.some((n) => n.id === forgetTarget.id), false, 'Natural prison release must prune forgotten low-bond podMet faces');
 });
 
 console.log('\nAll simulation tests passed!');

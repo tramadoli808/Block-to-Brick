@@ -51,6 +51,7 @@ import { ambientAudio } from './game/ambientAudio';
 import { playSfx } from './game/audio';
 import { DEFAULT_RADIO_SETTINGS, radioEngine } from './game/radioEngine';
 import { applyCustomCityLabelsToState } from './game/cityGenerator';
+import { getNpcParentIds, playerEntityId, resolveEntityName } from './game/lineage';
 import {
   type CustomPacksBundle,
   buildPaletteFromColors,
@@ -357,18 +358,53 @@ export default function App() {
   const [studioDissGangId, setStudioDissGangId] = useState<string>('');
 
   const transitTimerRef = useRef<number | null>(null);
+  const saveTimerRef = useRef<number | null>(null);
+  const saveDirtyRef = useRef<boolean>(false);
   const stateRef = useRef<GameState>(state);
   stateRef.current = state;
 
-  // Auto-save single clean serializable state to localStorage
-  useEffect(() => {
+  const flushAutoSave = useCallback((target?: GameState) => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const st = target ?? stateRef.current;
     try {
-      const toSave: GameState = { ...state, lastSavedAt: state.lastSavedAt ?? new Date().toISOString() };
+      const toSave: GameState = { ...st, lastSavedAt: st.lastSavedAt ?? new Date().toISOString() };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(toSave));
+      saveDirtyRef.current = false;
     } catch {
       // ignore quota errors
     }
-  }, [state]);
+  }, []);
+
+  // Debounced auto-save to avoid synchronous JSON serialization stalls on every mobile tap
+  useEffect(() => {
+    saveDirtyRef.current = true;
+    if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = window.setTimeout(() => {
+      flushAutoSave(stateRef.current);
+    }, 450);
+  }, [state, flushAutoSave]);
+
+  // Always flush pending save when app backgrounds, page hides, or component unmounts
+  useEffect(() => {
+    const flushIfDirty = () => {
+      if (saveDirtyRef.current) flushAutoSave(stateRef.current);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flushIfDirty();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', flushIfDirty);
+    window.addEventListener('beforeunload', flushIfDirty);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', flushIfDirty);
+      window.removeEventListener('beforeunload', flushIfDirty);
+      flushIfDirty();
+    };
+  }, [flushAutoSave]);
 
   // Dismiss toast after brief delay
   useEffect(() => {
@@ -3653,9 +3689,13 @@ export default function App() {
                           </div>
                           <p className="truncate text-[10px] text-[#9896a3]">
                             {npc.role} · {npc.inPrison ? `County ${npc.prisonMonths}m` : npc.alive ? `${npc.age}y · ${npc.gender}` : 'Dead'}
-                            {npc.parentNpcId && (() => {
-                              const par = state.npcs.find((x) => x.id === npc.parentNpcId);
-                              return par ? ` · of ${par.name.split(' ')[0]}` : '';
+                            {(() => {
+                              const myId = playerEntityId(state.player.timelineGen);
+                              const parNames = getNpcParentIds(npc)
+                                .filter((id) => id !== myId)
+                                .map((id) => resolveEntityName(state, id))
+                                .filter((x): x is string => Boolean(x));
+                              return parNames.length > 0 ? ` · of ${parNames[0].split(' ')[0]}` : '';
                             })()}
                           </p>
                           <p className="mt-0.5 text-[10px] tabular-nums">
@@ -3746,20 +3786,17 @@ export default function App() {
                             {selectedNpc.role} · {selectedNpc.gender} ({nPr.subj}/{nPr.obj}) · {selectedNpc.traits.join(', ')} · age {selectedNpc.age}
                           </p>
                           {(() => {
-                            const parentA = selectedNpc.parentNpcId
-                              ? state.npcs.find((x) => x.id === selectedNpc.parentNpcId)
-                              : undefined;
-                            const parentB = selectedNpc.otherParentNpcId
-                              ? state.npcs.find((x) => x.id === selectedNpc.otherParentNpcId)
-                              : undefined;
-                            const npcKids = state.npcs.filter(
-                              (x) => !x.isChild && (x.parentNpcId === selectedNpc.id || x.otherParentNpcId === selectedNpc.id)
+                            const parentNames = getNpcParentIds(selectedNpc)
+                              .map((id) => resolveEntityName(state, id))
+                              .filter((x): x is string => Boolean(x));
+                            const npcKids = state.npcs.filter((x) =>
+                              getNpcParentIds(x).includes(selectedNpc.id)
                             );
-                            if (!parentA && npcKids.length === 0) return null;
+                            if (parentNames.length === 0 && npcKids.length === 0) return null;
                             return (
                               <p className="mt-0.5 text-[10px] text-[#8c8a96]">
-                                {parentA && `Parents: ${parentA.name}${parentB ? ` & ${parentB.name}` : ''}`}
-                                {parentA && npcKids.length > 0 ? ' · ' : ''}
+                                {parentNames.length > 0 && `Parents: ${parentNames.join(' & ')}`}
+                                {parentNames.length > 0 && npcKids.length > 0 ? ' · ' : ''}
                                 {npcKids.length > 0 && `Kids: ${npcKids.map((k) => `${k.name.split(' ')[0]} (${k.age}y)`).join(', ')}`}
                               </p>
                             );

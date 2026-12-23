@@ -404,6 +404,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
   useEffect(() => {
     let rafId = 0;
     let lastTime = performance.now();
+    let lastDrawAt = 0;
 
     const drawBox = (
       ctx: CanvasRenderingContext2D,
@@ -457,7 +458,25 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
     };
 
     const draw = (now: number) => {
-      const dt = Math.min(50, now - lastTime);
+      if (typeof document !== 'undefined' && document.hidden) {
+        rafId = requestAnimationFrame(draw);
+        return;
+      }
+      const isInteracting =
+        dragRef.current.active ||
+        pinchRef.current.active ||
+        camRef.current.easing;
+      const minInterval = isInteracting
+        ? 0
+        : settings.ambientTraffic === 'on'
+          ? 32
+          : 80;
+      if (minInterval > 0 && now - lastDrawAt < minInterval) {
+        rafId = requestAnimationFrame(draw);
+        return;
+      }
+      lastDrawAt = now;
+      const dt = Math.min(85, Math.max(0, now - lastTime));
       lastTime = now;
 
       const canvas = canvasRef.current;

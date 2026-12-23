@@ -930,7 +930,7 @@ export function foundPlayerGang(
   const prevOwnerId = anchorTile.turfOwnerId ?? anchorTile.gangId;
   anchorTile.turfOwnerId = newId;
   anchorTile.gangId = newId;
-  anchorTile.owner = newId;
+  if (anchorTile.owner !== 'player') anchorTile.owner = newId;
   anchorTile.hasGraffiti = true;
 
   const extraNbr = getNeighbors(next, anchorTile.col, anchorTile.row, true).find(
@@ -939,7 +939,7 @@ export function foundPlayerGang(
   if (extraNbr) {
     extraNbr.turfOwnerId = newId;
     extraNbr.gangId = newId;
-    extraNbr.owner = newId;
+    if (extraNbr.owner !== 'player') extraNbr.owner = newId;
     extraNbr.hasGraffiti = true;
   }
 
@@ -1123,7 +1123,7 @@ function triggerSplinterSet(
   for (const t of splitTiles) {
     t.turfOwnerId = newId;
     t.gangId = newId;
-    t.owner = newId;
+    if (t.owner !== 'player') t.owner = newId;
     t.hasGraffiti = true;
   }
 
@@ -1305,7 +1305,7 @@ function tryVacuumFillSpawn(
     for (const t of cluster) {
       t.turfOwnerId = newId;
       t.gangId = newId;
-      t.owner = newId;
+      if (t.owner !== 'player') t.owner = newId;
       t.hasGraffiti = true;
     }
 
@@ -1381,7 +1381,7 @@ export function mergeFactions(
   for (const t of absorbedTiles) {
     t.turfOwnerId = dominant.id;
     t.gangId = dominant.id;
-    t.owner = dominant.id;
+    if (t.owner !== 'player') t.owner = dominant.id;
   }
 
   dominant.treasury = (dominant.treasury ?? 0) + (absorbed.treasury ?? 0);

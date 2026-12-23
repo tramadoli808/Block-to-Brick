@@ -16,8 +16,9 @@ import {
 } from './heritage';
 import { recordDeath } from './legacy';
 import { addHealthCondition, getPrimaryCommittedPartner } from './lifeSim';
+import { isBiologicalKin } from './lineage';
 import { maybeStartPregnancy } from './pregnancy';
-import { damageActiveVehicle, damageCarryWeapon, getCarryWeapon, markActiveVehicleHot, markCarryWeaponHot, rollConflictLethality } from './economy';
+import { damageActiveVehicle, damageCarryWeapon, getCarryWeapon, markActiveVehicleHot, markCarryWeaponHot, reclaimOrDropNpcWeapons, rollConflictLethality } from './economy';
 import { eliminateGangLeader, getPairTreaty, getRankLabel, shiftPairRelation, syncGangLeadersFromNpcs } from './gangPolitics';
 import { createPrisonState, recordPlayerCrime } from './prisonAndCourt';
 import { canUseTurnAction, clamp, cloneGameState, createRng, formatDate, pick, pronouns, recordTurnAction, uid } from './utils';
@@ -150,8 +151,9 @@ function getBaseRelationshipActionRule(
   const isKid = npc.age < 15;
   const isMinor = npc.age < 18;
   const isStreetTeen = npc.age >= 15 && npc.age < 18;
-  const isPartner = npc.group === 'partner';
-  const isFamily = npc.group === 'family';
+    const isPartner = npc.group === 'partner';
+    const isFamily = npc.group === 'family';
+    const isKin = isBiologicalKin(state, npc);
 
   // Player locked in County Pod: in-person actions with pod inmates, phone/mail for outside contacts
   if (isJailed) {
@@ -167,11 +169,11 @@ function getBaseRelationshipActionRule(
         return { visible: true, enabled: ok, label: ok ? 'Chop It Up' : 'Talk (Done)', reason: ok ? undefined : 'Already talked this month' };
       }
       if (action === 'compliment') return { visible: true, enabled: true, label: 'Pass Props' };
-      if (action === 'flirt' && !isFamily && !isMinor) {
+      if (action === 'flirt' && !isKin && !isMinor) {
         const ok = canUseTurnAction(state, `prison:romance:${npc.id}`, 1);
         return { visible: true, enabled: ok, label: ok ? 'Flirt (Yard)' : 'Flirt (Done)', reason: ok ? undefined : 'Already made a move this month' };
       }
-      if (action === 'make_love' && !isFamily && !isMinor) {
+      if (action === 'make_love' && !isKin && !isMinor) {
         const okRom = canUseTurnAction(state, `prison:romance:${npc.id}`, 1);
         return {
           visible: true,
@@ -180,7 +182,7 @@ function getBaseRelationshipActionRule(
           reason: npc.romance < 35 ? 'Need 35 romance' : !okRom ? 'Already spent time this month' : undefined,
         };
       }
-      if (action === 'propose' && !isFamily && !isMinor && !npc.engaged && !npc.married) {
+      if (action === 'propose' && !isKin && !isMinor && !npc.engaged && !npc.married) {
         return {
           visible: true,
           enabled: npc.romance >= 70,
@@ -307,21 +309,21 @@ function getBaseRelationshipActionRule(
     return { visible: false, enabled: false };
   }
 
-  // Romance state gates (strictly 18+)
+  // Romance state gates (strictly 18+ and never biological kin)
   if (action === 'flirt' || action === 'date') {
-    if (isFamily) return { visible: false, enabled: false };
+    if (isKin) return { visible: false, enabled: false };
     return { visible: true, enabled: action !== 'date' || p.cash >= 0, label: baseLabel };
   }
   if (action === 'make_love') {
-    if (isFamily) return { visible: false, enabled: false };
+    if (isKin) return { visible: false, enabled: false };
     return { visible: true, enabled: npc.romance >= 35, label: baseLabel, reason: npc.romance < 35 ? 'Need 35 romance' : undefined };
   }
   if (action === 'propose') {
-    if (isFamily || npc.engaged || npc.married) return { visible: false, enabled: false };
+    if (isKin || npc.engaged || npc.married) return { visible: false, enabled: false };
     return { visible: true, enabled: npc.romance >= 70, label: baseLabel, reason: npc.romance < 70 ? 'Need 70 romance' : undefined };
   }
   if (action === 'marry') {
-    if (!npc.engaged || npc.married) return { visible: false, enabled: false };
+    if (isKin || !npc.engaged || npc.married) return { visible: false, enabled: false };
     const alreadyMarried = state.npcs.some((x) => x.alive && x.married && x.id !== npc.id);
     if (alreadyMarried) return { visible: true, enabled: false, label: 'Marry', reason: 'Divorce current spouse first' };
     return { visible: true, enabled: true, label: 'Marry' };
@@ -798,7 +800,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       break;
     }
     case 'flirt': {
-      if (npc.group === 'family') return prev;
+      if (isBiologicalKin(next, npc)) return prev;
       const committed = getPrimaryCommittedPartner(next);
       npc.romance = clamp(npc.romance + 16, 0, 100);
       if (committed && committed.id !== npc.id) {
@@ -816,7 +818,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       break;
     }
     case 'date': {
-      if (npc.group === 'family') return prev;
+      if (isBiologicalKin(next, npc)) return prev;
       const committed = getPrimaryCommittedPartner(next);
       const pay = Math.min(p.cash, 45);
       p.cash -= pay;
@@ -829,6 +831,9 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
         if (npc.romance >= 40) npc.group = 'partner';
         deltas.push({ label: 'affair secret', tone: 'heat' });
       } else if (npc.romance >= 40) {
+        for (const x of next.npcs) {
+          if (x.id !== npc.id && x.group === 'partner' && !x.married && !x.engaged) x.group = 'homie';
+        }
         npc.group = 'partner';
         p.partnerNpcId = npc.id;
       }
@@ -838,7 +843,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       break;
     }
     case 'make_love': {
-      if (npc.group === 'family' || npc.romance < 35) return prev;
+      if (isBiologicalKin(next, npc) || npc.romance < 35) return prev;
       const committed = getPrimaryCommittedPartner(next);
       npc.romance = clamp(npc.romance + 15, 0, 100);
       p.stress = clamp(p.stress - 24, 0, 100);
@@ -860,10 +865,13 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       break;
     }
     case 'propose': {
-      if (npc.group === 'family' || npc.romance < 70) return prev;
+      if (isBiologicalKin(next, npc) || npc.romance < 70) return prev;
       const committed = getPrimaryCommittedPartner(next);
       if (committed && committed.id !== npc.id) {
         committed.suspicion = clamp((committed.suspicion ?? 0) + 35, 0, 100);
+      }
+      for (const x of next.npcs) {
+        if (x.id !== npc.id && x.group === 'partner' && !x.married && !x.engaged) x.group = 'homie';
       }
       npc.engaged = true;
       npc.affairWithPlayer = false;
@@ -875,9 +883,12 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       break;
     }
     case 'marry': {
-      if (!npc.engaged || npc.married) return prev;
+      if (isBiologicalKin(next, npc) || !npc.engaged || npc.married) return prev;
       const cost = Math.min(p.cash, 180);
       p.cash -= cost;
+      for (const x of next.npcs) {
+        if (x.id !== npc.id && x.group === 'partner' && !x.married && !x.engaged) x.group = 'homie';
+      }
       npc.married = true;
       npc.engaged = false;
       npc.affairWithPlayer = false;
@@ -996,7 +1007,11 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
         npc.prisonMonths = 0;
         npc.married = false;
         npc.engaged = false;
+        npc.affairWithPlayer = false;
+        npc.cheatedOnPlayer = false;
+        npc.suspicion = 0;
         if (p.partnerNpcId === npc.id) p.partnerNpcId = null;
+        reclaimOrDropNpcWeapons(next, npc, 'death_hostile');
         if (next.prison?.podNpcIds) {
           next.prison.podNpcIds = next.prison.podNpcIds.filter((id) => id !== npc.id);
         }
@@ -1083,6 +1098,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       npc.inPrison = true;
       npc.prisonMonths = 4 + Math.floor(rng() * 6);
       upgradeGrudge(npc, 65);
+      reclaimOrDropNpcWeapons(next, npc, 'prison');
       title = `Set Up ${npc.name}`;
       body = `Tipped off the right plates outside ${spot}.`;
       quote = 'When I walk out of county, remember this.';
@@ -1142,7 +1158,11 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
         npc.hp = 0;
         npc.married = false;
         npc.engaged = false;
+        npc.affairWithPlayer = false;
+        npc.cheatedOnPlayer = false;
+        npc.suspicion = 0;
         if (p.partnerNpcId === npc.id) p.partnerNpcId = null;
+        reclaimOrDropNpcWeapons(next, npc, 'death_hostile');
         p.clout += 22;
         if (gang) {
           const elim = eliminateGangLeader(next, gang, npc, `Contract hit paid by ${p.name}.`);
@@ -1194,7 +1214,11 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       npc.hp = 0;
       npc.married = false;
       npc.engaged = false;
+      npc.affairWithPlayer = false;
+      npc.cheatedOnPlayer = false;
+      npc.suspicion = 0;
       if (p.partnerNpcId === npc.id) p.partnerNpcId = null;
+      reclaimOrDropNpcWeapons(next, npc, 'death_hostile');
       npc.grudge = 'blood';
       npc.grudgeScore = 100;
       p.kills += 1;
@@ -1374,6 +1398,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       npc.inPrison = true;
       npc.prisonMonths = 6 + Math.floor(rng() * 6);
       upgradeGrudge(npc, 80);
+      reclaimOrDropNpcWeapons(next, npc, 'prison');
       if (gang) {
         syncGangLeadersFromNpcs(next, gang, rng);
       }
@@ -1389,6 +1414,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
     }
     case 'cut_off':
       npc.cutOff = true;
+      reclaimOrDropNpcWeapons(next, npc, 'cut_off');
       title = `Cut Off ${npc.name}`;
       body = `Blocked ${pr.poss} number.`;
       deltas.push({ label: 'cut off', tone: 'neutral' });

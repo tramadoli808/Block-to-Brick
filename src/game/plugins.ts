@@ -265,6 +265,7 @@ export const policeAndPrisonPlugin: GamePlugin = {
     tickWeaponCoolingAndStashes(state, rng, addFeed);
 
     // NPC prison release countdown
+    const forgottenPodIds = new Set<string>();
     for (const npc of state.npcs) {
       if (npc.alive && npc.inPrison) {
         npc.prisonMonths -= 1;
@@ -282,6 +283,18 @@ export const policeAndPrisonPlugin: GamePlugin = {
           }
           if (wasCellmate && state.prison) {
             state.prison.cellmateNpcId = undefined;
+          }
+          if (
+            npc.podMet &&
+            !wasCellmate &&
+            !remembered &&
+            !npc.isChild &&
+            npc.group !== 'family' &&
+            npc.group !== 'partner' &&
+            !npc.married &&
+            !npc.engaged
+          ) {
+            forgottenPodIds.add(npc.id);
           }
           addFeed({
             category: 'law',
@@ -308,11 +321,14 @@ export const policeAndPrisonPlugin: GamePlugin = {
           });
           if (npc.grudge === 'blood') {
             addBanner({ title: 'Nemesis Released', detail: `${npc.name} is out with a Blood grudge.`, tone: 'brick' });
-          } else if (wasCellmate) {
+          } else if (wasCellmate && remembered) {
             addBanner({ title: 'Cellmate Walked Out', detail: `${npc.name} is free outside now.`, tone: 'blue' });
           }
         }
       }
+    }
+    if (forgottenPodIds.size > 0) {
+      state.npcs = state.npcs.filter((n) => !forgottenPodIds.has(n.id));
     }
 
     // Active player county sentence

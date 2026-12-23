@@ -95,6 +95,7 @@ import {
   randomQuote,
   upgradeGrudge,
 } from './heritage';
+import { stampInitialFamilyLineage } from './lineage';
 import {
   borrowWeaponFromNpc,
   buyVehicle,
@@ -729,6 +730,7 @@ export function createNewGameState(
   };
   const seeded = seedAllGangNpcs(initial, createNpc, 3);
   ensureHoodCultureFields(seeded);
+  stampInitialFamilyLineage(seeded);
   return hydrateGangPolitics(seeded, rng);
 }
 
@@ -2486,6 +2488,7 @@ export function resolveEventChoiceState(prev: GameState, choiceId: string): Game
           heritage: p.heritage,
           skinTone: p.skinTone,
           isSecretBio: true,
+          motherNpcId: p.bioMotherId ?? undefined,
         });
         next.npcs.unshift(bio);
         body = `Booked the clinic kit immediately. Full ancestry unlocked—matched with ${bio.name}.`;
@@ -2693,7 +2696,8 @@ export function resolveEventChoiceState(prev: GameState, choiceId: string): Game
   }
 
   p.peakCash = Math.max(p.peakCash, p.cash + p.bank);
-  if (p.hp <= 0) {
+  if (p.hp <= 0 || p.dead) {
+    p.hp = 0;
     p.dead = true;
     if (!p.causeOfDeath) p.causeOfDeath = `Succumbed during ${evt.title}`;
     recordDeath(next);
