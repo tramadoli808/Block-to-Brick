@@ -460,7 +460,7 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
     }
 
     // Optional gold chain
-    if (goldChain && !inPrison && !dead) {
+    if (goldChain && age >= 15 && !inPrison && !dead) {
       px(17, 33, 2, 3, '#c8963e');
       px(29, 33, 2, 3, '#c8963e');
       px(19, 36, 10, 2, '#d6a754');
@@ -1009,14 +1009,14 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
     px(22, 23, 4, 1, sDeep);
 
     // Optional minimal neck/cheek street tattoo
-    if (tattoo && !dead) {
+    if (tattoo && age >= 16 && !dead) {
       px(21, 30, 2, 3, '#222b38');
       px(22, 31, 2, 1, '#2b384a');
       px(17, 23, 1, 2, '#1f2836');
     }
 
-    // Facial Hair — strictly NEVER render on women
-    if (gender !== 'woman') {
+    // Facial Hair — strictly NEVER render on women or minors under 16
+    if (gender !== 'woman' && age >= 16) {
       if (facialHair === 'stubble') {
         px(17, 26, 14, 3, sDeep);
         px(18, 28, 12, 1, fHairCol);

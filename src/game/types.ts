@@ -670,6 +670,8 @@ export interface Npc {
   cutOff: boolean;
   isSecretBio: boolean;
   isChild: boolean;
+  parentNpcId?: string;
+  otherParentNpcId?: string;
   suspicion?: number; // 0..100 infidelity suspicion on committed partner
   affairWithPlayer?: boolean;
   cheatedOnPlayer?: boolean;
@@ -739,6 +741,14 @@ export interface PregnancyRecord {
   abortionAsked: boolean;
   childSupportOnBirth?: boolean;
   partnerReaction?: 'supportive' | 'hurt' | 'furious' | 'distant';
+}
+
+export interface WorldNpcPregnancy {
+  id: string;
+  motherNpcId?: string | null;
+  fatherNpcId?: string | null;
+  monthsElapsed: number;
+  announced?: boolean;
 }
 
 export interface PropertyRecord {
@@ -1050,6 +1060,7 @@ export interface GameState {
   gangPoliticsLog?: GangPoliticsEvent[];
   npcs: Npc[];
   pregnancies?: PregnancyRecord[];
+  worldPregnancies?: WorldNpcPregnancy[];
   properties: PropertyRecord[];
   rackets?: RacketRecord[];
   player: PlayerState;

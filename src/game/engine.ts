@@ -66,7 +66,7 @@ import {
   tickMusicCatalogMonthly,
   tickNpcSpiralsMonthly,
 } from './hoodCulture';
-import { resolvePregnancyEvent, tickPregnancies } from './pregnancy';
+import { resolvePregnancyEvent, tickPregnancies, tickWorldNpcPregnancies } from './pregnancy';
 import { ALL_PLUGINS, isPluginActive, runTurnPlugins } from './plugins';
 import { tickNpcMortality, tickPlayerLethalRisks } from './mortality';
 import { resolveWorldDramaChoice, seedAllGangNpcs, setGangTreaty, tickLivingGangWars } from './worldDrama';
@@ -357,12 +357,13 @@ export function createNpc(
       ? overrides.hairStyle
       : pick(validHairs, rng);
   const facialHair: FacialHair =
-    gender === 'man'
+    gender === 'man' && age >= 16
       ? (overrides.facialHair ?? (rng() < 0.45 ? pick(FACIAL_HAIRS, rng) : 'none'))
       : 'none';
   const earrings =
-    overrides.earrings ?? (gender === 'woman' ? rng() < 0.72 : gender === 'non-binary' ? rng() < 0.4 : rng() < 0.16);
-  const goldChain = overrides.goldChain ?? (gangId ? rng() < 0.22 : false);
+    overrides.earrings ?? (age < 6 ? false : gender === 'woman' ? rng() < 0.72 : gender === 'non-binary' ? rng() < 0.4 : rng() < 0.16);
+  const goldChain = overrides.goldChain ?? (age >= 15 && gangId ? rng() < 0.22 : false);
+  const effectiveGangId = age < 15 ? null : gangId;
 
   const traits: NpcTrait[] = [pick(NPC_TRAITS, rng)];
   if (rng() < 0.45) {
@@ -375,18 +376,18 @@ export function createNpc(
     nickname: overrides.nickname,
     role,
     group,
-    gangId,
-    crewRank: gangId ? 1 + Math.floor(rng() * 2) : 0,
+    gangId: effectiveGangId,
+    crewRank: effectiveGangId ? 1 + Math.floor(rng() * 2) : 0,
     skinTone: overrides.skinTone ?? genSkin,
     heritage,
     traits,
-    scars: overrides.scars ?? (group === 'rival' && rng() < 0.5 ? 1 : 0),
+    scars: overrides.scars ?? (age >= 15 && group === 'rival' && rng() < 0.5 ? 1 : 0),
     bruises: 0,
     bond,
     romance: 0,
     engaged: false,
-    grudge: overrides.grudge ?? (group === 'rival' ? 'tension' : 'none'),
-    grudgeScore: overrides.grudgeScore ?? (group === 'rival' ? 28 : 0),
+    grudge: age < 15 ? 'none' : overrides.grudge ?? (group === 'rival' ? 'tension' : 'none'),
+    grudgeScore: age < 15 ? 0 : overrides.grudgeScore ?? (group === 'rival' ? 28 : 0),
     alive: true,
     inPrison: false,
     prisonMonths: 0,
@@ -395,7 +396,7 @@ export function createNpc(
     rumor: pick(RUMOR_POOL, rng),
     age,
     shirtColor: group === 'family' ? '#293a32' : group === 'rival' ? '#382222' : group === 'coworker' ? '#222b38' : '#302e2a',
-    glasses: overrides.glasses ?? (group === 'coworker' || rng() < 0.16),
+    glasses: overrides.glasses ?? (age >= 6 && (group === 'coworker' || rng() < 0.16)),
     suit: overrides.suit ?? false,
     history: [{ turn: 1, date: 'Jan 2026', note: `Met around ${role}.` }],
     lastSeenTurn: 1,
@@ -403,7 +404,7 @@ export function createNpc(
     isSecretBio: false,
     isChild: false,
     ...overrides,
-    // Enforce gender invariants after spread so overrides can never put a beard on a woman
+    // Enforce gender & age invariants after spread so overrides can never put a beard on a woman or young child
     gender,
     hairStyle,
     hairColor: overrides.hairColor ?? pick(NATURAL_HAIR_COLORS, rng),
@@ -481,6 +482,62 @@ export function generateInitialNpcs(
       grudgeScore: 26,
     })
   );
+
+  // Seed existing children for other city residents (siblings, coworkers, homies, rivals)
+  const siblingParent = npcs.find(
+    (n) => n.group === 'family' && n.age >= 21 && /(sister|brother|sibling|cousin)/i.test(n.role)
+  );
+  const townParentPool = npcs.filter(
+    (n) => n.group !== 'family' && n.age >= 22 && n.age <= 44
+  );
+  const worldParents: Npc[] = [];
+  if (siblingParent) worldParents.push(siblingParent);
+  for (const cand of townParentPool) {
+    if (worldParents.length >= 2) break;
+    if (!worldParents.some((p) => p.id === cand.id) && (cand.id === 'npc_coworker_1' || cand.id === 'npc_crew_contact' || cand.id === 'npc_rival_1')) {
+      worldParents.push(cand);
+    }
+  }
+  worldParents.forEach((parent, idx) => {
+    const childGender: Gender = rng() < 0.48 ? 'woman' : rng() < 0.96 ? 'man' : 'non-binary';
+    const isSib = parent.group === 'family' && /(sister|brother|sibling)/i.test(parent.role);
+    const pFirst = parent.name.trim().split(/\s+/)[0];
+    const pLast = parent.name.trim().split(/\s+/).slice(-1)[0];
+    const role = isSib
+      ? childGender === 'woman'
+        ? 'Niece'
+        : childGender === 'man'
+          ? 'Nephew'
+          : "Sibling's Kid"
+      : `${pFirst}'s Kid`;
+    const kidAge = 2 + Math.floor(rng() * 9);
+    const kidBond = parent.group === 'family' ? clamp(Math.round(parent.bond * 0.72), 20, 70) : clamp(Math.round(parent.bond * 0.45), 4, 34);
+    npcs.push(
+      createNpc(
+        `npc_wkid_${idx + 1}`,
+        role,
+        parent.group === 'family' ? 'family' : 'homie',
+        null,
+        parent.tileId,
+        kidAge,
+        kidBond,
+        rng,
+        {
+          gender: childGender,
+          heritage: parent.heritage,
+          skinTone: parent.skinTone,
+          facialHair: 'none',
+          goldChain: false,
+          scars: 0,
+          grudge: 'none',
+          grudgeScore: 0,
+          isChild: false,
+          parentNpcId: parent.id,
+        },
+        pLast
+      )
+    );
+  });
 
   return npcs;
 }
@@ -567,6 +624,7 @@ export function createNewGameState(
     properties: [],
     rackets: [],
     pregnancies: [],
+    worldPregnancies: [],
     player: {
       name: look.name,
       gender: startGender,
@@ -2074,6 +2132,7 @@ export function advanceTurnState(prev: GameState): GameState {
     tickBodyRecovery(next, rng, addFeed);
     tickAgingBillsAndHealth(next, rng, addFeed, addBanner);
     tickPregnancies(next, rng, createNpc, addFeed, addBanner);
+    tickWorldNpcPregnancies(next, rng, createNpc, addFeed);
     tickMusicCatalogMonthly(next, rng, addFeed, addBanner);
     tickDrugTrapRiskMonthly(next, rng, addFeed, addBanner);
     tickNpcSpiralsMonthly(next, rng, addFeed, addBanner);

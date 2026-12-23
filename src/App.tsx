@@ -3653,6 +3653,10 @@ export default function App() {
                           </div>
                           <p className="truncate text-[10px] text-[#9896a3]">
                             {npc.role} · {npc.inPrison ? `County ${npc.prisonMonths}m` : npc.alive ? `${npc.age}y · ${npc.gender}` : 'Dead'}
+                            {npc.parentNpcId && (() => {
+                              const par = state.npcs.find((x) => x.id === npc.parentNpcId);
+                              return par ? ` · of ${par.name.split(' ')[0]}` : '';
+                            })()}
                           </p>
                           <p className="mt-0.5 text-[10px] tabular-nums">
                             <span className={npc.bond >= 0 ? 'text-[#4fb477]' : 'text-[#d96363]'}>Bond {npc.bond > 0 ? `+${npc.bond}` : npc.bond}</span>
@@ -3741,6 +3745,25 @@ export default function App() {
                           <p className="text-[11px] text-[#9896a3]">
                             {selectedNpc.role} · {selectedNpc.gender} ({nPr.subj}/{nPr.obj}) · {selectedNpc.traits.join(', ')} · age {selectedNpc.age}
                           </p>
+                          {(() => {
+                            const parentA = selectedNpc.parentNpcId
+                              ? state.npcs.find((x) => x.id === selectedNpc.parentNpcId)
+                              : undefined;
+                            const parentB = selectedNpc.otherParentNpcId
+                              ? state.npcs.find((x) => x.id === selectedNpc.otherParentNpcId)
+                              : undefined;
+                            const npcKids = state.npcs.filter(
+                              (x) => !x.isChild && (x.parentNpcId === selectedNpc.id || x.otherParentNpcId === selectedNpc.id)
+                            );
+                            if (!parentA && npcKids.length === 0) return null;
+                            return (
+                              <p className="mt-0.5 text-[10px] text-[#8c8a96]">
+                                {parentA && `Parents: ${parentA.name}${parentB ? ` & ${parentB.name}` : ''}`}
+                                {parentA && npcKids.length > 0 ? ' · ' : ''}
+                                {npcKids.length > 0 && `Kids: ${npcKids.map((k) => `${k.name.split(' ')[0]} (${k.age}y)`).join(', ')}`}
+                              </p>
+                            );
+                          })()}
                           <p className="mt-0.5 text-[10px] text-[#6c6a76]">
                             Grudge: {selectedNpc.grudge} ({selectedNpc.grudgeScore}/100) · HP {selectedNpc.hp}
                             {selectedNpc.inPrison ? ` · County (${selectedNpc.prisonMonths}m left)` : ''}

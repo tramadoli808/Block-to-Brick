@@ -708,7 +708,7 @@ export function rollAutoProgressionEvent(state: GameState, rng: () => number): P
   const livingFam = state.npcs.filter((n) => n.alive && !n.inPrison && !n.cutOff && n.group === 'family' && n.age >= 15);
   const adultFam = livingFam.filter((n) => n.age >= 18);
   const livingRivals = state.npcs.filter(
-    (n) => n.alive && !n.inPrison && !n.cutOff && (n.group === 'rival' || n.grudge === 'beef' || n.grudge === 'blood')
+    (n) => n.alive && !n.inPrison && !n.cutOff && n.age >= 15 && (n.group === 'rival' || n.grudge === 'beef' || n.grudge === 'blood')
   );
   const crewPeers = pGang
     ? state.npcs.filter((n) => n.alive && !n.inPrison && n.gangId === pGang.id && n.name !== p.name)
@@ -1126,7 +1126,7 @@ export function rollAutoProgressionEvent(state: GameState, rng: () => number): P
     /* ---------------- WHOLESOME / POSITIVE SLICE-OF-LIFE EVENTS ---------------- */
     const warmFam = livingFam.filter((n) => n.bond >= -5);
     const homies = state.npcs.filter(
-      (n) => n.alive && !n.inPrison && !n.cutOff && (n.group === 'homie' || (n.group === 'crew' && n.bond >= 0)) && n.bond >= 0
+      (n) => n.alive && !n.inPrison && !n.cutOff && n.age >= 15 && (n.group === 'homie' || (n.group === 'crew' && n.bond >= 0)) && n.bond >= 0
     );
 
     if (warmFam.length > 0) {

@@ -37,6 +37,7 @@ export function ensureLifeFields(state: GameState): void {
   if (p.nextPropDiscountPct === undefined) p.nextPropDiscountPct = 0;
   if (!Array.isArray(state.rackets)) state.rackets = [];
   if (!Array.isArray(state.pregnancies)) state.pregnancies = [];
+  if (!Array.isArray(state.worldPregnancies)) state.worldPregnancies = [];
   if (state.city.chaosScore === undefined) state.city.chaosScore = 14;
   if (state.city.activeCrisis === undefined) state.city.activeCrisis = null;
   if (!state.settings.crisisFrequency) state.settings.crisisFrequency = 'standard';
@@ -195,6 +196,25 @@ export function tickAgingBillsAndHealth(
             speakerId: npc.id,
             deltas: [{ label: 'age 18', tone: 'pos' }],
           });
+        }
+      } else if (npc.parentNpcId) {
+        if (npc.age === 1 && npc.role.endsWith("'s Baby")) {
+          npc.role = npc.role.replace(/'s Baby$/, "'s Kid");
+        } else if (npc.age === 15 && npc.role.endsWith("'s Kid")) {
+          npc.role = npc.role.replace(/'s Kid$/, "'s Teen");
+        } else if (npc.age === 18 && (npc.role.endsWith("'s Teen") || npc.role.endsWith("'s Kid"))) {
+          npc.role = 'Young Local';
+          if (npc.group === 'family' || npc.bond >= 25) {
+            addFeed({
+              category: 'social',
+              location: state.city.name,
+              title: `${npc.name} Turned 18`,
+              body: `Grew up right on the block—${npc.name} stepped into adulthood.`,
+              speakerName: npc.name,
+              speakerId: npc.id,
+              deltas: [{ label: 'age 18', tone: 'blue' }],
+            });
+          }
         }
       }
 

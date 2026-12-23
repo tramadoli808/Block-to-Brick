@@ -11,8 +11,9 @@ import type {
   PendingEvent,
   PregnancyRecord,
   StatDelta,
+  WorldNpcPregnancy,
 } from './types';
-import { clamp, uid } from './utils';
+import { clamp, pick, uid } from './utils';
 
 export const PREGNANCY_MONTHS = 9;
 export const MAX_KIDS_AND_PREGNANCIES = 4;
@@ -677,4 +678,229 @@ export function resolvePregnancyEvent(
   }
 
   return null;
+}
+
+const MAX_WORLD_NPC_PREGNANCIES = 2;
+const MAX_WORLD_MINOR_KIDS = 7;
+
+function isNonChildParentRoleEligible(npc: Npc): boolean {
+  if (!npc.alive || npc.inPrison || npc.cutOff || npc.isChild || npc.married || npc.engaged) return false;
+  if (npc.group === 'partner') return false;
+  if (/(mother|mom|mama|grandma|grandmother|aunty|aunt|grandpa|grandfather)/i.test(npc.role)) return false;
+  return true;
+}
+
+/**
+ * Autonomous NPC pregnancies & births across the city so other families,
+ * siblings, homies, coworkers, and rivals also have babies over time.
+ * Strictly isolated from player `pregnancies` and `isChild` dependents.
+ */
+export function tickWorldNpcPregnancies(
+  state: GameState,
+  rng: () => number,
+  createNpcFn: CreateNpcFn,
+  addFeed: (entry: Omit<FeedEntry, 'id' | 'turn' | 'month' | 'year'>) => void
+): void {
+  if (!Array.isArray(state.worldPregnancies)) state.worldPregnancies = [];
+  const p = state.player;
+  const survivors: WorldNpcPregnancy[] = [];
+
+  for (const wp of state.worldPregnancies) {
+    wp.monthsElapsed += 1;
+    const mother = wp.motherNpcId ? state.npcs.find((n) => n.id === wp.motherNpcId) : undefined;
+    const father = wp.fatherNpcId ? state.npcs.find((n) => n.id === wp.fatherNpcId) : undefined;
+    const primaryParent =
+      (mother && mother.alive ? mother : undefined) ??
+      (father && father.alive ? father : undefined);
+
+    if (!primaryParent || (wp.motherNpcId && (!mother || !mother.alive))) {
+      continue;
+    }
+
+    if (wp.monthsElapsed === 3 && !wp.announced) {
+      wp.announced = true;
+      if (primaryParent.group === 'family' || primaryParent.bond >= 20) {
+        addFeed({
+          category: 'social',
+          location: state.tiles.find((t) => t.id === primaryParent.tileId)?.label ?? state.city.name,
+          title:
+            primaryParent.gender === 'woman'
+              ? `${primaryParent.name} Is Expecting`
+              : `${primaryParent.name} Got One on the Way`,
+          body:
+            mother && father
+              ? `${mother.name} (${mother.role}) and ${father.name} shared news around the block that a baby is due in 6 months.`
+              : `${primaryParent.name} (${primaryParent.role}) told the circle a baby is on the way.`,
+          speakerName: primaryParent.name,
+          speakerId: primaryParent.id,
+          deltas: [{ label: 'baby on way', tone: 'blue' }],
+        });
+      }
+    }
+
+    if (wp.monthsElapsed >= PREGNANCY_MONTHS) {
+      const parentA = mother && mother.alive ? mother : primaryParent;
+      const parentB = father && father.alive && father.id !== parentA.id ? father : undefined;
+      const anchor =
+        parentA.group === 'family'
+          ? parentA
+          : parentB && parentB.group === 'family'
+            ? parentB
+            : parentA;
+      const coParent = anchor.id === parentA.id ? parentB : parentA;
+      const childGender: Gender = rng() < 0.48 ? 'woman' : rng() < 0.96 ? 'man' : 'non-binary';
+      const isSiblingParent =
+        anchor.group === 'family' && /(sister|brother|sibling)/i.test(anchor.role);
+      const anchorFirst = anchor.name.trim().split(/\s+/)[0];
+      const role = isSiblingParent
+        ? childGender === 'woman'
+          ? 'Niece'
+          : childGender === 'man'
+            ? 'Nephew'
+            : "Sibling's Baby"
+        : `${anchorFirst}'s Baby`;
+      const group: Npc['group'] = anchor.group === 'family' ? 'family' : 'homie';
+      const childHeritage = blendHeritage(anchor.heritage, coParent?.heritage);
+      const childSkin = coParent && rng() < 0.5 ? coParent.skinTone : anchor.skinTone;
+      const childSurname =
+        (coParent && coParent.gender === 'man' ? surnameOf(coParent.name) : undefined) ??
+        surnameOf(anchor.name);
+      const childBond =
+        group === 'family'
+          ? clamp(Math.round(anchor.bond * 0.7), 20, 72)
+          : clamp(Math.round(anchor.bond * 0.5), 4, 42);
+
+      const child = createNpcFn(
+        uid('wpkid'),
+        role,
+        group,
+        null,
+        anchor.tileId || p.homeTileId,
+        0,
+        childBond,
+        rng,
+        {
+          gender: childGender,
+          heritage: childHeritage,
+          skinTone: childSkin,
+          facialHair: 'none',
+          goldChain: false,
+          glasses: false,
+          scars: 0,
+          grudge: 'none',
+          grudgeScore: 0,
+          isChild: false,
+          parentNpcId: anchor.id,
+          otherParentNpcId: coParent?.id,
+        },
+        childSurname
+      );
+      child.history = [
+        {
+          turn: state.turn,
+          date: `${state.month}/${state.timeline_year}`,
+          note: `Born to ${anchor.name}${coParent ? ` & ${coParent.name}` : ''}.`,
+        },
+      ];
+      state.npcs.push(child);
+
+      anchor.history.unshift({
+        turn: state.turn,
+        date: `${state.month}/${state.timeline_year}`,
+        note: `Had a baby (${child.name}).`,
+      });
+      if (coParent) {
+        coParent.history.unshift({
+          turn: state.turn,
+          date: `${state.month}/${state.timeline_year}`,
+          note: `Had a baby (${child.name}) with ${anchor.name}.`,
+        });
+      }
+
+      addFeed({
+        category: group === 'family' ? 'milestone' : 'social',
+        location: state.tiles.find((t) => t.id === anchor.tileId)?.label ?? 'Mercy Hospital',
+        title: `${anchor.name} Had a Baby (${child.name})`,
+        body:
+          group === 'family'
+            ? `Family showed up at Mercy Hospital to meet ${child.name}, your new ${role.toLowerCase()}.`
+            : `${anchor.name}${coParent ? ` and ${coParent.name}` : ''} welcomed baby ${child.name} into ${state.city.name}.`,
+        speakerName: anchor.name,
+        speakerId: anchor.id,
+        deltas: [{ label: '+town baby', tone: group === 'family' ? 'pos' : 'blue' }],
+      });
+      continue;
+    }
+
+    survivors.push(wp);
+  }
+
+  state.worldPregnancies = survivors;
+
+  // Roll for a new autonomous city conception if below caps
+  const worldMinorCount = state.npcs.filter((n) => n.alive && !n.isChild && Boolean(n.parentNpcId) && n.age < 15).length;
+  if (state.worldPregnancies.length >= MAX_WORLD_NPC_PREGNANCIES || worldMinorCount >= MAX_WORLD_MINOR_KIDS) {
+    return;
+  }
+
+  if (rng() >= 0.055) return;
+
+  const activeMotherIds = new Set<string>([
+    ...(state.pregnancies ?? []).map((pr) => pr.motherNpcId).filter((x): x is string => Boolean(x)),
+    ...state.worldPregnancies.map((wp) => wp.motherNpcId).filter((x): x is string => Boolean(x)),
+  ]);
+  const activeFatherIds = new Set<string>([
+    ...(state.pregnancies ?? []).map((pr) => pr.fatherNpcId).filter((x): x is string => Boolean(x)),
+    ...state.worldPregnancies.map((wp) => wp.fatherNpcId).filter((x): x is string => Boolean(x)),
+  ]);
+
+  const countKidsOf = (npcId: string) =>
+    state.npcs.filter((n) => n.alive && !n.isChild && (n.parentNpcId === npcId || n.otherParentNpcId === npcId) && n.age < 15).length;
+
+  const eligibleWomen = state.npcs.filter(
+    (n) =>
+      isNonChildParentRoleEligible(n) &&
+      n.gender === 'woman' &&
+      n.age >= 19 &&
+      n.age <= 39 &&
+      !activeMotherIds.has(n.id) &&
+      countKidsOf(n.id) < 2
+  );
+  const eligibleMen = state.npcs.filter(
+    (n) =>
+      isNonChildParentRoleEligible(n) &&
+      n.gender === 'man' &&
+      n.age >= 20 &&
+      n.age <= 42 &&
+      !activeFatherIds.has(n.id) &&
+      countKidsOf(n.id) < 2
+  );
+
+  if (eligibleWomen.length > 0 && (eligibleMen.length === 0 || rng() < 0.72)) {
+    const mother = pick(eligibleWomen, rng);
+    const nonFamMen = eligibleMen.filter(
+      (m) => m.id !== mother.id && !(mother.group === 'family' && m.group === 'family')
+    );
+    const father = nonFamMen.length > 0 && rng() < 0.55 ? pick(nonFamMen, rng) : null;
+    state.worldPregnancies.push({
+      id: uid('wpreg'),
+      motherNpcId: mother.id,
+      fatherNpcId: father?.id ?? null,
+      monthsElapsed: 0,
+      announced: false,
+    });
+  } else if (eligibleMen.length > 0) {
+    const father = pick(eligibleMen, rng);
+    const nonFamWomen = eligibleWomen.filter(
+      (w) => w.id !== father.id && !(father.group === 'family' && w.group === 'family')
+    );
+    const mother = nonFamWomen.length > 0 && rng() < 0.45 ? pick(nonFamWomen, rng) : null;
+    state.worldPregnancies.push({
+      id: uid('wpreg'),
+      motherNpcId: mother?.id ?? null,
+      fatherNpcId: father.id,
+      monthsElapsed: 0,
+      announced: false,
+    });
+  }
 }

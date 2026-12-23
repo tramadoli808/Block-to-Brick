@@ -294,7 +294,7 @@ export function tickNpcMortality(
   // 5. Stray bullet / wrong-place-wrong-time during active blood wars
   if (bloodPairs.length > 0 && rng() < 0.018) {
     const bystanders = state.npcs.filter(
-      (n) => n.alive && !n.inPrison && n.age >= 14 && !n.cutOff
+      (n) => n.alive && !n.inPrison && n.age >= 15 && !n.cutOff
     );
     if (bystanders.length > 0) {
       const victim = pick(bystanders, rng);

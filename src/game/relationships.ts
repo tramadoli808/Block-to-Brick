@@ -671,7 +671,9 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
         body = `Told ${pr.obj} to keep ${pr.poss} head up inside County.`;
       } else if (npc.age < 18) {
         title = `Encouraged ${npc.name}`;
-        body = `Hype talk and proud parent energy made ${npc.name} smile big.`;
+        body = npc.isChild
+          ? `Hype talk and proud parent energy made ${npc.name} smile big.`
+          : `Kind words and big-cousin energy made ${npc.name} smile big.`;
       } else {
         title = `Gave ${npc.name} Props`;
         body = `Backed ${npc.name}'s name openly near ${spot}.`;
