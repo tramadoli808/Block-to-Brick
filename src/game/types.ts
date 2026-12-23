@@ -66,6 +66,8 @@ export type HairStyle =
   | 'pixie'
   | 'curly';
 export type FacialHair = 'none' | 'stubble' | 'goatee' | 'beard' | 'mustache';
+export type OutfitStyle = 'tee' | 'tank' | 'flannel' | 'bomber' | 'track' | 'hoodie';
+export type GangAccessory = 'none' | 'cap' | 'durag' | 'head_bandana' | 'neck_bandana';
 
 export type OriginType =
   | 'two-parent'
@@ -642,6 +644,8 @@ export interface Npc {
   rumor: string;
   age: number;
   shirtColor: string;
+  outfitStyle?: OutfitStyle;
+  gangAccessory?: GangAccessory;
   glasses: boolean;
   suit: boolean;
   history: NpcHistoryEntry[];
@@ -773,6 +777,9 @@ export interface GraveyardEntry {
   facialHair: FacialHair;
   earrings: boolean;
   bandanaColor: string | null;
+  shirtColor?: string;
+  outfitStyle?: OutfitStyle;
+  gangAccessory?: GangAccessory;
   scars: number;
   heritage: HeritageMixEntry[];
   timelineGen: number;
@@ -819,6 +826,8 @@ export interface PlayerState {
   tattoo?: boolean;
   glasses: boolean;
   shirtColor: string;
+  outfitStyle?: OutfitStyle;
+  gangAccessory?: GangAccessory;
   gangId: GangId | null;
   activeInitiation: ActiveInitiation | null;
   streetRankIndex: number;

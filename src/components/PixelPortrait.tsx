@@ -1,6 +1,49 @@
 import React, { useEffect, useRef } from 'react';
 import { getHairColorEntry } from '../game/data';
-import type { FacialHair, Gender, HairStyle } from '../game/types';
+import type { FacialHair, GangAccessory, Gender, HairStyle, OutfitStyle } from '../game/types';
+
+function hashStr(str: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+const DEFAULT_OUTFITS: OutfitStyle[] = ['tee', 'hoodie', 'bomber', 'flannel', 'track', 'tank'];
+
+function resolveOutfitStyle(
+  explicit: OutfitStyle | undefined,
+  seed: string,
+  age: number,
+  gender: Gender
+): OutfitStyle {
+  if (explicit) return explicit;
+  const h = hashStr(`${seed}:outfit`);
+  if (age >= 46) {
+    const olderPool: OutfitStyle[] = ['flannel', 'tee', 'bomber', 'hoodie', 'track'];
+    return olderPool[h % olderPool.length];
+  }
+  if (gender === 'woman' && h % 5 === 0) return 'tank';
+  return DEFAULT_OUTFITS[h % DEFAULT_OUTFITS.length];
+}
+
+function resolveGangAccessory(
+  explicit: GangAccessory | undefined,
+  bandanaColor: string | null,
+  seed: string
+): GangAccessory {
+  if (!bandanaColor) return 'none';
+  if (explicit) return explicit;
+  const roll = hashStr(`${seed}:gacc`) % 100;
+  // Grounded mix: mostly bare-head, cap, or durag so hairstyles & faces breathe
+  if (roll < 32) return 'none';
+  if (roll < 56) return 'cap';
+  if (roll < 74) return 'durag';
+  if (roll < 89) return 'neck_bandana';
+  return 'head_bandana';
+}
 
 function parseHex(hex: string): [number, number, number] {
   const clean = hex.startsWith('#') ? hex.slice(1) : '';
@@ -48,6 +91,8 @@ interface PixelPortraitProps {
   tattoo?: boolean;
   solitary?: boolean;
   shirtColor?: string;
+  outfitStyle?: OutfitStyle;
+  gangAccessory?: GangAccessory;
   dead?: boolean;
   size?: number;
   seed?: string;
@@ -73,6 +118,8 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
   tattoo = false,
   solitary = false,
   shirtColor = '#2d3240',
+  outfitStyle,
+  gangAccessory,
   dead = false,
   size = 64,
   seed = 'char',
@@ -95,23 +142,37 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
       ctx.fillRect(x, y, w, h);
     };
 
-    const hash = seed.split('').reduce((a, ch) => a + ch.charCodeAt(0), 0);
+    const hash = hashStr(seed);
+    const activeGang = Boolean(bandanaColor && !inPrison);
+    const effOutfit = resolveOutfitStyle(outfitStyle, seed, age, gender);
+    const effGangAcc = resolveGangAccessory(gangAccessory, activeGang ? bandanaColor : null, seed);
+    const wearingCap = activeGang && (effGangAcc === 'cap' || effGangAcc === 'durag');
+    const setAccent = activeGang && bandanaColor ? (dead ? '#56545f' : bandanaColor) : null;
 
-    // OLED frame & subtle atmospheric tint backdrop
+    // OLED frame & restrained gang backdrop tint (stronger when accessory is 'none')
     const bg = dead
       ? '#111114'
       : inPrison
         ? '#1b1512'
-        : bandanaColor
-          ? shiftHex(bandanaColor, -78)
+        : setAccent
+          ? effGangAcc === 'none'
+            ? shiftHex(setAccent, -62)
+            : shiftHex(setAccent, -88)
           : suit
             ? '#151922'
             : '#141419';
     px(0, 0, S, S, '#0a0a0c');
     px(1, 1, S - 2, S - 2, bg);
     if (!dead) {
-      px(2, 2, 10, 1, shiftHex(bg, 14));
-      px(2, 2, 1, 8, shiftHex(bg, 14));
+      const rim = setAccent && effGangAcc === 'none' ? shiftHex(setAccent, -30) : shiftHex(bg, 14);
+      px(2, 2, 12, 1, rim);
+      px(2, 2, 1, 10, rim);
+      if (setAccent && effGangAcc === 'none') {
+        // Clean corner frame stripe so affiliation reads effortlessly with zero headwear
+        px(44, 2, 2, 10, setAccent);
+        px(36, 2, 10, 2, setAccent);
+        px(2, 44, 2, 2, shiftHex(setAccent, -18));
+      }
     }
 
     const sMain = dead ? '#706e76' : skinTone;
@@ -227,7 +288,10 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
       }
     };
 
-    // Outfit / Torso (jumpsuit vs suit vs hoodie)
+    // Outfit / Torso (jumpsuit vs suit vs 6 streetwear silhouettes)
+    const sMainTop = dead ? '#706e76' : skinTone;
+    const sShadeTop = dead ? '#525058' : shiftHex(skinTone, -24);
+
     if (inPrison) {
       px(7, 36, 34, 12, '#c86a2b');
       px(10, 33, 28, 3, '#c86a2b');
@@ -241,36 +305,158 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
       px(7, 36, 34, 12, '#1c2029');
       px(10, 33, 28, 3, '#1c2029');
       px(19, 33, 10, 15, '#dad7cf');
-      px(22, 35, 4, 13, bandanaColor ?? '#4a7ba7');
-      px(23, 35, 2, 13, shiftHex(bandanaColor ?? '#4a7ba7', 16));
+      const tieCol = setAccent ?? '#4a7ba7';
+      px(22, 35, 4, 13, tieCol);
+      px(23, 35, 2, 13, shiftHex(tieCol, 16));
       px(15, 33, 4, 10, '#2a303d');
       px(29, 33, 4, 10, '#2a303d');
+      // Subtle pocket square when repping a gang
+      if (setAccent) {
+        px(31, 41, 3, 1, setAccent);
+        px(32, 40, 2, 1, shiftHex(setAccent, 24));
+      }
     } else {
       const top = dead ? '#2a2a30' : shirtColor;
+      const topHi = shiftHex(top, 16);
       const topShade = shiftHex(top, -22);
-      px(7, 36, 34, 12, top);
-      px(10, 33, 28, 3, top);
-      px(7, 39, 6, 9, topShade);
-      px(35, 39, 6, 9, topShade);
-      px(17, 33, 14, 3, shiftHex(top, 14));
-      px(19, 37, 1, 6, '#9896a3');
-      px(28, 37, 1, 6, '#9896a3');
+      const topDeep = shiftHex(top, -36);
+      const trim = setAccent ?? shiftHex(top, 26);
+
+      if (effOutfit === 'tee') {
+        // Heavyweight crewneck tee
+        px(7, 36, 34, 12, top);
+        px(10, 33, 28, 3, top);
+        px(7, 39, 6, 9, topShade);
+        px(35, 39, 6, 9, topShade);
+        // Clean rib-knit crew collar
+        px(17, 33, 14, 2, topDeep);
+        px(18, 35, 12, 2, topHi);
+        px(19, 34, 10, 2, sShadeTop);
+        px(20, 33, 8, 2, sMainTop);
+        // Small chest trim bar if repping a set
+        if (setAccent) {
+          px(29, 40, 4, 1, setAccent);
+          px(18, 36, 12, 1, shiftHex(setAccent, -8));
+        }
+      } else if (effOutfit === 'tank') {
+        // Sleeveless ribbed tank / jersey
+        px(7, 36, 34, 12, sMainTop);
+        px(10, 33, 28, 3, sMainTop);
+        px(7, 39, 4, 9, sShadeTop);
+        px(37, 39, 4, 9, sShadeTop);
+        // Tank straps & chest body
+        px(13, 33, 4, 6, top);
+        px(31, 33, 4, 6, top);
+        px(13, 38, 22, 10, top);
+        px(13, 39, 2, 9, topShade);
+        px(33, 39, 2, 9, topShade);
+        // Subtle vertical ribbing
+        px(19, 40, 1, 8, topShade);
+        px(24, 40, 1, 8, topShade);
+        px(29, 40, 1, 8, topShade);
+        // Scoop collar trim (gang accent when affiliated)
+        px(17, 37, 14, 1, trim);
+        px(13, 33, 1, 6, trim);
+        px(34, 33, 1, 6, trim);
+      } else if (effOutfit === 'flannel') {
+        // Open plaid button-up flannel over bone tee
+        const innerTee = dead ? '#4d4d55' : '#d8d4c8';
+        px(7, 36, 34, 12, top);
+        px(10, 33, 28, 3, top);
+        // Center white undershirt column
+        px(19, 34, 10, 14, innerTee);
+        px(19, 34, 10, 2, shiftHex(innerTee, -16));
+        // Subtle plaid grid across flannel wings
+        const plaidDark = topDeep;
+        const plaidCross = setAccent ? shiftHex(setAccent, -16) : shiftHex(top, 28);
+        for (const pxCol of [10, 14, 33, 37]) {
+          px(pxCol, 34, 1, 14, plaidDark);
+        }
+        for (const pyRow of [37, 42, 46]) {
+          px(7, pyRow, 12, 1, plaidCross);
+          px(29, pyRow, 12, 1, plaidCross);
+        }
+        // Folded open collar edges
+        px(16, 33, 3, 4, topHi);
+        px(29, 33, 3, 4, topHi);
+        px(7, 39, 5, 9, topShade);
+        px(36, 39, 5, 9, topShade);
+      } else if (effOutfit === 'bomber') {
+        // Cropped zip varsity / bomber jacket
+        const inner = dead ? '#3d3d45' : setAccent ? '#1a1c22' : '#c8c3b6';
+        px(7, 36, 34, 12, top);
+        px(10, 33, 28, 3, top);
+        px(7, 39, 6, 9, topShade);
+        px(35, 39, 6, 9, topShade);
+        // Subtle inner tee / zipper placket
+        px(22, 34, 4, 14, inner);
+        px(23, 34, 1, 14, '#7d808c');
+        px(24, 34, 1, 14, topDeep);
+        // Rib-knit collar with tasteful gang stripe
+        px(16, 33, 16, 3, topDeep);
+        px(16, 34, 16, 1, trim);
+        // Clean varsity cuff/chest patch accent
+        if (setAccent) {
+          px(29, 39, 4, 4, topDeep);
+          px(30, 40, 2, 2, setAccent);
+        }
+        // Shoulder sheen
+        px(11, 34, 5, 1, topHi);
+        px(32, 34, 5, 1, topHi);
+      } else if (effOutfit === 'track') {
+        // Retro zip track jacket / windbreaker with twin shoulder stripes
+        px(7, 36, 34, 12, top);
+        px(10, 33, 28, 3, top);
+        px(7, 39, 6, 9, topShade);
+        px(35, 39, 6, 9, topShade);
+        // Stand-up funnel collar
+        px(17, 32, 14, 3, topDeep);
+        px(17, 33, 14, 1, trim);
+        // Center zipper line
+        px(23, 35, 2, 13, topDeep);
+        px(23, 35, 1, 13, '#989ba6');
+        // Signature twin stripes down shoulders
+        const stripeCol = setAccent ?? '#d8d4c8';
+        px(10, 34, 2, 14, stripeCol);
+        px(13, 34, 1, 14, shiftHex(stripeCol, -20));
+        px(36, 34, 2, 14, stripeCol);
+        px(34, 34, 1, 14, shiftHex(stripeCol, -20));
+        // Diagonal chest piping
+        px(14, 41, 9, 1, topHi);
+        px(25, 41, 9, 1, topHi);
+      } else {
+        // Improved classic hoodie
+        px(7, 36, 34, 12, top);
+        px(10, 33, 28, 3, top);
+        px(7, 39, 6, 9, topShade);
+        px(35, 39, 6, 9, topShade);
+        px(16, 33, 16, 3, topHi);
+        px(18, 34, 12, 2, topDeep);
+        // Drawstrings with tasteful gang-colored aglets when affiliated
+        const cordCol = dead ? '#52525c' : '#a8a6b2';
+        px(19, 36, 1, 6, cordCol);
+        px(28, 36, 1, 6, cordCol);
+        if (setAccent) {
+          px(19, 41, 1, 2, setAccent);
+          px(28, 41, 1, 2, setAccent);
+        }
+      }
     }
 
     // Neck
     px(19, 29, 10, 6, sShade);
     px(20, 29, 8, 5, sMain);
 
-    // Optional neck bandana
-    if (bandanaColor && !inPrison) {
-      const bc = dead ? '#4d4a54' : bandanaColor;
-      px(16, 32, 16, 3, bc);
-      px(18, 35, 12, 2, bc);
-      px(21, 37, 6, 2, bc);
-      px(23, 39, 2, 1, bc);
-      px(18, 33, 2, 1, '#e8e6de');
-      px(26, 34, 2, 1, '#e8e6de');
-      px(22, 36, 2, 1, '#e8e6de');
+    // Optional refined neck bandana (compact collar flag, no bulky bib)
+    if (setAccent && effGangAcc === 'neck_bandana') {
+      px(17, 32, 14, 2, setAccent);
+      px(18, 32, 12, 1, shiftHex(setAccent, 18));
+      px(20, 34, 8, 2, setAccent);
+      px(22, 36, 4, 1, shiftHex(setAccent, -18));
+      px(23, 37, 2, 1, shiftHex(setAccent, -30));
+      // Small crisp paisley fleck
+      px(21, 33, 1, 1, '#ebe9e1');
+      px(26, 34, 1, 1, '#ebe9e1');
     }
 
     // Optional gold chain
@@ -286,7 +472,7 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
     const cuffCol = dead ? '#5b5862' : '#c9a959';
     const cuffHi = dead ? '#706c78' : '#f0d98c';
 
-    if (hairStyle === 'afro') {
+    if (hairStyle === 'afro' && !wearingCap) {
       hpx(10, 2, 28, 3, 'dark');
       hpx(7, 5, 34, 15, 'dark');
       hpx(5, 9, 38, 10, 'dark');
@@ -348,7 +534,7 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
       // Layered tips
       hpx(8, 32, 3, 2, 'dark');
       hpx(37, 32, 3, 2, 'dark');
-    } else if (hairStyle === 'ponytail') {
+    } else if (hairStyle === 'ponytail' && !wearingCap) {
       hpx(19, 1, 10, 5, 'dark');
       hpx(21, 1, 6, 2, 'mid');
       px(20, 5, 8, 2, cuffCol);
@@ -359,7 +545,7 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
       hpx(33, 18, 5, 7, 'deep');
       hpx(33, 7, 2, 11, 'mid');
       hpx(34, 9, 1, 6, 'hi');
-    } else if (hairStyle === 'puff') {
+    } else if (hairStyle === 'puff' && !wearingCap) {
       hpx(11, 1, 12, 10, 'dark');
       hpx(25, 1, 12, 10, 'dark');
       hpx(10, 3, 14, 6, 'dark');
@@ -371,7 +557,7 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
       // Twin ties
       px(17, 9, 4, 1, cuffCol);
       px(27, 9, 4, 1, cuffCol);
-    } else if (hairStyle === 'buns') {
+    } else if (hairStyle === 'buns' && !wearingCap) {
       hpx(10, 2, 9, 8, 'dark');
       hpx(9, 4, 11, 4, 'dark');
       hpx(29, 2, 9, 8, 'dark');
@@ -516,14 +702,16 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
       hpx(29, 10, 4, 3, 'fade');
       px(15, 13, 2, 2, sShade);
       px(31, 13, 2, 2, sShade);
-      // Center crest spikes
-      hpx(19, 4, 10, 9, 'dark');
-      hpx(20, 1, 8, 4, 'dark');
-      hpx(22, 0, 4, 2, 'hi');
-      hpx(20, 3, 3, 2, 'mid');
-      hpx(25, 3, 3, 2, 'mid');
-      hpx(21, 7, 6, 2, 'mid');
-      hpx(19, 11, 10, 1, 'deep');
+      // Center crest spikes (skip tall spikes when wearing a cap)
+      if (!wearingCap) {
+        hpx(19, 4, 10, 9, 'dark');
+        hpx(20, 1, 8, 4, 'dark');
+        hpx(22, 0, 4, 2, 'hi');
+        hpx(20, 3, 3, 2, 'mid');
+        hpx(25, 3, 3, 2, 'mid');
+        hpx(21, 7, 6, 2, 'mid');
+        hpx(19, 11, 10, 1, 'deep');
+      }
     } else if (hairStyle === 'mullet') {
       // Textured short crop on top + clean sides
       hpx(15, 6, 18, 6, 'dark');
@@ -686,16 +874,74 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
       hpx(28, 12, 3, 1, 'hi');
     }
 
-    // Gang forehead bandana
-    if (bandanaColor && !inPrison) {
-      const bc = dead ? '#4d4a54' : bandanaColor;
-      px(14, 13, 20, 3, bc);
-      px(15, 13, 18, 1, shiftHex(bc, 22));
-      px(18, 14, 2, 1, '#ebe9e1');
-      px(24, 13, 2, 1, '#ebe9e1');
-      px(29, 14, 2, 1, '#ebe9e1');
-      px(34, 14, 3, 2, shiftHex(bc, -18));
-      px(36, 16, 2, 3, shiftHex(bc, -34));
+    // Gang headwear accessory: structured baseball cap OR refined slim head bandana
+    if (setAccent && effGangAcc === 'cap') {
+      // Mask any protruding top crown pixels above cap silhouette (keep left frame rim intact)
+      px(13, 1, 22, 5, bg);
+      // Structured baseball cap (realistic dark crown with subtle set-color front/brim or full-set classic cap)
+      const capMain = setAccent;
+      const capHi = shiftHex(capMain, 24);
+      const capShade = shiftHex(capMain, -24);
+      const capDeep = shiftHex(capMain, -44);
+      // Crown dome
+      px(17, 5, 14, 1, capShade);
+      px(15, 6, 18, 2, capMain);
+      px(14, 8, 20, 5, capMain);
+      px(17, 6, 14, 2, capHi);
+      // Panel seam & top button
+      px(23, 5, 2, 1, capDeep);
+      px(20, 6, 1, 6, capShade);
+      px(27, 6, 1, 6, capShade);
+      // Clean minimal embroidered front bar
+      px(22, 8, 4, 2, '#e8e6de');
+      px(23, 8, 2, 2, capDeep);
+      // Sweatband & curved brim shadow
+      px(13, 12, 22, 2, capShade);
+      px(12, 13, 24, 1, capDeep);
+      px(15, 14, 18, 1, sShade);
+    } else if (setAccent && effGangAcc === 'durag') {
+      // Mask any protruding top crown pixels above durag silhouette (keep left frame rim intact)
+      px(13, 1, 22, 6, bg);
+      const dgMain = setAccent;
+      const dgSilky = shiftHex(dgMain, 32);
+      const dgHi = shiftHex(dgMain, 18);
+      const dgShade = shiftHex(dgMain, -22);
+      const dgDeep = shiftHex(dgMain, -42);
+
+      // Silky contoured crown dome
+      px(17, 6, 14, 1, dgShade);
+      px(15, 7, 18, 2, dgMain);
+      px(14, 9, 20, 4, dgMain);
+      // Center seam line running straight down the skull
+      px(23, 6, 2, 7, dgDeep);
+      // Satin sheen highlights on both panels
+      px(17, 8, 5, 1, dgSilky);
+      px(16, 9, 6, 1, dgHi);
+      px(26, 8, 5, 1, dgSilky);
+      px(26, 9, 6, 1, dgHi);
+      // Tight side flaps tucked cleanly behind temples/ears
+      px(13, 10, 2, 7, dgShade);
+      px(33, 10, 2, 7, dgShade);
+      // Clean folded forehead line sitting neatly above brows
+      px(14, 12, 20, 2, dgShade);
+      px(15, 12, 18, 1, dgHi);
+      px(15, 14, 18, 1, sShade);
+      // Rear tie knot & draping silky cape tail behind right side of head/neck
+      px(34, 13, 3, 2, dgDeep);
+      px(35, 15, 3, 5, dgMain);
+      px(36, 15, 1, 12, dgSilky);
+      px(35, 20, 4, 6, dgShade);
+      px(34, 24, 5, 3, dgDeep);
+      px(36, 27, 2, 2, dgDeep);
+    } else if (setAccent && effGangAcc === 'head_bandana') {
+      // Refined slimmer 2px folded bandana seated neatly higher so brows & bangs stay clean
+      px(14, 12, 20, 2, setAccent);
+      px(15, 12, 18, 1, shiftHex(setAccent, 20));
+      px(19, 13, 1, 1, '#ebe9e1');
+      px(27, 13, 1, 1, '#ebe9e1');
+      // Neat tucked side knot & short tail
+      px(34, 13, 2, 2, shiftHex(setAccent, -18));
+      px(35, 15, 1, 2, shiftHex(setAccent, -32));
     }
 
     // Aging forehead / eye lines
@@ -831,7 +1077,7 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
       px(1, 11, S - 2, 2, '#222630');
       px(1, 35, S - 2, 2, '#222630');
     }
-  }, [skinTone, gender, hairStyle, hairColor, hairDyed, facialHair, bandanaColor, scars, bruises, age, inPrison, suit, glasses, earrings, goldChain, tattoo, solitary, shirtColor, dead, seed]);
+  }, [skinTone, gender, hairStyle, hairColor, hairDyed, facialHair, bandanaColor, scars, bruises, age, inPrison, suit, glasses, earrings, goldChain, tattoo, solitary, shirtColor, outfitStyle, gangAccessory, dead, seed]);
 
   return (
     <canvas

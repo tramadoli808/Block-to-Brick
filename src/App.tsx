@@ -64,6 +64,7 @@ import {
   CITY_NAME_PRESETS,
   FACIAL_HAIRS,
   FEMALE_HAIR_STYLES,
+  GANG_ACCESSORIES,
   GENDERS,
   getHairSwatchBackground,
   HAIR_COLORS,
@@ -74,6 +75,8 @@ import {
   MALE_HAIR_STYLES,
   MUSCLE_META,
   ORIGINS,
+  OUTFIT_COLORS,
+  OUTFIT_STYLES,
   SKIN_TONES,
   STORAGE_KEY,
   STREET_RANKS,
@@ -222,6 +225,7 @@ import type {
   GameSettings,
   GameState,
   Gang,
+  GangAccessory,
   GangId,
   Gender,
   HairStyle,
@@ -231,6 +235,7 @@ import type {
   Npc,
   NpcGroup,
   OriginType,
+  OutfitStyle,
   PendingAmbush,
   RelationshipActionId,
   SelfSubTab,
@@ -296,6 +301,9 @@ export default function App() {
   const [setupHairColor, setSetupHairColor] = useState<string>(state.player.hairColor ?? '#141213');
   const [setupHairDyed, setSetupHairDyed] = useState<boolean>(Boolean(state.player.hairDyed));
   const [setupTattoo, setSetupTattoo] = useState<boolean>(Boolean(state.player.tattoo));
+  const [setupOutfit, setSetupOutfit] = useState<OutfitStyle>(state.player.outfitStyle ?? 'tee');
+  const [setupShirtColor, setSetupShirtColor] = useState<string>(state.player.shirtColor || '#2a2d34');
+  const [setupGangAccessory, setSetupGangAccessory] = useState<GangAccessory>(state.player.gangAccessory ?? 'none');
   const [setupOrigin, setSetupOrigin] = useState<OriginType>(state.player.origin);
   const [setupStartGang, setSetupStartGang] = useState<GangId | null>(null);
   const [setupHair, setSetupHair] = useState<HairStyle>(state.player.hairStyle);
@@ -500,6 +508,9 @@ export default function App() {
     earrings: boolean;
     goldChain: boolean;
     tattoo: boolean;
+    outfitStyle: OutfitStyle;
+    shirtColor: string;
+    gangAccessory: GangAccessory;
     startGang: GangId | null;
     gangs: Gang[];
     rng: () => number;
@@ -540,6 +551,9 @@ export default function App() {
         hairColor: cfg.hairColor,
         hairDyed: cfg.hairDyed,
         tattoo: cfg.tattoo,
+        outfitStyle: cfg.outfitStyle,
+        shirtColor: cfg.shirtColor,
+        gangAccessory: cfg.gangAccessory,
         facialHair: safeFacial,
         karma: 0,
         body: defaultBodyState(),
@@ -628,6 +642,9 @@ export default function App() {
       earrings: setupEarrings,
       goldChain: setupGoldChain,
       tattoo: setupTattoo,
+      outfitStyle: setupOutfit,
+      shirtColor: setupShirtColor,
+      gangAccessory: setupGangAccessory,
       startGang: setupStartGang,
       gangs,
       rng,
@@ -667,6 +684,9 @@ export default function App() {
     const earrings = rng() < (gender === 'woman' ? 0.5 : 0.24);
     const goldChain = rng() < 0.28;
     const tattoo = rng() < 0.25;
+    const outfitStyle = OUTFIT_STYLES[Math.floor(rng() * OUTFIT_STYLES.length)]?.id ?? 'tee';
+    const shirtColor = OUTFIT_COLORS[Math.floor(rng() * OUTFIT_COLORS.length)]?.hex ?? '#2a2d34';
+    const gangAccessory = GANG_ACCESSORIES[Math.floor(rng() * GANG_ACCESSORIES.length)]?.id ?? 'none';
 
     const originDef = ORIGINS[Math.floor(rng() * ORIGINS.length)] ?? ORIGINS[0];
     const startGang =
@@ -686,6 +706,9 @@ export default function App() {
     setSetupEarrings(earrings);
     setSetupGoldChain(goldChain);
     setSetupTattoo(tattoo);
+    setSetupOutfit(outfitStyle);
+    setSetupShirtColor(shirtColor);
+    setSetupGangAccessory(gangAccessory);
     setSetupOrigin(originDef.id);
     setSetupStartGang(startGang);
     setSetupGangs(freshWorld.gangs.map((g) => ({ ...g })));
@@ -706,6 +729,9 @@ export default function App() {
       earrings,
       goldChain,
       tattoo,
+      outfitStyle,
+      shirtColor,
+      gangAccessory,
       startGang,
       gangs: freshWorld.gangs,
       rng,
@@ -727,6 +753,9 @@ export default function App() {
     setSetupHairColor(fresh.player.hairColor ?? '#141213');
     setSetupHairDyed(Boolean(fresh.player.hairDyed));
     setSetupTattoo(Boolean(fresh.player.tattoo));
+    setSetupOutfit(fresh.player.outfitStyle ?? 'tee');
+    setSetupShirtColor(fresh.player.shirtColor || '#2a2d34');
+    setSetupGangAccessory(fresh.player.gangAccessory ?? 'none');
     setSetupOrigin(fresh.player.origin);
     setSetupStartGang(null);
     setSetupHair(fresh.player.hairStyle);
@@ -1008,6 +1037,18 @@ export default function App() {
     playSfx('cut', state.settings.muted);
     setState((prev) => dyeHairAction(prev, cost, hex, dyed));
     setToast(`Hair dyed ${label}!`);
+  };
+
+  const handleSetOutfit = (style: OutfitStyle) => {
+    setState((prev) => ({ ...prev, player: { ...prev.player, outfitStyle: style } }));
+  };
+
+  const handleSetShirtColor = (hex: string) => {
+    setState((prev) => ({ ...prev, player: { ...prev.player, shirtColor: hex } }));
+  };
+
+  const handleSetGangAccessory = (acc: GangAccessory) => {
+    setState((prev) => ({ ...prev, player: { ...prev.player, gangAccessory: acc } }));
   };
 
   const handleToggleTattoo = () => {
@@ -1539,6 +1580,9 @@ export default function App() {
                     ? setupGangs.find((g) => g.id === setupStartGang)?.color ?? null
                     : null
                 }
+                shirtColor={setupShirtColor}
+                outfitStyle={setupOutfit}
+                gangAccessory={setupGangAccessory}
                 size={76}
                 seed={setupName || 'setup'}
               />
@@ -1673,6 +1717,64 @@ export default function App() {
                 >
                   Ink: {setupTattoo ? 'On' : 'Off'}
                 </button>
+              </div>
+            </div>
+
+            <div className="space-y-1.5 sm:col-span-2">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="text-[#9896a3]">Outfit style</span>
+                <span className="text-[10px] text-[#6c6a76]">
+                  {OUTFIT_COLORS.find((c) => c.hex === setupShirtColor)?.label ?? 'Charcoal'}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
+                {OUTFIT_STYLES.map((o) => (
+                  <button
+                    key={o.id}
+                    type="button"
+                    onClick={() => setSetupOutfit(o.id)}
+                    className={`h-8 whitespace-nowrap border text-[10px] ${
+                      setupOutfit === o.id ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
+                    }`}
+                  >
+                    {o.label}
+                  </button>
+                ))}
+              </div>
+              <div className="grid grid-cols-8 gap-1.5">
+                {OUTFIT_COLORS.map((oc) => (
+                  <button
+                    key={oc.id}
+                    type="button"
+                    title={oc.label}
+                    onClick={() => setSetupShirtColor(oc.hex)}
+                    style={{ backgroundColor: oc.hex }}
+                    className={`h-6 border ${setupShirtColor === oc.hex ? 'border-[#ecebe4] ring-1 ring-[#ecebe4]' : 'border-[#262632] opacity-85 hover:opacity-100'}`}
+                  />
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1.5 sm:col-span-2">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="text-[#9896a3]">Gang rep accessory</span>
+                <span className="text-[10px] text-[#6c6a76]">
+                  {selectedOriginDef.allowsStartCrew && setupStartGang ? 'Live preview' : 'Shows when repping a gang'}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-5">
+                {GANG_ACCESSORIES.map((ga) => (
+                  <button
+                    key={ga.id}
+                    type="button"
+                    onClick={() => setSetupGangAccessory(ga.id)}
+                    className={`h-8 whitespace-nowrap border text-[10px] ${
+                      setupGangAccessory === ga.id ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
+                    }`}
+                  >
+                    {ga.label}
+                  </button>
+                ))}
               </div>
             </div>
 
@@ -3067,6 +3169,9 @@ export default function App() {
                                   earrings={speaker.earrings}
                                   goldChain={speaker.goldChain}
                                   bandanaColor={speaker.gangId ? state.gangs.find((g) => g.id === speaker.gangId)?.color ?? null : null}
+                                  shirtColor={speaker.shirtColor}
+                                  outfitStyle={speaker.outfitStyle}
+                                  gangAccessory={speaker.gangAccessory}
                                   scars={speaker.scars}
                                   dead={!speaker.alive}
                                   inPrison={speaker.inPrison}
@@ -3361,6 +3466,9 @@ export default function App() {
                           earrings={npc.earrings}
                           goldChain={npc.goldChain}
                           bandanaColor={gColor}
+                          shirtColor={npc.shirtColor}
+                          outfitStyle={npc.outfitStyle}
+                          gangAccessory={npc.gangAccessory}
                           scars={npc.scars}
                           bruises={npc.bruises}
                           age={npc.age}
@@ -3450,6 +3558,9 @@ export default function App() {
                           earrings={selectedNpc.earrings}
                           goldChain={selectedNpc.goldChain}
                           bandanaColor={nGang?.color ?? null}
+                          shirtColor={selectedNpc.shirtColor}
+                          outfitStyle={selectedNpc.outfitStyle}
+                          gangAccessory={selectedNpc.gangAccessory}
                           scars={selectedNpc.scars}
                           bruises={selectedNpc.bruises}
                           age={selectedNpc.age}
@@ -3652,6 +3763,9 @@ export default function App() {
                             earrings={state.player.earrings}
                             goldChain={state.player.goldChain}
                             bandanaColor={playerGang?.color ?? null}
+                            shirtColor={state.player.shirtColor}
+                            outfitStyle={state.player.outfitStyle}
+                            gangAccessory={state.player.gangAccessory}
                             scars={state.player.scars}
                             bruises={state.player.bruises}
                             age={state.player.ageYears}
@@ -3909,6 +4023,66 @@ export default function App() {
                                   style={{ background: getHairSwatchBackground(hc) }}
                                   className={`h-6 border ${state.player.hairColor === hc.hex ? 'border-[#ecebe4] ring-1 ring-[#ecebe4]' : 'border-[#262632] opacity-90 hover:opacity-100'}`}
                                 />
+                              ))}
+                            </div>
+                          </div>
+                          <div className="mt-2.5 border-t border-[#262632] pt-2">
+                            <div className="mb-1 flex items-center justify-between text-[9px] uppercase tracking-wider text-[#6c6a76]">
+                              <span>Outfit (Free)</span>
+                              <span className="capitalize text-[#d8d4c8]">
+                                {OUTFIT_STYLES.find((o) => o.id === (state.player.outfitStyle ?? 'tee'))?.label ?? 'Tee'}
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-3 gap-1 sm:grid-cols-6">
+                              {OUTFIT_STYLES.map((o) => (
+                                <button
+                                  key={o.id}
+                                  type="button"
+                                  onClick={() => handleSetOutfit(o.id)}
+                                  className={`h-7 whitespace-nowrap border text-[9px] ${
+                                    (state.player.outfitStyle ?? 'tee') === o.id
+                                      ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]'
+                                      : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
+                                  }`}
+                                >
+                                  {o.label}
+                                </button>
+                              ))}
+                            </div>
+                            <div className="mt-1.5 grid grid-cols-8 gap-1">
+                              {OUTFIT_COLORS.map((oc) => (
+                                <button
+                                  key={oc.id}
+                                  type="button"
+                                  title={oc.label}
+                                  onClick={() => handleSetShirtColor(oc.hex)}
+                                  style={{ backgroundColor: oc.hex }}
+                                  className={`h-5 border ${state.player.shirtColor === oc.hex ? 'border-[#ecebe4] ring-1 ring-[#ecebe4]' : 'border-[#262632] opacity-85 hover:opacity-100'}`}
+                                />
+                              ))}
+                            </div>
+                          </div>
+                          <div className="mt-2.5 border-t border-[#262632] pt-2">
+                            <div className="mb-1 flex items-center justify-between text-[9px] uppercase tracking-wider text-[#6c6a76]">
+                              <span>Gang Rep Accessory</span>
+                              <span className="text-[#9896a3]">
+                                {playerGang ? playerGang.tag : 'When in a set'}
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-3 gap-1 sm:grid-cols-5">
+                              {GANG_ACCESSORIES.map((ga) => (
+                                <button
+                                  key={ga.id}
+                                  type="button"
+                                  onClick={() => handleSetGangAccessory(ga.id)}
+                                  className={`h-7 whitespace-nowrap border text-[9px] ${
+                                    (state.player.gangAccessory ?? 'none') === ga.id
+                                      ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]'
+                                      : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
+                                  }`}
+                                >
+                                  {ga.label}
+                                </button>
                               ))}
                             </div>
                           </div>

@@ -1,6 +1,7 @@
 import type {
   FacialHair,
   Gang,
+  GangAccessory,
   GangId,
   Gender,
   GrudgeTag,
@@ -9,6 +10,7 @@ import type {
   JobDef,
   NpcTrait,
   OriginType,
+  OutfitStyle,
   PrisonGangId,
   PrisonJobId,
   VehicleDef,
@@ -71,6 +73,34 @@ export function hairPoolForGender(gender: Gender): HairStyle[] {
 }
 
 export const FACIAL_HAIRS: FacialHair[] = ['none', 'stubble', 'goatee', 'beard', 'mustache'];
+
+export const OUTFIT_STYLES: Array<{ id: OutfitStyle; label: string }> = [
+  { id: 'tee', label: 'Tee' },
+  { id: 'tank', label: 'Tank' },
+  { id: 'flannel', label: 'Flannel' },
+  { id: 'bomber', label: 'Bomber' },
+  { id: 'track', label: 'Track' },
+  { id: 'hoodie', label: 'Hoodie' },
+];
+
+export const GANG_ACCESSORIES: Array<{ id: GangAccessory; label: string }> = [
+  { id: 'none', label: 'None' },
+  { id: 'cap', label: 'Cap' },
+  { id: 'durag', label: 'Durag' },
+  { id: 'head_bandana', label: 'Head Band' },
+  { id: 'neck_bandana', label: 'Neck Band' },
+];
+
+export const OUTFIT_COLORS: Array<{ id: string; label: string; hex: string }> = [
+  { id: 'charcoal', label: 'Charcoal', hex: '#2a2d34' },
+  { id: 'obsidian', label: 'Washed Black', hex: '#1e1f24' },
+  { id: 'navy', label: 'Slate Navy', hex: '#273447' },
+  { id: 'olive', label: 'Olive Drab', hex: '#384231' },
+  { id: 'denim', label: 'Faded Denim', hex: '#3e536b' },
+  { id: 'bone', label: 'Bone White', hex: '#c8c3b6' },
+  { id: 'oxblood', label: 'Oxblood', hex: '#52292d' },
+  { id: 'espresso', label: 'Espresso', hex: '#3d2f27' },
+];
 
 export interface HairColorOption {
   id: string;

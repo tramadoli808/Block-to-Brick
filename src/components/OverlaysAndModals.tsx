@@ -128,6 +128,9 @@ export const OverlaysAndModals: React.FC<OverlaysAndModalsProps> = ({
                       earrings={sp.earrings}
                       goldChain={sp.goldChain}
                       bandanaColor={sp.gangId ? state.gangs.find((g) => g.id === sp.gangId)?.color ?? null : null}
+                      shirtColor={sp.shirtColor}
+                      outfitStyle={sp.outfitStyle}
+                      gangAccessory={sp.gangAccessory}
                       size={56}
                       seed={sp.id}
                     />

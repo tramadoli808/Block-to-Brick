@@ -261,6 +261,9 @@ export const CityTabPanel: React.FC<CityTabPanelProps> = ({
                       facialHair={g.facialHair}
                       earrings={g.earrings}
                       bandanaColor={g.bandanaColor}
+                      shirtColor={g.shirtColor}
+                      outfitStyle={g.outfitStyle}
+                      gangAccessory={g.gangAccessory}
                       dead
                       size={36}
                       seed={g.id}
