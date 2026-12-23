@@ -493,6 +493,7 @@ export const AssetsSubTab: React.FC<AssetsSubTabProps> = ({
                       </span>
                     )}
                     {v.impounded && <span className="text-[10px] font-semibold text-[#d96363]">[IMPOUNDED]</span>}
+                    {v.vandalized && cond < 100 && <span className="text-[10px] font-semibold text-[#d96363]">· Vandalized</span>}
                   </div>
                   <div className="text-[10px] text-[#9896a3] tabular-nums">
                     +{v.speedBonus} spd · +{v.escapeBonus}% escape · +{v.cloutBonus} clout · Cond{' '}
@@ -736,7 +737,9 @@ export const AssetsSubTab: React.FC<AssetsSubTabProps> = ({
                       <span className="ml-1.5 text-[10px] text-[#4fb477] tabular-nums">[Fortified {pr.fortifiedTurns}m]</span>
                     )}
                     {(pr.damagedMonths ?? 0) > 0 && (
-                      <span className="ml-1.5 text-[10px] text-[#d96363] tabular-nums">[Looted {pr.damagedMonths}m]</span>
+                      <span className="ml-1.5 text-[10px] text-[#d96363] tabular-nums">
+                        · {pr.damageReason ? `${pr.damageReason}` : 'Damaged'} ({pr.damagedMonths}m, rent paused)
+                      </span>
                     )}
                   </span>
                   <div className="flex flex-wrap gap-1.5">

@@ -507,6 +507,7 @@ export function repairVehicle(prev: GameState, vehicleId: string): { state: Game
   next.player.bank -= fromBank;
   next.player.cash -= fee - fromBank;
   nv.condition = 100;
+  nv.vandalized = false;
   next.feed.unshift({
     id: uid('f'),
     turn: next.turn,

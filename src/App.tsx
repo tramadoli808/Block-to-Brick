@@ -67,12 +67,14 @@ import {
   GANG_ACCESSORIES,
   GENDERS,
   getHairSwatchBackground,
+  DRUG_TIER_CATALOG,
   HAIR_COLORS,
   hairPoolForGender,
   HERITAGE_META,
   INITIATION_LABELS,
   JOBS,
   MALE_HAIR_STYLES,
+  MUSIC_RELEASE_CATALOG,
   MUSCLE_META,
   ORIGINS,
   OUTFIT_COLORS,
@@ -215,9 +217,22 @@ import {
   toggleTattooAction,
   upgradePropertyAction,
 } from './game/uiActions';
+import {
+  buyDrugWholesale,
+  flipDrugStash,
+  getDrugWholesalePrice,
+  getRehabCost,
+  getSpiralLabel,
+  getTotalStashUnits,
+  recordMusicRelease,
+  resolveNpcSpiralAction,
+  runStreetCypher,
+  useFromDrugStash,
+} from './game/hoodCulture';
 import { canUseTurnAction, getTurnActionCount, recordTurnAction } from './game/utils';
 import type {
   CityCrisisKind,
+  DrugTierId,
   EducationLevel,
   FacialHair,
   FeedCategory,
@@ -231,6 +246,7 @@ import type {
   HairStyle,
   HealthConditionId,
   HeritageMixEntry,
+  MusicReleaseFormat,
   MuscleGroup,
   Npc,
   NpcGroup,
@@ -335,6 +351,10 @@ export default function App() {
   const [confirmDefectGang, setConfirmDefectGang] = useState<ConfirmDefectGangState | null>(null);
   const [wager, setWager] = useState<number>(25);
   const [actionCategory, setActionCategory] = useState<'all' | 'pulse' | 'hustles' | 'underworld' | 'crisis'>('all');
+  const [studioFormat, setStudioFormat] = useState<MusicReleaseFormat>('single');
+  const [studioTitle, setStudioTitle] = useState<string>('');
+  const [studioFeature, setStudioFeature] = useState<boolean>(false);
+  const [studioDissGangId, setStudioDissGangId] = useState<string>('');
 
   const transitTimerRef = useRef<number | null>(null);
   const stateRef = useRef<GameState>(state);
@@ -2521,47 +2541,150 @@ export default function App() {
                 </>
               )}
 
-              {selectedTile.landmark === 'studio' && (
-                <>
-                  <button
-                    type="button"
-                    disabled={!canUseTurnAction(state, 'life:mixtape', 1)}
-                    onClick={() => handleLifeActivity('mixtape')}
-                    className="h-8 border border-[#7c5cbf] bg-[#1e182b] text-[10px] font-medium text-[#ecebe4] disabled:opacity-40"
-                  >
-                    {canUseTurnAction(state, 'life:mixtape', 1) ? 'Cut Track / Mixtape' : 'Mixtape (Done)'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={
-                      !canUseTurnAction(state, 'skill:music', 1) ||
-                      !canUseTurnAction(state, 'skill:practice', 2) ||
-                      (state.player.skills?.music ?? 0) >= 100
-                    }
-                    onClick={() => handlePracticeSkill('music')}
-                    className="h-8 border border-[#4a7ba7] bg-[#141d26] text-[10px] font-medium text-[#6fa2d4] disabled:opacity-40"
-                  >
-                    {canUseTurnAction(state, 'skill:music', 1) ? 'Train Music ($35)' : 'Music (Done)'}
-                  </button>
-                </>
-              )}
+              {selectedTile.landmark === 'studio' && (() => {
+                const relSpec = MUSIC_RELEASE_CATALOG[studioFormat];
+                const relCost = relSpec.cost + (studioFeature ? 110 : 0);
+                const canDrop = canUseTurnAction(state, 'music:release', 1);
+                const canCypher = canUseTurnAction(state, 'music:cypher', 1);
+                const rivalGangs = state.gangs.filter((g) => g.isActive && g.id !== state.player.gangId);
+                return (
+                  <div className="col-span-2 space-y-1.5 border border-[#7c5cbf]/50 bg-[#14111d] p-2">
+                    <div className="flex items-center justify-between text-[10px]">
+                      <span className="font-semibold text-[#d5c6f2]">Studio Release &amp; Booth</span>
+                      <span className="text-[#9896a3] tabular-nums">Music {state.player.skills?.music ?? 8} · Streak {state.player.cypherStreak ?? 0}</span>
+                    </div>
+                    <div className="grid grid-cols-3 border border-[#262632] bg-[#0a0a0c]">
+                      {(['single', 'mixtape', 'ep'] as MusicReleaseFormat[]).map((fmt, idx) => (
+                        <button
+                          key={fmt}
+                          type="button"
+                          onClick={() => setStudioFormat(fmt)}
+                          className={`h-7 text-[10px] font-medium ${idx > 0 ? 'border-l border-[#262632]' : ''} ${
+                            studioFormat === fmt ? 'bg-[#231b35] text-[#ecebe4]' : 'text-[#9896a3] hover:text-[#ecebe4]'
+                          }`}
+                        >
+                          {MUSIC_RELEASE_CATALOG[fmt].label} ${MUSIC_RELEASE_CATALOG[fmt].cost}
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      type="text"
+                      maxLength={32}
+                      value={studioTitle}
+                      onChange={(e) => setStudioTitle(e.target.value)}
+                      placeholder="Track / project title (optional)"
+                      className="h-7 w-full border border-[#262632] bg-[#0a0a0c] px-2 text-[10px] text-[#ecebe4] placeholder-[#6c6a76] focus:border-[#7c5cbf] focus:outline-none"
+                    />
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setStudioFeature((f) => !f)}
+                        className={`h-7 border px-2 text-[10px] ${
+                          studioFeature ? 'border-[#c8963e] bg-[#211a10] text-[#d6a754]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
+                        }`}
+                      >
+                        {studioFeature ? 'Feature Added (+$110)' : 'Add Feature (+$110)'}
+                      </button>
+                      <select
+                        aria-label="Diss target"
+                        value={studioDissGangId}
+                        onChange={(e) => setStudioDissGangId(e.target.value)}
+                        className="h-7 border border-[#262632] bg-[#0a0a0c] px-1.5 text-[10px] text-[#ecebe4]"
+                      >
+                        <option value="">Clean Drop (No Diss)</option>
+                        <option value="__local__">Diss Local Artist</option>
+                        {rivalGangs.map((g) => (
+                          <option key={g.id} value={g.id}>Diss {g.tag} ({g.name})</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <button
+                        type="button"
+                        disabled={!canDrop}
+                        onClick={() => {
+                          const res = recordMusicRelease(state, {
+                            format: studioFormat,
+                            customTitle: studioTitle,
+                            withFeature: studioFeature,
+                            dissTargetGangId: studioDissGangId && studioDissGangId !== '__local__' ? studioDissGangId : null,
+                            dissArtistName: studioDissGangId === '__local__' ? 'Local Camp' : null,
+                          });
+                          setState(res.state);
+                          setToast(res.msg);
+                          if (res.ok) setStudioTitle('');
+                          playSfx(res.ok ? 'milestone' : 'click', state.settings.muted);
+                        }}
+                        className="col-span-2 h-8 border border-[#7c5cbf] bg-[#231b35] px-2 text-[10px] font-semibold text-[#ecebe4] disabled:opacity-40"
+                      >
+                        {canDrop ? `Drop ${relSpec.label} ($${relCost})` : 'Dropped (Done)'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!canCypher}
+                        onClick={() => {
+                          const res = runStreetCypher(state, selectedTile.label);
+                          setState(res.state);
+                          setToast(res.msg);
+                          playSfx(res.ok ? 'coin' : 'click', state.settings.muted);
+                        }}
+                        className="h-8 border border-[#4fb477]/70 bg-[#132018] px-1.5 text-[10px] text-[#4fb477] disabled:opacity-40"
+                      >
+                        {canCypher ? 'Cypher' : 'Done'}
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={
+                        !canUseTurnAction(state, 'skill:music', 1) ||
+                        !canUseTurnAction(state, 'skill:practice', 2) ||
+                        (state.player.skills?.music ?? 0) >= 100
+                      }
+                      onClick={() => handlePracticeSkill('music')}
+                      className="h-7 w-full border border-[#4a7ba7] bg-[#141d26] text-[10px] font-medium text-[#6fa2d4] disabled:opacity-40"
+                    >
+                      {canUseTurnAction(state, 'skill:music', 1) ? 'Train Music ($35)' : 'Train Music (Done)'}
+                    </button>
+                  </div>
+                );
+              })()}
 
-              {selectedTile.landmark === 'court' && (
-                <button
-                  type="button"
-                  disabled={!canUseTurnAction(state, 'tile:ball', 1)}
-                  onClick={() => {
-                    const updated = pickupBallAction(state);
-                    if (updated === state) return setToast('Already ran pickup ball this month.');
-                    playSfx('click', state.settings.muted);
-                    setState(updated);
-                    setToast('Ran pickup ball (-10 stress)');
-                  }}
-                  className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#4fb477] bg-[#132018] text-[11px] text-[#ecebe4] disabled:opacity-40"
-                >
-                  <Flame className="h-3.5 w-3.5 text-[#4fb477]" />
-                  {canUseTurnAction(state, 'tile:ball', 1) ? 'Shoot Pickup Ball (Free)' : 'Pickup Ball (Done)'}
-                </button>
+              {(selectedTile.landmark === 'court' ||
+                selectedTile.landmark === 'park' ||
+                (selectedTile.zone === 'park' && !selectedTile.isWater && !selectedTile.isRoad)) && (
+                <div className="col-span-2 grid grid-cols-2 gap-1.5">
+                  {selectedTile.landmark === 'court' && (
+                    <button
+                      type="button"
+                      disabled={!canUseTurnAction(state, 'tile:ball', 1)}
+                      onClick={() => {
+                        const updated = pickupBallAction(state);
+                        if (updated === state) return setToast('Already ran pickup ball this month.');
+                        playSfx('click', state.settings.muted);
+                        setState(updated);
+                        setToast('Ran pickup ball (-10 stress)');
+                      }}
+                      className="flex h-9 items-center justify-center gap-1 border border-[#4fb477] bg-[#132018] text-[10px] text-[#ecebe4] disabled:opacity-40"
+                    >
+                      <Flame className="h-3.5 w-3.5 text-[#4fb477]" />
+                      {canUseTurnAction(state, 'tile:ball', 1) ? 'Pickup Ball' : 'Ball (Done)'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={!canUseTurnAction(state, 'music:cypher', 1)}
+                    onClick={() => {
+                      const res = runStreetCypher(state, selectedTile.label);
+                      setState(res.state);
+                      setToast(res.msg);
+                      playSfx(res.ok ? 'coin' : 'click', state.settings.muted);
+                    }}
+                    className={`${selectedTile.landmark === 'court' ? '' : 'col-span-2'} flex h-9 items-center justify-center gap-1 border border-[#7c5cbf] bg-[#1e182b] text-[10px] text-[#d5c6f2] disabled:opacity-40`}
+                  >
+                    <Sparkles className="h-3.5 w-3.5 text-[#a385e0]" />
+                    {canUseTurnAction(state, 'music:cypher', 1) ? 'Run Street Cypher (Free)' : 'Cypher (Done)'}
+                  </button>
+                </div>
               )}
 
               {selectedTile.landmark === 'precinct' && (
@@ -2687,33 +2810,67 @@ export default function App() {
                 </button>
               )}
 
-              {activePoi === 'stash_house' && (
-                <>
-                  <button
-                    type="button"
-                    disabled={!canUseTurnAction(state, 'poi:stash_heat', 1)}
-                    onClick={() => {
-                      const res = stashCoolHeatAction(state);
-                      setState(res.state);
-                      setToast(res.msg);
-                      playSfx(res.ok ? 'coin' : 'click', state.settings.muted);
-                    }}
-                    className="h-8 border border-[#b23a3a] bg-[#1f1313] text-[10px] text-[#e08282] disabled:opacity-40"
-                  >
-                    {canUseTurnAction(state, 'poi:stash_heat', 1) ? 'Cool Heat ($450)' : 'Heat Tucked (Done)'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveTab('self');
-                      setSelfSubTab('armory');
-                    }}
-                    className="h-8 border border-[#c8963e] bg-[#211a10] text-[10px] text-[#d6a754]"
-                  >
-                    Stash Plug Armory
-                  </button>
-                </>
-              )}
+              {activePoi === 'stash_house' && (() => {
+                const st = state.player.drugStash ?? { herb: 0, pills: 0, hard: 0 };
+                const buysLeft = Math.max(0, 3 - getTurnActionCount(state, 'drug:buy'));
+                return (
+                  <div className="col-span-2 space-y-1.5 border border-[#5a2828] bg-[#161012] p-2">
+                    <div className="flex items-center justify-between text-[10px] tabular-nums">
+                      <span className="font-semibold text-[#d6a754]">Back-Alley Stash Re-Up</span>
+                      <span className="text-[#9896a3]">
+                        Held {st.herb}L · {st.pills}P · {st.hard}H · {buysLeft}/3 left
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1">
+                      {(['herb', 'pills', 'hard'] as DrugTierId[]).map((tier) => {
+                        const spec = DRUG_TIER_CATALOG[tier];
+                        const cost = getDrugWholesalePrice(state, tier);
+                        return (
+                          <button
+                            key={tier}
+                            type="button"
+                            disabled={buysLeft <= 0 || state.player.cash < cost}
+                            onClick={() => {
+                              const r = buyDrugWholesale(state, tier);
+                              setState(r.state);
+                              setToast(r.msg);
+                              playSfx(r.ok ? 'coin' : 'click', state.settings.muted);
+                            }}
+                            className="h-8 border border-[#c8963e]/70 bg-[#211a10] px-1 text-[10px] text-[#ecebe4] tabular-nums disabled:opacity-40"
+                          >
+                            +{spec.packUnits} {spec.shortName} ${cost}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        disabled={!canUseTurnAction(state, 'poi:stash_heat', 1)}
+                        onClick={() => {
+                          const res = stashCoolHeatAction(state);
+                          setState(res.state);
+                          setToast(res.msg);
+                          playSfx(res.ok ? 'coin' : 'click', state.settings.muted);
+                        }}
+                        className="h-8 border border-[#b23a3a] bg-[#1f1313] text-[10px] text-[#e08282] disabled:opacity-40"
+                      >
+                        {canUseTurnAction(state, 'poi:stash_heat', 1) ? 'Cool Heat ($450)' : 'Heat Tucked (Done)'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveTab('self');
+                          setSelfSubTab('actions');
+                        }}
+                        className="h-8 border border-[#c8963e] bg-[#211a10] text-[10px] text-[#d6a754]"
+                      >
+                        Flip / Manage Stash
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {(activePoi === 'factory' || activePoi === 'dock') && (
                 <button
@@ -3503,6 +3660,10 @@ export default function App() {
                             {npc.affairWithPlayer && <span className="ml-2 text-[#d96363]">Affair</span>}
                             {npc.cheatedOnPlayer && <span className="ml-2 text-[#e08282]">Cheated</span>}
                             {(npc.suspicion ?? 0) > 0 && <span className="ml-2 text-[#c8963e]">Susp {npc.suspicion}%</span>}
+                            {npc.spiral && <span className="ml-2 text-[#d96363]">{getSpiralLabel(npc)}</span>}
+                            {!npc.spiral && npc.lastPressedTurn !== undefined && state.turn - npc.lastPressedTurn <= 2 && (
+                              <span className="ml-2 text-[#d96363]">Pressed</span>
+                            )}
                           </p>
                         </div>
                       </button>
@@ -3586,6 +3747,10 @@ export default function App() {
                             {(selectedNpc.suspicion ?? 0) > 0 ? ` · Suspicion ${selectedNpc.suspicion}%` : ''}
                             {selectedNpc.affairWithPlayer ? ' · Side Affair' : ''}
                             {selectedNpc.cheatedOnPlayer ? ' · Cheated' : ''}
+                            {selectedNpc.spiral && <span className="text-[#d96363]"> · {getSpiralLabel(selectedNpc)}</span>}
+                            {selectedNpc.lastPressedTurn !== undefined && state.turn - selectedNpc.lastPressedTurn <= 2 && (
+                              <span className="text-[#d96363]"> · Pressed by Opps</span>
+                            )}
                           </p>
                         </div>
                       </div>
@@ -3631,7 +3796,9 @@ export default function App() {
                             ? `${selectedNpc.name} is inside County — visits, mail, books, bail, and breakout options.`
                             : selectedNpc.age < 6
                               ? 'Young child — family care actions only.'
-                              : 'Minor — limited age-appropriate actions only.'}
+                              : selectedNpc.age < 15
+                                ? 'Minor — limited age-appropriate actions only.'
+                                : 'Street teen (15–17) — gang & iron unlocked; adult romance locked.'}
                       </div>
                     )}
 
@@ -3713,6 +3880,88 @@ export default function App() {
                               Pick Up {hw.name}{hw.hot ? ` (${hw.coolMonthsLeft ?? 1}m)` : ' (Clean)'}
                             </button>
                           ))}
+                        </div>
+                      );
+                    })()}
+
+                    {/* NPC Spiral Interventions & Post-Attack Clinic Care */}
+                    {selectedNpc.alive && !selectedNpc.inPrison && !state.prison && (selectedNpc.spiral || selectedNpc.hp < 85) && (() => {
+                      const sp = selectedNpc.spiral;
+                      const rehabCost = getRehabCost(state, selectedNpc);
+                      const clinicFee = getKarmaPrice(75, state.player.karma ?? 0, 'clean');
+                      const canTalk = canUseTurnAction(state, `npc:intervene:${selectedNpc.id}`, 1);
+                      const canClinic = canUseTurnAction(state, `npc:clinic:${selectedNpc.id}`, 1);
+                      return (
+                        <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-[#262632] pt-2">
+                          <span className="text-[9px] uppercase tracking-wider text-[#d96363]">Street Aid:</span>
+                          {sp && !sp.inRehab && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const r = resolveNpcSpiralAction(state, selectedNpc.id, 'rehab');
+                                  setState(r.state);
+                                  setToast(r.msg);
+                                  playSfx(r.ok ? 'coin' : 'click', state.settings.muted);
+                                }}
+                                className="h-7 border border-[#4fb477] bg-[#132018] px-2 text-[10px] text-[#4fb477]"
+                              >
+                                {sp.kind === 'debt' ? `Clear Debt ($${rehabCost})` : `Pay Rehab ($${rehabCost})`}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!canTalk}
+                                onClick={() => {
+                                  const r = resolveNpcSpiralAction(state, selectedNpc.id, 'intervene');
+                                  setState(r.state);
+                                  setToast(r.msg);
+                                  playSfx(r.ok ? 'click' : 'click', state.settings.muted);
+                                }}
+                                className="h-7 border border-[#6fa2d4] bg-[#141d26] px-2 text-[10px] text-[#6fa2d4] disabled:opacity-40"
+                              >
+                                {canTalk ? 'Stage Intervention' : 'Talked (Done)'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const r = resolveNpcSpiralAction(state, selectedNpc.id, 'enable');
+                                  setState(r.state);
+                                  setToast(r.msg);
+                                  playSfx('click', state.settings.muted);
+                                }}
+                                className="h-7 border border-[#c8963e]/70 bg-[#211a10] px-2 text-[10px] text-[#d6a754]"
+                              >
+                                Enable / Spot ($65)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const r = resolveNpcSpiralAction(state, selectedNpc.id, 'cut_off');
+                                  setState(r.state);
+                                  setToast(r.msg);
+                                  playSfx('click', state.settings.muted);
+                                }}
+                                className="h-7 border border-[#5a2828] bg-[#1f1313] px-2 text-[10px] text-[#e08282]"
+                              >
+                                Cut Off
+                              </button>
+                            </>
+                          )}
+                          {selectedNpc.hp < 85 && (
+                            <button
+                              type="button"
+                              disabled={!canClinic}
+                              onClick={() => {
+                                const r = resolveNpcSpiralAction(state, selectedNpc.id, 'clinic_care');
+                                setState(r.state);
+                                setToast(r.msg);
+                                playSfx(r.ok ? 'coin' : 'click', state.settings.muted);
+                              }}
+                              className="h-7 border border-[#4a7ba7] bg-[#141d26] px-2 text-[10px] text-[#ecebe4] disabled:opacity-40"
+                            >
+                              {canClinic ? `Cover Clinic ($${clinicFee})` : 'Clinic Covered (Done)'}
+                            </button>
+                          )}
                         </div>
                       );
                     })()}
@@ -4406,9 +4655,17 @@ export default function App() {
                               </button>
                             </div>
 
-                            {conds.length > 0 && (
+                            {((state.player.drugTolerance ?? 0) > 0 || conds.length > 0) && (
                               <div className="space-y-1.5 border-t border-[#262632] pt-2">
-                                <div className="text-[10px] uppercase tracking-wider text-[#d96363]">Health &amp; Mind Conditions ({conds.length})</div>
+                                {(state.player.drugTolerance ?? 0) > 0 && (
+                                  <div className="flex items-center justify-between text-[10px] text-[#c8963e] tabular-nums">
+                                    <span>Substance Tolerance · {state.player.drugTolerance}%</span>
+                                    <span>{getTotalStashUnits(state)}u in stash</span>
+                                  </div>
+                                )}
+                                {conds.length > 0 && (
+                                  <div className="text-[10px] uppercase tracking-wider text-[#d96363]">Health &amp; Mind Conditions ({conds.length})</div>
+                                )}
                                 {conds.map((c) => {
                                   const cost = c.kind === 'mental' ? 95 : 60;
                                   const canTreat = canUseTurnAction(state, `cond:treat:${c.id}`, 1);
@@ -4651,13 +4908,93 @@ export default function App() {
 
                           {/* UNDERWORLD OPS */}
                           {showSection('underworld') && (
-                            <section className="border border-[#262632] bg-[#111115] p-4 space-y-2.5 md:col-span-2">
+                            <section className="border border-[#262632] bg-[#111115] p-4 space-y-3 md:col-span-2">
                               <div className="flex flex-wrap items-center justify-between gap-2">
-                                <h3 className="text-xs font-semibold text-[#d6a754]">Underworld Ops &amp; Heavy Crime</h3>
+                                <h3 className="text-xs font-semibold text-[#d6a754]">Underworld Ops, Stash &amp; Heavy Crime</h3>
                                 {(state.player.karma ?? 0) <= -25 && (
                                   <span className="text-[10px] text-[#d96363]">Dark Karma: -15% Plug Guns</span>
                                 )}
                               </div>
+                              {/* Tiered Drug Stash Ledger */}
+                              {(() => {
+                                const st = state.player.drugStash ?? { herb: 0, pills: 0, hard: 0 };
+                                const cornerLeft = Math.max(0, 2 - getTurnActionCount(state, 'drug:corner'));
+                                const bulkReady = canUseTurnAction(state, 'drug:bulk', 1);
+                                const useLeft = Math.max(0, 2 - getTurnActionCount(state, 'drug:use'));
+                                return (
+                                  <div className="space-y-2 border border-[#262632] bg-[#0a0a0c] p-3">
+                                    <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] tabular-nums">
+                                      <span className="font-semibold text-[#ecebe4]">
+                                        Street Stash Ledger · Tol {state.player.drugTolerance ?? 0}% · Trap Heat {state.player.trapHeat ?? 0}%
+                                      </span>
+                                      <span className="text-[#9896a3]">
+                                        Flips {cornerLeft}/2 · Bulk {bulkReady ? '1/1' : '0/1'} · Use {useLeft}/2
+                                      </span>
+                                    </div>
+                                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                                      {(['herb', 'pills', 'hard'] as DrugTierId[]).map((tier) => {
+                                        const spec = DRUG_TIER_CATALOG[tier];
+                                        const qty = st[tier] ?? 0;
+                                        return (
+                                          <div key={tier} className="space-y-1.5 border border-[#262632] bg-[#111115] p-2.5 text-[11px]">
+                                            <div className="flex items-center justify-between gap-1">
+                                              <span className="font-semibold text-[#ecebe4]">{spec.name}</span>
+                                              <span className="font-semibold text-[#d6a754] tabular-nums">{qty}u</span>
+                                            </div>
+                                            <p className="text-[10px] text-[#9896a3] tabular-nums">
+                                              ${spec.streetPriceMin}–${spec.streetPriceMax}/u · +{spec.flipHeat} heat
+                                            </p>
+                                            <div className="grid grid-cols-3 gap-1">
+                                              <button
+                                                type="button"
+                                                disabled={qty < 1 || cornerLeft <= 0}
+                                                onClick={() => {
+                                                  const r = flipDrugStash(state, tier, 'corner');
+                                                  setState(r.state);
+                                                  setToast(r.msg);
+                                                  playSfx(r.ok ? 'coin' : 'click', state.settings.muted);
+                                                }}
+                                                className="h-7 border border-[#c8963e] bg-[#211a10] text-[10px] text-[#ecebe4] disabled:opacity-40"
+                                              >
+                                                Flip 1
+                                              </button>
+                                              <button
+                                                type="button"
+                                                disabled={qty < 2 || !bulkReady}
+                                                onClick={() => {
+                                                  const r = flipDrugStash(state, tier, 'bulk');
+                                                  setState(r.state);
+                                                  setToast(r.msg);
+                                                  playSfx(r.ok ? 'coin' : 'click', state.settings.muted);
+                                                }}
+                                                className="h-7 border border-[#b23a3a] bg-[#1f1313] text-[10px] text-[#e08282] disabled:opacity-40"
+                                              >
+                                                Bulk
+                                              </button>
+                                              <button
+                                                type="button"
+                                                disabled={qty < 1 || useLeft <= 0}
+                                                onClick={() => {
+                                                  const r = useFromDrugStash(state, tier);
+                                                  setState(r.state);
+                                                  setToast(r.msg);
+                                                  playSfx(r.ok ? 'click' : 'click', state.settings.muted);
+                                                }}
+                                                className="h-7 border border-[#7c5cbf] bg-[#1e182b] text-[10px] text-[#d5c6f2] disabled:opacity-40"
+                                              >
+                                                Use
+                                              </button>
+                                            </div>
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                    <p className="text-[10px] text-[#6c6a76]">
+                                      Re-up wholesale at Alley Plug &amp; Stash on the Map. Heavy flipping can pull homies or family into spirals.
+                                    </p>
+                                  </div>
+                                );
+                              })()}
                               <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
                                 {(
                                   [

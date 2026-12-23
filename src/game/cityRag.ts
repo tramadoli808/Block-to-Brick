@@ -225,6 +225,20 @@ export function buildCityRagEdition(state: GameState): CityRagEdition {
     });
   }
 
+  const topRelease = (state.player.musicReleases ?? []).find((r) => r.monthsLeft > 0);
+  const topBeef = (state.player.musicBeefs ?? [])[0];
+  if (topBeef) {
+    blotter.push({
+      tag: 'WAX',
+      text: `Diss battle heating up between ${state.player.nickname || state.player.name} and ${topBeef.artistName}.`,
+    });
+  } else if (topRelease) {
+    blotter.push({
+      tag: 'SOUND',
+      text: `"${topRelease.title}" (${topRelease.format.toUpperCase()}) making noise on local speakers.`,
+    });
+  }
+
   for (const f of recentFeed.slice(0, 2)) {
     if (f.title !== recentViolence?.title) {
       blotter.push({

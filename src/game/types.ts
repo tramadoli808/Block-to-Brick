@@ -316,6 +316,7 @@ export interface VehicleRecord {
   tuneLevel?: number;
   impounded?: boolean;
   hot?: boolean;
+  vandalized?: boolean;
 }
 
 export interface AutoLotListing {
@@ -675,6 +676,50 @@ export interface Npc {
   podMet?: boolean;
   heldWeapons?: WeaponInstance[];
   hasOwnWeapon?: boolean;
+  spiral?: NpcSpiralState | null;
+  lastPressedTurn?: number;
+}
+
+export type MusicReleaseFormat = 'single' | 'mixtape' | 'ep';
+
+export interface MusicRelease {
+  id: string;
+  title: string;
+  format: MusicReleaseFormat;
+  quality: number; // 1..100
+  buzz: number; // 0..100
+  monthsLeft: number;
+  monthlyBase: number;
+  totalEarned: number;
+  featuredName?: string;
+  dissTargetId?: string;
+  dissTargetName?: string;
+  releasedTurn: number;
+}
+
+export interface MusicBeef {
+  id: string;
+  artistName: string;
+  gangId?: GangId | null;
+  intensity: 1 | 2 | 3;
+  startedTurn: number;
+  tracksDropped: number;
+  lastReplyTurn?: number;
+}
+
+export type DrugTierId = 'herb' | 'pills' | 'hard';
+export type DrugStashMap = Record<DrugTierId, number>;
+
+export type NpcSpiralKind = 'addiction' | 'debt' | 'crash';
+
+export interface NpcSpiralState {
+  kind: NpcSpiralKind;
+  severity: 1 | 2 | 3;
+  monthsActive: number;
+  inRehab?: boolean;
+  rehabMonthsLeft?: number;
+  enabledCount?: number;
+  lastIncidentTurn?: number;
 }
 
 export type PregnancyStatus = 'hidden' | 'accepted' | 'denied' | 'solo';
@@ -707,6 +752,7 @@ export interface PropertyRecord {
   acquiredTurn: number;
   fortifiedTurns?: number;
   damagedMonths?: number;
+  damageReason?: string;
 }
 
 export interface RacketRecord {
@@ -918,6 +964,12 @@ export interface PlayerState {
   scannerActiveTurn?: number;
   lastAmbushTurn?: number;
   nextPropDiscountPct?: number;
+  musicReleases?: MusicRelease[];
+  musicBeefs?: MusicBeef[];
+  cypherStreak?: number;
+  drugStash?: DrugStashMap;
+  drugTolerance?: number;
+  trapHeat?: number;
 }
 
 export type RadioStationId = 'street' | 'night' | 'county' | 'custom';

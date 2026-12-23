@@ -58,6 +58,14 @@ import {
   setPairTreaty,
 } from './gangPolitics';
 import { addHealthCondition, defaultSkills, ensureLifeFields, getPrimaryCommittedPartner, scrubOpenCrimes, tickAgingBillsAndHealth } from './lifeSim';
+import {
+  ensureHoodCultureFields,
+  resolveSpiralEventChoice,
+  tickDrugTrapRiskMonthly,
+  tickEscalatingRetaliationMonthly,
+  tickMusicCatalogMonthly,
+  tickNpcSpiralsMonthly,
+} from './hoodCulture';
 import { resolvePregnancyEvent, tickPregnancies } from './pregnancy';
 import { ALL_PLUGINS, isPluginActive, runTurnPlugins } from './plugins';
 import { tickNpcMortality, tickPlayerLethalRisks } from './mortality';
@@ -662,6 +670,7 @@ export function createNewGameState(
     lastSavedAt: null,
   };
   const seeded = seedAllGangNpcs(initial, createNpc, 3);
+  ensureHoodCultureFields(seeded);
   return hydrateGangPolitics(seeded, rng);
 }
 
@@ -2065,6 +2074,10 @@ export function advanceTurnState(prev: GameState): GameState {
     tickBodyRecovery(next, rng, addFeed);
     tickAgingBillsAndHealth(next, rng, addFeed, addBanner);
     tickPregnancies(next, rng, createNpc, addFeed, addBanner);
+    tickMusicCatalogMonthly(next, rng, addFeed, addBanner);
+    tickDrugTrapRiskMonthly(next, rng, addFeed, addBanner);
+    tickNpcSpiralsMonthly(next, rng, addFeed, addBanner);
+    tickEscalatingRetaliationMonthly(next, rng, addFeed, addBanner);
   }
   if (!next.player.dead) {
     tickNpcMortality(next, rng, addFeed, addBanner);
@@ -2589,6 +2602,11 @@ export function resolveEventChoiceState(prev: GameState, choiceId: string): Game
       const pregBody = resolvePregnancyEvent(next, evt, choiceId, rng, deltas);
       if (pregBody !== null) {
         body = pregBody;
+        break;
+      }
+      const spiralBody = resolveSpiralEventChoice(next, evt, choiceId, rng, deltas);
+      if (spiralBody !== null) {
+        body = spiralBody;
         break;
       }
       const autoBody = resolveWorldDramaChoice(next, evt, choiceId, rng, deltas);

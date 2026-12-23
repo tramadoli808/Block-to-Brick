@@ -157,6 +157,7 @@ export function fortifySinglePropertyState(
   next.player.bank -= cost - fromCash;
   target.fortifiedTurns = Math.max(target.fortifiedTurns ?? 0, 3);
   target.damagedMonths = 0;
+  target.damageReason = undefined;
   next.feed.unshift({
     id: uid('f'),
     turn: next.turn,

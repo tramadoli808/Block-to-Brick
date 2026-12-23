@@ -303,6 +303,67 @@ export const SelfLifeTab: React.FC<SelfLifeTabProps> = ({
           </div>
         </section>
       </div>
+
+      {/* Music Catalog, Royalties & Diss Beefs */}
+      <section className="border border-[#262632] bg-[#111115] p-4 space-y-2.5">
+        {(() => {
+          const releases = p.musicReleases ?? [];
+          const beefs = p.musicBeefs ?? [];
+          const activeEst = releases
+            .filter((r) => r.monthsLeft > 0)
+            .reduce((s, r) => s + Math.round(r.monthlyBase * (0.45 + r.buzz / 105) * (r.dissTargetName ? 1.25 : 1)), 0);
+          return (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-[#ecebe4]">Music Catalog &amp; Diss Beefs</h3>
+                <span className="text-[11px] text-[#6fa2d4] tabular-nums">
+                  {releases.filter((r) => r.monthsLeft > 0).length} active · est. +${activeEst}/mo · streak {p.cypherStreak ?? 0}
+                </span>
+              </div>
+              {releases.length === 0 && beefs.length === 0 ? (
+                <p className="text-[11px] text-[#9896a3]">
+                  Visit Midnight Sound Studio to cut named singles, mixtapes, or EPs for monthly royalties, or run free cyphers at Parks &amp; Courts.
+                </p>
+              ) : (
+                <div className="divide-y divide-[#262632]">
+                  {releases.slice(0, 5).map((rel) => (
+                    <div key={rel.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-[11px]">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-[#ecebe4] truncate">
+                          {rel.title}
+                          {rel.featuredName ? <span className="font-normal text-[#9896a3]"> ft. {rel.featuredName}</span> : null}
+                        </div>
+                        <div className="text-[10px] text-[#9896a3] tabular-nums">
+                          {rel.format.toUpperCase()} · Qual {rel.quality}/100 · Buzz {rel.buzz}%
+                          {rel.dissTargetName ? ` · Diss: ${rel.dissTargetName}` : ''}
+                        </div>
+                      </div>
+                      <div className="text-right text-[10px] tabular-nums">
+                        <div className={rel.monthsLeft > 0 ? 'text-[#4fb477] font-semibold' : 'text-[#6c6a76]'}>
+                          {rel.monthsLeft > 0 ? `${rel.monthsLeft}m left` : 'Catalog ended'}
+                        </div>
+                        <div className="text-[#6c6a76]">Earned ${rel.totalEarned}</div>
+                      </div>
+                    </div>
+                  ))}
+                  {beefs.length > 0 && (
+                    <div className="pt-2 text-[10px] text-[#d96363]">
+                      Active Wax Beefs:{' '}
+                      {beefs.slice(0, 3).map((b, idx) => (
+                        <span key={b.id}>
+                          {idx > 0 ? ' · ' : ''}
+                          {b.artistName} (Tier {b.intensity}, {b.tracksDropped} track{b.tracksDropped === 1 ? '' : 's'})
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
+          );
+        })()}
+      </section>
     </div>
   );
 };
+

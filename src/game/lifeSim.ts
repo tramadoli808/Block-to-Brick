@@ -13,6 +13,7 @@ import type {
 } from './types';
 
 import { killNpc } from './mortality';
+import { ensureHoodCultureFields } from './hoodCulture';
 import { canUseTurnAction, clamp, cloneGameState, recordTurnAction, uid } from './utils';
 
 export function defaultSkills(): Record<SkillKey, number> {
@@ -43,6 +44,7 @@ export function ensureLifeFields(state: GameState): void {
     if (pr.fortifiedTurns === undefined) pr.fortifiedTurns = 0;
     if (pr.damagedMonths === undefined) pr.damagedMonths = 0;
   }
+  ensureHoodCultureFields(state);
 }
 
 export function meetsEducation(current: EducationLevel, req?: EducationLevel): boolean {

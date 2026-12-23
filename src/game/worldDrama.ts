@@ -27,6 +27,7 @@ import {
   hasPrisonShank,
   stripPrisonShanks,
 } from './prisonAndCourt';
+import { maybeRollSpiralEvent } from './hoodCulture';
 import type { CreateNpcFn } from './gangOps';
 import type {
   FeedEntry,
@@ -847,6 +848,10 @@ export function rollAutoProgressionEvent(state: GameState, rng: () => number): P
     }
   } else {
     /* ---------------- FREE LIFE BITLIFE-STYLE AUTO DRAMA ---------------- */
+    const spiralEvt = maybeRollSpiralEvent(state, rng);
+    if (spiralEvt) {
+      push(2.7, spiralEvt, 3);
+    }
 
     // 1. Family member pops up with a favor / bill / celebration
     if (livingFam.length > 0) {

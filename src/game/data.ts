@@ -609,3 +609,136 @@ export const RUMOR_POOL = [
   'Word says the Courthouse docket is backed up four months.',
   'Suburbs stay peaceful, unless a blood rival tracks your plates.',
 ];
+
+export const MUSIC_RELEASE_CATALOG: Record<
+  'single' | 'mixtape' | 'ep',
+  {
+    label: string;
+    cost: number;
+    durationMonths: number;
+    baseRoyalty: number;
+    cloutGain: number;
+    buzzGain: number;
+    blurb: string;
+  }
+> = {
+  single: {
+    label: 'Single',
+    cost: 45,
+    durationMonths: 6,
+    baseRoyalty: 36,
+    cloutGain: 6,
+    buzzGain: 28,
+    blurb: 'Quick booth cut · 6m royalties + fast clout',
+  },
+  mixtape: {
+    label: 'Mixtape',
+    cost: 140,
+    durationMonths: 9,
+    baseRoyalty: 84,
+    cloutGain: 14,
+    buzzGain: 48,
+    blurb: 'Street tape · 9m streaming & USB checks',
+  },
+  ep: {
+    label: 'EP',
+    cost: 280,
+    durationMonths: 12,
+    baseRoyalty: 155,
+    cloutGain: 24,
+    buzzGain: 68,
+    blurb: 'Full studio project · 12m heavy royalties',
+  },
+};
+
+export const MUSIC_TITLE_POOL = [
+  'Asphalt Sermons',
+  '3AM on Commercial',
+  'Porch Light Confessions',
+  'County Mail',
+  'No Sleep in Projects',
+  'Cornerstone Tape',
+  'Borrowed Iron',
+  'Sodium Bulbs',
+  'Red & Blue Rearview',
+  'Paper & Concrete',
+  'Last Bus Out',
+  'Tape Over Glass',
+];
+
+export const LOCAL_ARTIST_POOL = [
+  'Lil Cinder',
+  'K-Dotty',
+  'Brickyard Tone',
+  'Drea Stacks',
+  'Marrow Slim',
+  'Nino 4th',
+  'V9 Marv',
+  'Suga Loaf',
+];
+
+export const DRUG_TIER_CATALOG: Record<
+  'herb' | 'pills' | 'hard',
+  {
+    id: 'herb' | 'pills' | 'hard';
+    name: string;
+    shortName: string;
+    wholesaleCost: number;
+    packUnits: number;
+    streetPriceMin: number;
+    streetPriceMax: number;
+    flipHeat: number;
+    stingRisk: number;
+    useStressDrop: number;
+    toleranceGain: number;
+    odRiskBase: number;
+    blurb: string;
+  }
+> = {
+  herb: {
+    id: 'herb',
+    name: 'Loud / Herb Pack',
+    shortName: 'Loud',
+    wholesaleCost: 90,
+    packUnits: 4,
+    streetPriceMin: 42,
+    streetPriceMax: 68,
+    flipHeat: 5,
+    stingRisk: 0.04,
+    useStressDrop: 22,
+    toleranceGain: 10,
+    odRiskBase: 0,
+    blurb: 'Steady corner flips · light heat · calms nerves',
+  },
+  pills: {
+    id: 'pills',
+    name: 'Pills & Lean',
+    shortName: 'Pills',
+    wholesaleCost: 195,
+    packUnits: 3,
+    streetPriceMin: 110,
+    streetPriceMax: 165,
+    flipHeat: 11,
+    stingRisk: 0.11,
+    useStressDrop: 30,
+    toleranceGain: 18,
+    odRiskBase: 0.035,
+    blurb: 'High markup · feeds addiction · heavy heat',
+  },
+  hard: {
+    id: 'hard',
+    name: 'Hard / Brick',
+    shortName: 'Hard',
+    wholesaleCost: 380,
+    packUnits: 2,
+    streetPriceMin: 275,
+    streetPriceMax: 410,
+    flipHeat: 18,
+    stingRisk: 0.2,
+    useStressDrop: 38,
+    toleranceGain: 28,
+    odRiskBase: 0.12,
+    blurb: 'Major trap paper · taskforce target · severe OD/spiral risk',
+  },
+};
+
