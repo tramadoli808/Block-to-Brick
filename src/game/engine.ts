@@ -58,6 +58,7 @@ import {
   setPairTreaty,
 } from './gangPolitics';
 import { addHealthCondition, defaultSkills, ensureLifeFields, getPrimaryCommittedPartner, scrubOpenCrimes, tickAgingBillsAndHealth } from './lifeSim';
+import { resolvePregnancyEvent, tickPregnancies } from './pregnancy';
 import { ALL_PLUGINS, isPluginActive, runTurnPlugins } from './plugins';
 import { tickNpcMortality, tickPlayerLethalRisks } from './mortality';
 import { resolveWorldDramaChoice, seedAllGangNpcs, setGangTreaty, tickLivingGangWars } from './worldDrama';
@@ -454,8 +455,8 @@ export function generateInitialNpcs(
     );
   });
 
-  npcs.push(createNpc('npc_homie_1', 'Day-One Homie', 'homie', null, dinerId, 19, 34, rng));
-  npcs.push(createNpc('npc_homie_2', 'Barber Regular', 'homie', gC?.id ?? null, barberId, 22, 28, rng));
+  npcs.push(createNpc('npc_homie_1', 'Day-One Homie', 'homie', null, dinerId, rng() < 0.40 ? 16 + Math.floor(rng() * 2) : 18 + Math.floor(rng() * 3), 34, rng));
+  npcs.push(createNpc('npc_homie_2', 'Barber Regular', 'homie', gC?.id ?? null, barberId, rng() < 0.25 ? 16 + Math.floor(rng() * 2) : 19 + Math.floor(rng() * 5), 28, rng));
   npcs.push(createNpc('npc_crew_contact', `${gB?.name ?? 'Crew'} Scout`, 'homie', gB?.id ?? null, laundryId, 24, 24, rng));
   npcs.push(createNpc('npc_coworker_1', 'Shop Contact', 'coworker', null, autoId, 28, 16, rng, { glasses: true }));
   npcs.push(createNpc('npc_partner_pot', 'Local Singer', 'homie', null, studioId, 20, 28, rng));
@@ -467,7 +468,7 @@ export function generateInitialNpcs(
     })
   );
   npcs.push(
-    createNpc('npc_rival_2', `${gA?.name ?? 'Street'} Lookout`, 'rival', gA?.id ?? null, gATile, 21, -20, rng, {
+    createNpc('npc_rival_2', `${gA?.name ?? 'Street'} Lookout`, 'rival', gA?.id ?? null, gATile, rng() < 0.45 ? 15 + Math.floor(rng() * 3) : 18 + Math.floor(rng() * 4), -20, rng, {
       grudge: 'tension',
       grudgeScore: 26,
     })
@@ -557,6 +558,7 @@ export function createNewGameState(
     npcs,
     properties: [],
     rackets: [],
+    pregnancies: [],
     player: {
       name: look.name,
       gender: startGender,
@@ -2062,6 +2064,7 @@ export function advanceTurnState(prev: GameState): GameState {
   if (!next.player.dead) {
     tickBodyRecovery(next, rng, addFeed);
     tickAgingBillsAndHealth(next, rng, addFeed, addBanner);
+    tickPregnancies(next, rng, createNpc, addFeed, addBanner);
   }
   if (!next.player.dead) {
     tickNpcMortality(next, rng, addFeed, addBanner);
@@ -2131,6 +2134,10 @@ export function keepHeadDownSkip(prev: GameState, months = 6): GameState {
       },
     };
     cur = advanceTurnState(pre);
+    if (cur.pendingEvent?.templateId.startsWith('auto_pregnancy_')) {
+      elapsed += 1;
+      break;
+    }
     cur.pendingEvent = null;
     elapsed += 1;
     if (cur.prison && !cur.player.dead && cur.prison.solitaryMonths === 0) {
@@ -2579,6 +2586,11 @@ export function resolveEventChoiceState(prev: GameState, choiceId: string): Game
       }
       break;
     default: {
+      const pregBody = resolvePregnancyEvent(next, evt, choiceId, rng, deltas);
+      if (pregBody !== null) {
+        body = pregBody;
+        break;
+      }
       const autoBody = resolveWorldDramaChoice(next, evt, choiceId, rng, deltas);
       if (autoBody !== null) {
         body = autoBody;

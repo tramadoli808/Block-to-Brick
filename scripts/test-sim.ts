@@ -2173,9 +2173,10 @@ test('22-weapon catalog, weapon sharing/cooling, gang stash, Pod B contraband & 
   markCarryWeaponHot(wState, 2);
   assert.equal(wState.player.weapons[0].hot, true);
 
-  const homie = wState.npcs.find((n) => n.alive && !n.inPrison)!;
+  const homie = wState.npcs.find((n) => n.alive && !n.inPrison && n.age >= 18)!;
   homie.bond = 60;
   homie.grudge = 'none';
+  homie.hasOwnWeapon = true;
   const cooled = giveOrLendWeaponToNpc(wState, gunId, homie.id, 'cool');
   assert.equal(cooled.ok, true);
   assert.equal(cooled.state.player.weapons.length, 0);

@@ -119,16 +119,17 @@ export function meetNewGangMember(prev: GameState, createNpcFn: CreateNpcFn): { 
   const turfTiles = next.tiles.filter((t) => !t.isRoad && t.gangId === gId);
   const tile = turfTiles.length > 0 ? pick(turfTiles, rng).id : next.player.homeTileId;
   const g: Gender = rng() < 0.65 ? 'man' : rng() < 0.92 ? 'woman' : 'non-binary';
-  const startRank = 1 + Math.floor(rng() * 2);
+  const memberAge = rng() < 0.30 ? 15 + Math.floor(rng() * 3) : 18 + Math.floor(rng() * 14);
+  const startRank = memberAge < 18 ? (rng() < 0.8 ? 1 : 2) : 1 + Math.floor(rng() * 2);
   const role = `${gang.tag} ${getRankLabel(gang, startRank)}`;
   const usedNames = getUsedGangNames(next, gang);
   let npc: Npc | null = null;
   for (let attempt = 0; attempt < 8; attempt++) {
-    const candidate = createNpcFn(uid('crew'), role, 'crew', gId, tile, 18 + Math.floor(rng() * 14), 16, rng, {
+    const candidate = createNpcFn(uid('crew'), role, 'crew', gId, tile, memberAge, 16, rng, {
       gender: g,
       crewRank: startRank,
       hairColor: pick(NATURAL_HAIR_COLORS, rng),
-      goldChain: rng() < 0.3,
+      goldChain: memberAge >= 18 && rng() < 0.3,
     });
     if (!usedNames.has(candidate.name.trim().toLowerCase())) {
       npc = candidate;

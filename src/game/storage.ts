@@ -230,6 +230,7 @@ export function loadSavedGameWithFactory(
       memorials: parsed.memorials ?? [],
       properties: parsed.properties ?? [],
       rackets: Array.isArray(parsed.rackets) ? parsed.rackets : [],
+      pregnancies: Array.isArray(parsed.pregnancies) ? parsed.pregnancies : [],
       gangPoliticsLog: Array.isArray(parsed.gangPoliticsLog) ? parsed.gangPoliticsLog : [],
       eventCooldowns: parsed.eventCooldowns ?? {},
       turnActions: parsed.turnActions ? { ...parsed.turnActions } : {},

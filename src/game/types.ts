@@ -674,6 +674,26 @@ export interface Npc {
   cheatedOnPlayer?: boolean;
   podMet?: boolean;
   heldWeapons?: WeaponInstance[];
+  hasOwnWeapon?: boolean;
+}
+
+export type PregnancyStatus = 'hidden' | 'accepted' | 'denied' | 'solo';
+
+export interface PregnancyRecord {
+  id: string;
+  carrier: 'player' | 'npc';
+  motherNpcId: string | null;
+  fatherNpcId: string | null;
+  partnerName: string;
+  conceivedTurn: number;
+  monthsElapsed: number;
+  discoveryMonth: number;
+  discovered: boolean;
+  status: PregnancyStatus;
+  wasAffair: boolean;
+  abortionAsked: boolean;
+  childSupportOnBirth?: boolean;
+  partnerReaction?: 'supportive' | 'hurt' | 'furious' | 'distant';
 }
 
 export interface PropertyRecord {
@@ -977,6 +997,7 @@ export interface GameState {
   gangs: Gang[];
   gangPoliticsLog?: GangPoliticsEvent[];
   npcs: Npc[];
+  pregnancies?: PregnancyRecord[];
   properties: PropertyRecord[];
   rackets?: RacketRecord[];
   player: PlayerState;

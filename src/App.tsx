@@ -3111,7 +3111,11 @@ export default function App() {
 
               {feedSubTab === 'life' ? (
                 <>
-                  {state.pendingEvent && (!state.prison || state.pendingEvent.templateId.startsWith('auto_prison_')) && state.settings.eventPopupMode === 'inline' && (
+                  {state.pendingEvent &&
+                    (!state.prison ||
+                      state.pendingEvent.templateId.startsWith('auto_prison_') ||
+                      state.pendingEvent.templateId.startsWith('auto_pregnancy_')) &&
+                    state.settings.eventPopupMode === 'inline' && (
                     <section className="border border-[#d8d4c8] bg-[#111115] p-4">
                       <div className="text-[10px] text-[#c8963e]">{state.pendingEvent.location}</div>
                       <h2 className="mt-0.5 text-sm font-semibold text-[#ecebe4]">{state.pendingEvent.title}</h2>
@@ -3661,8 +3665,12 @@ export default function App() {
                     {/* Weapon Lending / Borrowing / Retrieval on Contact Profile */}
                     {selectedNpc.alive && (() => {
                       const heldFromPlayer = (selectedNpc.heldWeapons ?? []).filter((w) => w.ownerId === 'player');
+                      const hasOwnHeld = (selectedNpc.heldWeapons ?? []).some((w) => w.ownerId === selectedNpc.id);
+                      const alreadyHolding = state.player.weapons.some((w) => w.ownerId === selectedNpc.id);
+                      const knownUnarmed = selectedNpc.hasOwnWeapon === false && !hasOwnHeld;
                       const shareCheck = canShareWeaponWithNpc(state, selectedNpc.id);
-                      const canBorrow = shareCheck.ok && canUseTurnAction(state, `borrow:npc:${selectedNpc.id}`, 1);
+                      const canAskCd = canUseTurnAction(state, `borrow:npc:${selectedNpc.id}`, 1);
+                      const canBorrow = shareCheck.ok && !alreadyHolding && !knownUnarmed && canAskCd;
                       const sameSpot = Boolean(state.prison) === Boolean(selectedNpc.inPrison);
                       if (!shareCheck.ok && heldFromPlayer.length === 0) return null;
                       return (
@@ -3680,7 +3688,13 @@ export default function App() {
                               }}
                               className="h-7 border border-[#4a7ba7]/70 bg-[#141d26] px-2 text-[10px] text-[#6fa2d4] disabled:opacity-40"
                             >
-                              {canBorrow ? 'Borrow Iron' : 'Borrowed (Done)'}
+                              {alreadyHolding
+                                ? 'Holding Piece'
+                                : knownUnarmed
+                                  ? 'No Piece'
+                                  : canAskCd
+                                    ? 'Borrow Iron'
+                                    : 'Borrowed (Done)'}
                             </button>
                           )}
                           {heldFromPlayer.map((hw) => (

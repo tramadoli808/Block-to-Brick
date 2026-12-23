@@ -726,6 +726,7 @@ export function getWeaponTier(w: Pick<WeaponInstance, 'tier' | 'defId'>): 0 | 1 
 export function canShareWeaponWithNpc(state: GameState, npcId: string): { ok: boolean; reason?: string } {
   const npc = state.npcs.find((n) => n.id === npcId);
   if (!npc || !npc.alive) return { ok: false, reason: 'Contact unavailable.' };
+  if (npc.age < 15) return { ok: false, reason: 'Too young for iron.' };
   const isJailed = Boolean(state.prison);
   const npcJailed = Boolean(npc.inPrison);
   if (isJailed && !npcJailed) return { ok: false, reason: 'Cannot pass steel across the visiting glass.' };
@@ -734,6 +735,62 @@ export function canShareWeaponWithNpc(state: GameState, npcId: string): { ok: bo
   if (npc.grudge === 'blood' || npc.grudge === 'beef') return { ok: false, reason: 'Bad blood — too risky.' };
   if (npc.bond < 25) return { ok: false, reason: 'Need Bond +25 to trust with iron.' };
   return { ok: true };
+}
+
+function hashNpcKey(id: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < id.length; i++) {
+    h ^= id.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return Math.abs(h);
+}
+
+export function getNpcWeaponOwnershipChance(npc: GameState['npcs'][number], isJailed: boolean): number {
+  if (npc.age < 15) return 0;
+  const isTeen = npc.age < 18;
+  let chance: number;
+  if (isJailed) {
+    chance = isTeen ? 0.24 : 0.28;
+    if (npc.gangId) chance += 0.22;
+    if (npc.traits.includes('hothead') || npc.traits.includes('paranoid')) chance += 0.18;
+    if (npc.traits.includes('straight-edge')) chance -= 0.16;
+    return clamp(chance, 0.08, 0.72);
+  }
+  if (npc.gangId) {
+    chance = isTeen
+      ? 0.52 + Math.max(0, (npc.crewRank ?? 1) - 1) * 0.08
+      : 0.62 + Math.max(0, (npc.crewRank ?? 1) - 1) * 0.12;
+  } else if (npc.group === 'family') {
+    // Family members aren't automatically unarmed or armed—realistic roll with light home-defense tilt.
+    chance = isTeen ? 0.18 : 0.24;
+    if (/(dad|pops|father|uncle|brother)/i.test(npc.role)) chance += isTeen ? 0.06 : 0.08;
+  } else if (npc.group === 'rival' || npc.group === 'crew') {
+    chance = isTeen ? 0.56 : 0.65;
+  } else if (npc.group === 'homie') {
+    chance = isTeen ? 0.30 : 0.42;
+  } else if (npc.group === 'partner') {
+    chance = isTeen ? 0.20 : 0.26;
+  } else {
+    chance = isTeen ? 0.10 : 0.14;
+  }
+  if (npc.traits.includes('hothead')) chance += 0.14;
+  if (npc.traits.includes('paranoid')) chance += 0.14;
+  if (npc.traits.includes('greedy')) chance += 0.05;
+  if (npc.traits.includes('straight-edge')) chance -= 0.14;
+  if (npc.age >= 68) chance -= 0.10;
+  return clamp(chance, 0.06, isTeen ? 0.80 : 0.92);
+}
+
+function pickNpcPersonalWeaponPool(npc: GameState['npcs'][number], isJailed: boolean): string[] {
+  if (isJailed) return ['shank', 'padlock_sock', 'box_cutter'];
+  // 15–17 year olds carry lighter gear (rare 9mm is rolled separately for gang-affiliated teens only).
+  if (npc.age < 18) return ['blade', 'crowbar', 'pistol22', 'snub38', 'pistol380'];
+  if (npc.gangId && npc.crewRank >= 3) return ['pistol9', 'pistol45', 'revolver', 'pump12'];
+  if (npc.gangId) return ['snub38', 'pistol380', 'pistol9', 'blade'];
+  if (npc.group === 'family') return ['snub38', 'pistol22', 'pistol380', 'pump12', 'crowbar', 'blade'];
+  if (npc.bond >= 55) return ['snub38', 'pistol380', 'pistol9'];
+  return ['blade', 'crowbar', 'pistol22', 'snub38'];
 }
 
 export function giveOrLendWeaponToNpc(
@@ -765,6 +822,12 @@ export function giveOrLendWeaponToNpc(
 
   if (!npc.heldWeapons) npc.heldWeapons = [];
 
+  const isFamilyTeen = npc.group === 'family' && npc.age < 18;
+  if (isFamilyTeen) {
+    next.player.stress = clamp(next.player.stress + 10, 0, 100);
+    next.player.heat = clamp(next.player.heat + 4, 0, 100);
+  }
+
   if (mode === 'give') {
     moved.ownerId = npc.id;
     moved.custody = 'npc';
@@ -784,13 +847,14 @@ export function giveOrLendWeaponToNpc(
       location: next.prison ? 'County Pod B' : 'Back Alley Handoff',
       title: `Gave ${moved.name} to ${npc.name}`,
       body: moved.hot
-        ? `Handed off the hot ${moved.name} for keeps. Off your person now — ballistics trail cooled a bit.`
-        : `Slid your ${moved.name} into ${npc.name}’s hands. Real trust built.`,
+        ? `Handed off the hot ${moved.name} for keeps. Off your person now — ballistics trail cooled a bit.${isFamilyTeen ? ' Putting heat on your own young family weighs heavy.' : ''}`
+        : `Slid your ${moved.name} into ${npc.name}’s hands. Real trust built.${isFamilyTeen ? ' Putting iron in your own young family’s hands carries real risk.' : ''}`,
       speakerId: npc.id,
       speakerName: npc.name,
       deltas: [
         { label: `+${bondGain} bond`, tone: 'pos' },
         ...(heatDrop > 0 ? [{ label: `-${heatDrop} heat`, tone: 'blue' as const }] : []),
+        ...(isFamilyTeen ? [{ label: '+10 stress', tone: 'neutral' as const }, { label: '+4 heat', tone: 'heat' as const }] : []),
       ],
     });
     return { state: next, ok: true, msg: `Gave ${moved.name} to ${npc.name}.` };
@@ -817,13 +881,14 @@ export function giveOrLendWeaponToNpc(
     location: next.prison ? 'County Pod B' : 'Safe Drop',
     title: mode === 'cool' ? `Stashed Hot ${moved.name} w/ ${npc.name}` : `Lent ${moved.name} to ${npc.name}`,
     body: moved.hot
-      ? `${npc.name} wrapped it in oilcloth to sit off-body. Cools clean in ${moved.coolMonthsLeft} month${moved.coolMonthsLeft === 1 ? '' : 's'} — watch out for sweeps.`
-      : `${npc.name} is holding your ${moved.name} until you ask for it back.`,
+      ? `${npc.name} wrapped it in oilcloth to sit off-body. Cools clean in ${moved.coolMonthsLeft} month${moved.coolMonthsLeft === 1 ? '' : 's'} — watch out for sweeps.${isFamilyTeen ? ' Dragging young family into it adds stress and heat.' : ''}`
+      : `${npc.name} is holding your ${moved.name} until you ask for it back.${isFamilyTeen ? ' Dragging young family into it adds stress and heat.' : ''}`,
     speakerId: npc.id,
     speakerName: npc.name,
     deltas: [
       ...(moved.hot ? [{ label: 'cooling 3m', tone: 'blue' as const }, { label: '-8 heat', tone: 'pos' as const }] : []),
       { label: `${bondDelta >= 0 ? '+' : ''}${bondDelta} bond`, tone: bondDelta >= 0 ? 'pos' : 'neutral' },
+      ...(isFamilyTeen ? [{ label: '+10 stress', tone: 'neutral' as const }, { label: '+4 heat', tone: 'heat' as const }] : []),
     ],
   });
   return {
@@ -882,6 +947,10 @@ export function borrowWeaponFromNpc(prev: GameState, npcId: string): { state: Ga
   const shareCheck = canShareWeaponWithNpc(prev, npcId);
   if (!shareCheck.ok) return { state: prev, ok: false, msg: shareCheck.reason ?? 'Cannot borrow.' };
   const npcSrc = prev.npcs.find((n) => n.id === npcId)!;
+  const alreadyBorrowed = prev.player.weapons.find((w) => w.ownerId === npcId);
+  if (alreadyBorrowed) {
+    return { state: prev, ok: false, msg: `Already holding ${npcSrc.name}’s ${alreadyBorrowed.name}.` };
+  }
   const cdKey = `borrow:npc:${npcId}`;
   if (!canUseTurnAction(prev, cdKey, 1)) {
     return { state: prev, ok: false, msg: `Already asked ${npcSrc.name} for iron this month.` };
@@ -892,7 +961,7 @@ export function borrowWeaponFromNpc(prev: GameState, npcId: string): { state: Ga
   const npc = next.npcs.find((n) => n.id === npcId)!;
   const isJailed = Boolean(next.prison);
 
-  // If NPC already holds a weapon they own, hand that exact item; otherwise spot a fitting piece
+  // If NPC already holds a weapon they own, hand that exact item.
   const ownedHeld = (npc.heldWeapons ?? []).find((w) => w.ownerId === npc.id);
   let loaned: WeaponInstance | null = null;
   if (ownedHeld) {
@@ -900,17 +969,34 @@ export function borrowWeaponFromNpc(prev: GameState, npcId: string): { state: Ga
       return { state: prev, ok: false, msg: 'No firearms inside Pod B.' };
     }
     npc.heldWeapons = (npc.heldWeapons ?? []).filter((w) => w.id !== ownedHeld.id);
+    npc.hasOwnWeapon = true;
     loaned = { ...ownedHeld, ownerId: npc.id, custody: 'player', custodyNpcId: undefined, coolMonthsLeft: undefined };
   } else {
-    const rng = createRng(next.city.seed + next.turn * 47 + npc.name.length * 19);
-    const pool = isJailed
-      ? ['shank', 'padlock_sock', 'box_cutter']
-      : npc.gangId && npc.crewRank >= 3
-        ? ['pistol9', 'pistol45', 'revolver', 'pump12']
-        : npc.bond >= 55
-          ? ['snub38', 'pistol380', 'pistol9']
-          : ['blade', 'crowbar', 'pistol22', 'snub38'];
-    const defId = pick(pool, rng);
+    // Persistent ownership roll — not every adult carries/owns a piece, and declining persists.
+    const rng = createRng(next.city.seed + hashNpcKey(npc.id) * 97 + (isJailed ? 503 : 0));
+    if (npc.hasOwnWeapon === undefined) {
+      npc.hasOwnWeapon = rng() < getNpcWeaponOwnershipChance(npc, isJailed);
+    }
+    if (!npc.hasOwnWeapon) {
+      next.feed.unshift({
+        id: uid('f'),
+        turn: next.turn,
+        month: next.month,
+        year: next.timeline_year,
+        category: 'social',
+        location: isJailed ? 'County Pod B' : 'Quick Ask',
+        title: `${npc.name} Has No Piece`,
+        body: isJailed
+          ? `${npc.name} shook their head — nothing tucked under the bunk.`
+          : `${npc.name} told you plainly they don’t keep a piece around.`,
+        speakerId: npc.id,
+        speakerName: npc.name,
+        deltas: [{ label: 'no iron', tone: 'neutral' }],
+      });
+      return { state: next, ok: false, msg: `${npc.name} doesn’t keep a piece.` };
+    }
+    const pool = pickNpcPersonalWeaponPool(npc, isJailed);
+    const defId = !isJailed && npc.age < 18 && npc.gangId && rng() < 0.14 ? 'pistol9' : pick(pool, rng);
     loaned = createWeaponInstance(defId, 'loot');
     if (loaned) {
       loaned.ownerId = npc.id;
@@ -920,9 +1006,14 @@ export function borrowWeaponFromNpc(prev: GameState, npcId: string): { state: Ga
   }
 
   if (!loaned) return { state: prev, ok: false, msg: 'Nothing spare to borrow.' };
+  const isFamilyTeen = npc.group === 'family' && npc.age < 18;
   next.player.weapons.push(loaned);
   if (!next.player.carryWeaponId) next.player.carryWeaponId = loaned.id;
   npc.bond = clamp(npc.bond - 2, -100, 100);
+  if (isFamilyTeen) {
+    next.player.stress = clamp(next.player.stress + 8, 0, 100);
+    next.player.heat = clamp(next.player.heat + 3, 0, 100);
+  }
   if (isJailed && next.prison && loaned.kind === 'melee') next.prison.hasShank = true;
 
   next.feed.unshift({
@@ -933,10 +1024,14 @@ export function borrowWeaponFromNpc(prev: GameState, npcId: string): { state: Ga
     category: 'social',
     location: isJailed ? 'County Pod B' : 'Back Porch Loan',
     title: `Borrowed ${loaned.name} From ${npc.name}`,
-    body: `${npc.name} spotted you their ${loaned.name}. Keep it clean and bring it back when you’re done.`,
+    body: `${npc.name} spotted you their ${loaned.name}. Keep it clean and bring it back when you’re done.${isFamilyTeen ? ' Borrowing from young family sits heavy on your head.' : ''}`,
     speakerId: npc.id,
     speakerName: npc.name,
-    deltas: [{ label: `borrowed`, tone: 'blue' }, { label: `dmg ${loaned.damage}`, tone: 'gold' }],
+    deltas: [
+      { label: `borrowed`, tone: 'blue' },
+      { label: `dmg ${loaned.damage}`, tone: 'gold' },
+      ...(isFamilyTeen ? [{ label: '+8 stress', tone: 'neutral' as const }, { label: '+3 heat', tone: 'heat' as const }] : []),
+    ],
   });
   return { state: next, ok: true, msg: `Borrowed ${loaned.name} from ${npc.name}.` };
 }

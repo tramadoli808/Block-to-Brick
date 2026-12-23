@@ -35,6 +35,7 @@ export function ensureLifeFields(state: GameState): void {
   if (p.scannerActiveTurn === undefined) p.scannerActiveTurn = 0;
   if (p.nextPropDiscountPct === undefined) p.nextPropDiscountPct = 0;
   if (!Array.isArray(state.rackets)) state.rackets = [];
+  if (!Array.isArray(state.pregnancies)) state.pregnancies = [];
   if (state.city.chaosScore === undefined) state.city.chaosScore = 14;
   if (state.city.activeCrisis === undefined) state.city.activeCrisis = null;
   if (!state.settings.crisisFrequency) state.settings.crisisFrequency = 'standard';

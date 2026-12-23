@@ -200,8 +200,8 @@ export function seedAllGangNpcs(state: GameState, createNpcFn: CreateNpcFn, minP
     const roleSpecs: Array<{ role: string; rank: number; age: number }> = [
       { role: `${g.tag} ${getRankLabel(g, 4)}`, rank: 4, age: 25 + Math.floor(rng() * 7) },
       { role: `${g.tag} ${getRankLabel(g, 3)}`, rank: 3, age: 22 + Math.floor(rng() * 6) },
-      { role: `${g.tag} ${getRankLabel(g, 2)}`, rank: 2, age: 19 + Math.floor(rng() * 5) },
-      { role: `${g.tag} ${getRankLabel(g, 1)}`, rank: 1, age: 18 + Math.floor(rng() * 4) },
+      { role: `${g.tag} ${getRankLabel(g, 2)}`, rank: 2, age: rng() < 0.25 ? 16 + Math.floor(rng() * 2) : 18 + Math.floor(rng() * 6) },
+      { role: `${g.tag} ${getRankLabel(g, 1)}`, rank: 1, age: rng() < 0.40 ? 15 + Math.floor(rng() * 3) : 18 + Math.floor(rng() * 4) },
     ];
 
     for (let k = 0; k < needed; k++) {
@@ -408,7 +408,7 @@ export function tickLivingGangWars(
           state.player.gangId === g.id ? 'crew' : g.relation < -10 ? 'rival' : 'homie',
           g.id,
           pick(turfTiles, rng).id,
-          18 + Math.floor(rng() * 4),
+          rng() < 0.42 ? 15 + Math.floor(rng() * 3) : 18 + Math.floor(rng() * 4),
           state.player.gangId === g.id ? 14 : -10,
           rng,
           { crewRank: 1 }

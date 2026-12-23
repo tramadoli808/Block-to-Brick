@@ -87,6 +87,7 @@ export function cloneGameState(prev: GameState, opts: CloneGameStateOptions = {}
     gangPoliticsLog: prev.gangPoliticsLog ? [...prev.gangPoliticsLog] : prev.gangPoliticsLog,
     properties: prev.properties.map((pr) => ({ ...pr })),
     rackets: prev.rackets ? prev.rackets.map((rk) => ({ ...rk })) : [],
+    pregnancies: prev.pregnancies ? prev.pregnancies.map((pr) => ({ ...pr })) : [],
     prison: prev.prison ? structuredClone(prev.prison) : null,
     pendingTrial: prev.pendingTrial ? structuredClone(prev.pendingTrial) : null,
     newsWire: prev.newsWire.map((nw) => ({ ...nw })),

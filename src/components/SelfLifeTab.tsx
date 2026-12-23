@@ -94,6 +94,15 @@ export const SelfLifeTab: React.FC<SelfLifeTabProps> = ({
               {affairsCount > 0 && <span className="ml-2 text-[#d96363]">· {affairsCount} side affair{affairsCount === 1 ? '' : 's'}</span>}
             </div>
           )}
+          {(state.pregnancies ?? []).filter((pr) => pr.discovered).map((pr) => (
+            <div key={pr.id} className="border border-[#c8963e]/50 bg-[#1a1711] px-2.5 py-1.5 text-[10px] text-[#d8d4c8]">
+              {pr.carrier === 'player'
+                ? `Pregnant (${pr.monthsElapsed}/9 mo)${pr.status === 'solo' ? ' · Solo' : ` · w/ ${pr.partnerName}`}`
+                : pr.status === 'denied'
+                  ? `Denied pregnancy · ${pr.partnerName} (${pr.monthsElapsed}/9 mo)`
+                  : `Expecting w/ ${pr.partnerName} (${pr.monthsElapsed}/9 mo)`}
+            </div>
+          ))}
         </section>
 
         {/* Loans & Criminal Record */}

@@ -1386,6 +1386,18 @@ export function computeReminders(state: GameState): ReminderItem[] {
       targetTab: 'feed',
     });
   }
+  const latePreg = (state.pregnancies ?? []).find((pr) => pr.discovered && pr.monthsElapsed >= 7);
+  if (latePreg) {
+    const dueIn = Math.max(1, 9 - latePreg.monthsElapsed);
+    items.push({
+      id: `rem_preg_${latePreg.id}`,
+      label: latePreg.carrier === 'player' ? `Baby due in ${dueIn}m` : `${latePreg.partnerName} due in ${dueIn}m`,
+      detail: latePreg.status === 'denied' ? 'Denied pregnancy nearing term' : 'Final trimester — Self → Life',
+      severity: dueIn <= 1 ? 'warn' : 'info',
+      targetTab: 'self',
+      targetSelfSubTab: 'life',
+    });
+  }
   const upgradeable = state.properties.find((pr) => pr.upgradeLevel < 3 && p.cash + p.bank >= (pr.upgradeLevel + 1) * 180);
   if (upgradeable) {
     items.push({

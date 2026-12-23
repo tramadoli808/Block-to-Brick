@@ -363,21 +363,27 @@ export const PrisonConsole: React.FC<PrisonConsoleProps> = ({
                     >
                       <Swords className="h-3 w-3" /> {canFight ? 'Fight' : 'Done'}
                     </button>
-                    {onSetState && (
-                      <button
-                        type="button"
-                        disabled={inSolitary || !canUseTurnAction(state, `borrow:npc:${n.id}`, 1)}
-                        title="Borrow improvised melee piece from pod inmate"
-                        onClick={() => {
-                          const r = borrowWeaponFromNpc(state, n.id);
-                          onSetState(r.state);
-                          notify(r.msg, r.ok, 'metal');
-                        }}
-                        className="inline-flex h-7 items-center border border-[#4a7ba7]/60 bg-[#141d26] px-2 text-[10px] text-[#6fa2d4] disabled:opacity-40"
-                      >
-                        Borrow
-                      </button>
-                    )}
+                    {onSetState && (() => {
+                      const hasOwnHeld = (n.heldWeapons ?? []).some((w) => w.ownerId === n.id);
+                      const alreadyHolding = state.player.weapons.some((w) => w.ownerId === n.id);
+                      const knownUnarmed = n.hasOwnWeapon === false && !hasOwnHeld;
+                      const canAsk = canUseTurnAction(state, `borrow:npc:${n.id}`, 1);
+                      return (
+                        <button
+                          type="button"
+                          disabled={inSolitary || !canAsk || alreadyHolding || knownUnarmed}
+                          title="Borrow improvised melee piece from pod inmate"
+                          onClick={() => {
+                            const r = borrowWeaponFromNpc(state, n.id);
+                            onSetState(r.state);
+                            notify(r.msg, r.ok, 'metal');
+                          }}
+                          className="inline-flex h-7 items-center border border-[#4a7ba7]/60 bg-[#141d26] px-2 text-[10px] text-[#6fa2d4] disabled:opacity-40"
+                        >
+                          {alreadyHolding ? 'Holding' : knownUnarmed ? 'None' : 'Borrow'}
+                        </button>
+                      );
+                    })()}
                     {onSetState && firstPocketItem && (
                       <button
                         type="button"

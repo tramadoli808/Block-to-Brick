@@ -219,6 +219,7 @@ export function continueAsHeirWithFactories(prev: GameState, heirNpcId: string, 
   next.eventCooldowns = {};
   next.turnActions = {};
   next.rackets = [];
+  next.pregnancies = [];
   next.feed = [
     {
       id: uid('f_heir'),
@@ -393,6 +394,7 @@ export function sameTimelineNewRunWithFactories(prev: GameState, factories: Lega
   next.pendingEncounter = null;
   next.eventCooldowns = {};
   next.turnActions = {};
+  next.pregnancies = [];
   next.feed = [
     {
       id: uid('f_new'),

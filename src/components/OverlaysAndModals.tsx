@@ -111,7 +111,9 @@ export const OverlaysAndModals: React.FC<OverlaysAndModalsProps> = ({
 
       {state.pendingEvent &&
         !state.pendingTrial &&
-        (!state.prison || state.pendingEvent.templateId.startsWith('auto_prison_')) &&
+        (!state.prison ||
+          state.pendingEvent.templateId.startsWith('auto_prison_') ||
+          state.pendingEvent.templateId.startsWith('auto_pregnancy_')) &&
         state.settings.eventPopupMode === 'full' && (
           <div className="safe-modal fixed inset-0 z-40 flex flex-col overflow-y-auto bg-black/70 backdrop-blur-sm">
             <div className="mx-auto my-auto w-full max-w-lg shrink-0 border border-[#d8d4c8] bg-[#111115] p-4 sm:p-5">

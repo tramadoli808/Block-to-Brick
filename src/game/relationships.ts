@@ -16,6 +16,7 @@ import {
 } from './heritage';
 import { recordDeath } from './legacy';
 import { addHealthCondition, getPrimaryCommittedPartner } from './lifeSim';
+import { maybeStartPregnancy } from './pregnancy';
 import { damageActiveVehicle, damageCarryWeapon, getCarryWeapon, markActiveVehicleHot, markCarryWeaponHot, rollConflictLethality } from './economy';
 import { eliminateGangLeader, getPairTreaty, getRankLabel, shiftPairRelation, syncGangLeadersFromNpcs } from './gangPolitics';
 import { createPrisonState, recordPlayerCrime } from './prisonAndCourt';
@@ -146,7 +147,9 @@ function getBaseRelationshipActionRule(
   const inSolitary = Boolean(state.prison && state.prison.solitaryMonths > 0);
   const npcJailed = Boolean(npc.inPrison);
   const isBaby = npc.age < 6;
+  const isKid = npc.age < 15;
   const isMinor = npc.age < 18;
+  const isStreetTeen = npc.age >= 15 && npc.age < 18;
   const isPartner = npc.group === 'partner';
   const isFamily = npc.group === 'family';
 
@@ -272,20 +275,39 @@ function getBaseRelationshipActionRule(
     return { visible: false, enabled: false, reason: 'Too young' };
   }
 
-  if (isMinor) {
+  if (isKid) {
     if (action === 'talk') return { visible: true, enabled: true, label: 'Check In' };
     if (action === 'hang_out') return { visible: true, enabled: true, label: 'Take Out' };
     if (action === 'compliment') return { visible: true, enabled: true, label: 'Encourage' };
     if (action === 'gift') return { visible: true, enabled: p.cash >= 35, label: 'Gift ($35)', reason: p.cash < 35 ? 'Need $35 cash' : undefined };
     if (action === 'argue' && npc.age >= 13) return { visible: true, enabled: true, label: 'Lecture / Argue' };
-    return { visible: false, enabled: false, reason: 'Minor' };
+    return { visible: false, enabled: false, reason: 'Too young' };
+  }
+
+  // Strictly 18+ adult-only actions (romance, intimacy, marriage, vehicle loans, adult prison bail/breakout)
+  if (
+    isStreetTeen &&
+    (action === 'flirt' ||
+      action === 'date' ||
+      action === 'make_love' ||
+      action === 'propose' ||
+      action === 'marry' ||
+      action === 'break_up' ||
+      action === 'divorce' ||
+      action === 'borrow_car' ||
+      action === 'crash_couch' ||
+      action === 'ask_cash' ||
+      action === 'post_bail' ||
+      action === 'breakout_npc')
+  ) {
+    return { visible: false, enabled: false, reason: '18+ only' };
   }
 
   if (action === 'post_bail' || action === 'breakout_npc') {
     return { visible: false, enabled: false };
   }
 
-  // Romance state gates
+  // Romance state gates (strictly 18+)
   if (action === 'flirt' || action === 'date') {
     if (isFamily) return { visible: false, enabled: false };
     return { visible: true, enabled: action !== 'date' || p.cash >= 0, label: baseLabel };
@@ -352,10 +374,16 @@ function getBaseRelationshipActionRule(
     };
   }
 
-  // Crew gates
+  // Crew gates (15+ allowed; family teens 15–17 allowed with extra stress & heat risk)
   if (action === 'recruit') {
-    if (!p.gangId || isFamily || npc.gangId === p.gangId) return { visible: false, enabled: false };
-    return { visible: true, enabled: !isBloodGrudge && npc.bond >= 20, label: baseLabel, reason: isBloodGrudge ? 'Blood grudge' : npc.bond < 20 ? 'Need +20 bond' : undefined };
+    const canRecruitFamily = isFamily && isStreetTeen;
+    if (!p.gangId || (isFamily && !canRecruitFamily) || npc.gangId === p.gangId) return { visible: false, enabled: false };
+    return {
+      visible: true,
+      enabled: !isBloodGrudge && npc.bond >= 20,
+      label: canRecruitFamily ? 'Recruit (Risky)' : baseLabel,
+      reason: isBloodGrudge ? 'Blood grudge' : npc.bond < 20 ? 'Need +20 bond' : undefined,
+    };
   }
   if (action === 'promote') {
     if (!p.gangId || npc.gangId !== p.gangId || npc.crewRank >= 4) return { visible: false, enabled: false };
@@ -824,34 +852,9 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
           ? 'Ducked into the laundry room blind spot after evening count.'
           : `Locked the door early while city hummed below.`;
       deltas.push({ label: '-24 stress', tone: 'pos' });
-      const kidCount = next.npcs.filter((x) => x.isChild).length;
-      if (!(isJailed && npcJailed) && kidCount < 4 && rng() < (kidCount === 0 ? 0.34 : 0.22)) {
-        const pLast = p.name.trim().split(/\s+/).slice(-1)[0];
-        const child = createNpcFn(
-          uid('child'),
-          committed && committed.id !== npc.id ? 'Outside Child' : 'Your Kid',
-          'family',
-          null,
-          p.homeTileId,
-          1,
-          90,
-          rng,
-          {
-            heritage: p.heritage,
-            isChild: true,
-            skinTone: p.skinTone,
-          },
-          pLast
-        );
-        next.npcs.unshift(child);
-        if (committed && committed.id !== npc.id) {
-          committed.suspicion = 95;
-          deltas.push({ label: 'affair child!', tone: 'heat' });
-        } else {
-          deltas.push({ label: '+child', tone: 'gold' });
-        }
-        next.banners.unshift({ id: uid('bn'), title: 'New Child', detail: `${child.name} joined the family.`, tone: 'emerald' });
-      }
+      const wasAffair = Boolean(committed && committed.id !== npc.id);
+      // Conception is strictly man + woman and stays hidden until discovery month (no spoiler delta).
+      maybeStartPregnancy(next, npc, wasAffair, isJailed && npcJailed, rng);
       break;
     }
     case 'propose': {
@@ -1242,7 +1245,8 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       break;
     }
     case 'recruit': {
-      if (!p.gangId || npc.bond < 20 || npc.group === 'family' || npc.gangId === p.gangId) return prev;
+      const isFamilyTeen = npc.group === 'family' && npc.age >= 15 && npc.age < 18;
+      if (npc.age < 15 || !p.gangId || npc.bond < 20 || (npc.group === 'family' && !isFamilyTeen) || npc.gangId === p.gangId) return prev;
       const playerGang = next.gangs.find((g) => g.id === p.gangId);
       if (!playerGang) return prev;
       const oldGang = npc.gangId ? next.gangs.find((g) => g.id === npc.gangId) ?? null : null;
@@ -1278,22 +1282,35 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
           shiftPairRelation(playerGang, oldGang, -14, next.turn, { reason: `Poached ${npc.name}` });
         }
         const startRank = oldGang ? clamp(Math.max(1, Math.min(2, npc.crewRank - 1)), 1, 2) : 1;
-        npc.group = 'crew';
+        if (!isFamilyTeen) npc.group = 'crew';
         npc.gangId = p.gangId;
         npc.crewRank = startRank;
         npc.role = `${playerGang.tag} ${getRankLabel(playerGang, startRank)}`;
         npc.bond = clamp(npc.bond + 10, -100, 100);
         p.clout += oldGang ? 18 : 12;
+        if (isFamilyTeen) {
+          p.stress = clamp(p.stress + 14, 0, 100);
+          p.heat = clamp(p.heat + 6, 0, 100);
+        }
         if (oldGang) syncGangLeadersFromNpcs(next, oldGang, rng);
         syncGangLeadersFromNpcs(next, playerGang, rng);
         title = `Recruited ${npc.name}`;
         body = oldGang
           ? `Flipped ${npc.name} (ex-${oldGangTag} ${oldRoleLabel}) — now running as ${npc.role} under ${playerGang.name}.`
-          : `Tied the bandana around ${pr.poss} collar behind ${spot}. Now repping ${npc.role}.`;
-        deltas.push({ label: npc.role, tone: 'purple' }, { label: `+${oldGang ? 18 : 12} clout`, tone: 'gold' });
+          : isFamilyTeen
+            ? `Brought your own young blood into ${playerGang.name} as ${npc.role}. Household stress and precinct eyes jumped immediately.`
+            : `Tied the bandana around ${pr.poss} collar behind ${spot}. Now repping ${npc.role}.`;
+        deltas.push(
+          { label: npc.role, tone: 'purple' },
+          { label: `+${oldGang ? 18 : 12} clout`, tone: 'gold' },
+          ...(isFamilyTeen ? [{ label: '+14 stress', tone: 'neutral' as const }, { label: '+6 heat', tone: 'heat' as const }] : [])
+        );
       } else {
         npc.bond = clamp(npc.bond - (oldGang ? 10 : 6), -100, 100);
         if (oldGang) upgradeGrudge(npc, 10);
+        if (isFamilyTeen) {
+          p.stress = clamp(p.stress + 8, 0, 100);
+        }
         const reason = oldGang
           ? isLoyal
             ? `Refused to flip on ${oldGang.tag} — stays loyal to ${pr.poss} old set.`
@@ -1306,7 +1323,11 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
         title = `${npc.name} Declined Recruit`;
         body = `${reason} (${Math.round(odds * 100)}% odds)`;
         quote = oldGang ? `I already rep ${oldGang.tag}.` : 'Not ready to tie my name to a set yet.';
-        deltas.push({ label: 'declined', tone: 'neg' }, { label: `${oldGang ? '-10' : '-6'} bond`, tone: 'neg' });
+        deltas.push(
+          { label: 'declined', tone: 'neg' },
+          { label: `${oldGang ? '-10' : '-6'} bond`, tone: 'neg' },
+          ...(isFamilyTeen ? [{ label: '+8 stress', tone: 'neutral' as const }] : [])
+        );
       }
       break;
     }

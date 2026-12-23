@@ -1437,8 +1437,16 @@ export function meetPersonAtVenue(
   }
 
   const g: Gender = meta.role.includes('Waitress') ? (rng() < 0.85 ? 'woman' : 'man') : rng() < 0.48 ? 'man' : rng() < 0.96 ? 'woman' : 'non-binary';
-  const displayRole = meta.role.includes('Waitress') && g === 'man' ? 'Diner Regular' : meta.role;
-  const npc = createNpcFn(uid('met'), displayRole, meta.group, tile?.gangId ?? null, tileId, 19 + Math.floor(rng() * 19), 20, rng, {
+  const metAge = rng() < 0.28 ? 15 + Math.floor(rng() * 3) : 18 + Math.floor(rng() * 20);
+  let displayRole = meta.role.includes('Waitress') && g === 'man' ? 'Diner Regular' : meta.role;
+  if (metAge < 18) {
+    if (displayRole === 'Clinic Nurse') displayRole = 'Clinic Regular';
+    else if (displayRole === 'Bank Teller') displayRole = 'Lobby Regular';
+    else if (displayRole === 'Midnight Bartender') displayRole = 'Late-Night Regular';
+    else if (displayRole === 'Plant Shift Foreman') displayRole = 'Yard Runner';
+    else if (displayRole === 'Auto Mechanic') displayRole = 'Shop Helper';
+  }
+  const npc = createNpcFn(uid('met'), displayRole, meta.group, tile?.gangId ?? null, tileId, metAge, 20, rng, {
     gender: g,
     hairColor: pick(NATURAL_HAIR_COLORS, rng),
   });
@@ -1476,8 +1484,8 @@ export function introduceThroughNpc(
     return { state: prev, ok: false, msg: 'Monthly intro limit reached (2/mo).' };
   }
   const sponsor = prev.npcs.find((n) => n.id === sponsorId);
-  if (!sponsor || !sponsor.alive || sponsor.inPrison || sponsor.age < 18 || sponsor.bond < 20) {
-    return { state: prev, ok: false, msg: 'Need +20 bond with an active adult contact for an intro.' };
+  if (!sponsor || !sponsor.alive || sponsor.inPrison || sponsor.age < 15 || sponsor.bond < 20) {
+    return { state: prev, ok: false, msg: 'Need +20 bond with an active contact (15+) for an intro.' };
   }
   const next = cloneGameState(prev);
   recordTurnAction(next, `npc:${sponsorId}:intro`);
@@ -1491,13 +1499,14 @@ export function introduceThroughNpc(
         : sponsor.group === 'coworker'
           ? 'Work Plug'
           : `${sponsor.name.split(' ')[0]}'s Homie`;
+  const introAge = rng() < 0.28 ? 15 + Math.floor(rng() * 3) : 18 + Math.floor(rng() * 16);
   const npc = createNpcFn(
     uid('intro'),
     role,
     sponsor.group === 'crew' ? 'crew' : sponsor.group === 'coworker' ? 'coworker' : 'homie',
     sponsor.gangId,
     sponsor.tileId,
-    20 + Math.floor(rng() * 14),
+    introAge,
     24,
     rng,
     { hairColor: pick(NATURAL_HAIR_COLORS, rng) }
