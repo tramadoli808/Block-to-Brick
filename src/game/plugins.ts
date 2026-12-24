@@ -1208,6 +1208,34 @@ export const transitAmbushPlugin: GamePlugin = {
   },
 };
 
+export const musicCulturePlugin: GamePlugin = {
+  id: 'music',
+  name: 'Music Career & Beefs',
+  description: 'Streaming royalties, charting releases, and rival diss response tracks.',
+  defaultEnabled: true,
+};
+
+export const drugTrapPlugin: GamePlugin = {
+  id: 'drug_trap',
+  name: 'Drug Trap & Stash Risk',
+  description: 'Monthly trap heat cooldown, drug tolerance drift, and stash raids.',
+  defaultEnabled: true,
+};
+
+export const npcSpiralsPlugin: GamePlugin = {
+  id: 'npc_spirals',
+  name: 'NPC Spirals & Addiction',
+  description: 'Family and homies developing dependency, street debt, or crash spirals.',
+  defaultEnabled: true,
+};
+
+export const worldPregnanciesPlugin: GamePlugin = {
+  id: 'world_pregnancies',
+  name: 'World NPC Pregnancies',
+  description: 'Autonomous city births and new town locals across generations.',
+  defaultEnabled: true,
+};
+
 export const ALL_PLUGINS: GamePlugin[] = [
   worldNewsPlugin,
   survivalPlugin,
@@ -1217,6 +1245,10 @@ export const ALL_PLUGINS: GamePlugin[] = [
   nemesisHuntPlugin,
   eventsPlugin,
   transitAmbushPlugin,
+  musicCulturePlugin,
+  drugTrapPlugin,
+  npcSpiralsPlugin,
+  worldPregnanciesPlugin,
 ];
 
 export function isPluginActive(state: GameState, pluginId: string): boolean {

@@ -674,6 +674,8 @@ export interface Npc {
   otherParentNpcId?: string;
   motherNpcId?: string | null;
   fatherNpcId?: string | null;
+  partnerNpcId?: string | null;
+  partnerStatus?: 'married' | 'dating' | 'separated' | 'none';
   suspicion?: number; // 0..100 infidelity suspicion on committed partner
   affairWithPlayer?: boolean;
   cheatedOnPlayer?: boolean;

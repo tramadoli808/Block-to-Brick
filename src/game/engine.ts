@@ -465,6 +465,23 @@ export function generateInitialNpcs(
     );
   });
 
+  // Link starting Mother & Father mutually so two-parent households carry real relationship state from turn 1
+  const initMom = npcs.find((n) => n.group === 'family' && /\b(mother|mom|mama)\b/i.test(n.role));
+  const initDad = npcs.find((n) => n.group === 'family' && /\b(father|dad|pops)\b/i.test(n.role));
+  if (initMom && initDad) {
+    const roll = rng();
+    const status: 'married' | 'dating' | 'separated' =
+      roll < 0.45 ? 'married' : roll < 0.7 ? 'dating' : 'separated';
+    initMom.partnerNpcId = initDad.id;
+    initDad.partnerNpcId = initMom.id;
+    initMom.partnerStatus = status;
+    initDad.partnerStatus = status;
+    if (status === 'separated') {
+      initMom.bond = Math.max(20, initMom.bond - 5);
+      initDad.bond = Math.max(20, initDad.bond - 5);
+    }
+  }
+
   npcs.push(createNpc('npc_homie_1', 'Day-One Homie', 'homie', null, dinerId, rng() < 0.40 ? 16 + Math.floor(rng() * 2) : 18 + Math.floor(rng() * 3), 34, rng));
   npcs.push(createNpc('npc_homie_2', 'Barber Regular', 'homie', gC?.id ?? null, barberId, rng() < 0.25 ? 16 + Math.floor(rng() * 2) : 19 + Math.floor(rng() * 5), 28, rng));
   npcs.push(createNpc('npc_crew_contact', `${gB?.name ?? 'Crew'} Scout`, 'homie', gB?.id ?? null, laundryId, 24, 24, rng));
@@ -2108,6 +2125,7 @@ export function advanceTurnState(prev: GameState): GameState {
     next.player.ageMonths = 0;
     next.player.ageYears += 1;
   }
+  const returnedLoanNpcId = next.player.carLoanNpcId ?? null;
   if (next.player.carLoanNpcId) {
     next.player.carLoanNpcId = null;
     next.player.hasCar = Boolean(next.player.activeVehicleId);
@@ -2124,6 +2142,20 @@ export function advanceTurnState(prev: GameState): GameState {
     newBanners.push({ ...banner, id: uid('bn') });
   };
 
+  if (returnedLoanNpcId) {
+    const lender = next.npcs.find((n) => n.id === returnedLoanNpcId);
+    const lenderName = lender?.name ?? 'Your contact';
+    addFeed({
+      category: 'life',
+      location: next.prison ? 'County Lockup' : next.city.name,
+      title: `Borrowed Car Returned (${lenderName})`,
+      body: next.prison
+        ? `${lenderName} picked their borrowed keys back up while you were inside.`
+        : `${lenderName} took their borrowed ride back at month end.`,
+      deltas: [{ label: 'loan ended', tone: 'neutral' }],
+    });
+  }
+
   const prevRank = next.player.streetRankIndex;
   ensureLifeFields(next);
   if (isPluginActive(next, 'gangs')) {
@@ -2134,11 +2166,21 @@ export function advanceTurnState(prev: GameState): GameState {
     tickBodyRecovery(next, rng, addFeed);
     tickAgingBillsAndHealth(next, rng, addFeed, addBanner);
     tickPregnancies(next, rng, createNpc, addFeed, addBanner);
-    tickWorldNpcPregnancies(next, rng, createNpc, addFeed);
-    tickMusicCatalogMonthly(next, rng, addFeed, addBanner);
-    tickDrugTrapRiskMonthly(next, rng, addFeed, addBanner);
-    tickNpcSpiralsMonthly(next, rng, addFeed, addBanner);
-    tickEscalatingRetaliationMonthly(next, rng, addFeed, addBanner);
+    if (isPluginActive(next, 'world_pregnancies')) {
+      tickWorldNpcPregnancies(next, rng, createNpc, addFeed);
+    }
+    if (isPluginActive(next, 'music')) {
+      tickMusicCatalogMonthly(next, rng, addFeed, addBanner);
+    }
+    if (isPluginActive(next, 'drug_trap')) {
+      tickDrugTrapRiskMonthly(next, rng, addFeed, addBanner);
+    }
+    if (isPluginActive(next, 'npc_spirals')) {
+      tickNpcSpiralsMonthly(next, rng, addFeed, addBanner);
+    }
+    if (isPluginActive(next, 'nemesis')) {
+      tickEscalatingRetaliationMonthly(next, rng, addFeed, addBanner);
+    }
   }
   if (!next.player.dead) {
     tickNpcMortality(next, rng, addFeed, addBanner);

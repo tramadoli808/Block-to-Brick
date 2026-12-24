@@ -320,6 +320,10 @@ function getBaseRelationshipActionRule(
   }
   if (action === 'propose') {
     if (isKin || npc.engaged || npc.married) return { visible: false, enabled: false };
+    const alreadyCommitted = state.npcs.some((x) => x.alive && (x.married || x.engaged) && x.id !== npc.id);
+    if (alreadyCommitted) {
+      return { visible: true, enabled: false, label: baseLabel, reason: 'End current engagement/marriage first' };
+    }
     return { visible: true, enabled: npc.romance >= 70, label: baseLabel, reason: npc.romance < 70 ? 'Need 70 romance' : undefined };
   }
   if (action === 'marry') {
@@ -828,7 +832,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
         npc.affairWithPlayer = true;
         committed.suspicion = clamp((committed.suspicion ?? 0) + 20, 0, 100);
         p.cheatingCount = (p.cheatingCount ?? 0) + 1;
-        if (npc.romance >= 40) npc.group = 'partner';
+        // Keep side affairs out of the primary `partner` group to enforce the single-partner invariant
         deltas.push({ label: 'affair secret', tone: 'heat' });
       } else if (npc.romance >= 40) {
         for (const x of next.npcs) {
@@ -865,7 +869,8 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       break;
     }
     case 'propose': {
-      if (isBiologicalKin(next, npc) || npc.romance < 70) return prev;
+      if (isBiologicalKin(next, npc) || npc.romance < 70 || npc.engaged || npc.married) return prev;
+      if (next.npcs.some((x) => x.alive && (x.married || x.engaged) && x.id !== npc.id)) return prev;
       const committed = getPrimaryCommittedPartner(next);
       if (committed && committed.id !== npc.id) {
         committed.suspicion = clamp((committed.suspicion ?? 0) + 35, 0, 100);
@@ -884,6 +889,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
     }
     case 'marry': {
       if (isBiologicalKin(next, npc) || !npc.engaged || npc.married) return prev;
+      if (next.npcs.some((x) => x.alive && x.married && x.id !== npc.id)) return prev;
       const cost = Math.min(p.cash, 180);
       p.cash -= cost;
       for (const x of next.npcs) {

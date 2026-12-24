@@ -1,3 +1,4 @@
+import { createRng } from './utils';
 import type { GameState, Gender, Npc, OriginType } from './types';
 
 export interface HeirCandidate {
@@ -108,6 +109,43 @@ export function isBiologicalKin(state: GameState, npc: Npc): boolean {
     const parParents = getNpcParentIds(par);
     if (parParents.includes(myEntityId)) return true;
     if (myParents.some((mp) => parParents.includes(mp))) return true;
+  }
+
+  return false;
+}
+
+/**
+ * Checks whether two NPCs are related to EACH OTHER (direct parent/child, full or half siblings,
+ * grandparents/grandchildren, aunts/uncles/nieces/nephews, or same starting family household).
+ * Unlike `isBiologicalKin`, this works even for world-born NPCs who share no relation to the player.
+ */
+export function areNpcsRelated(state: GameState, a: Npc, b: Npc): boolean {
+  if (a.id === b.id) return true;
+  if (a.group === 'family' && b.group === 'family') return true;
+
+  const aParents = getNpcParentIds(a);
+  const bParents = getNpcParentIds(b);
+
+  // Direct parent/child in either direction
+  if (aParents.includes(b.id) || bParents.includes(a.id)) return true;
+
+  // Full or half siblings (share any parent ID)
+  if (aParents.some((pid) => bParents.includes(pid))) return true;
+
+  // Grandparent / grandchild or aunt / uncle / niece / nephew
+  for (const pid of aParents) {
+    const par = state.npcs.find((x) => x.id === pid);
+    if (!par) continue;
+    const grandIds = getNpcParentIds(par);
+    if (grandIds.includes(b.id)) return true;
+    if (grandIds.some((gid) => bParents.includes(gid))) return true;
+  }
+  for (const pid of bParents) {
+    const par = state.npcs.find((x) => x.id === pid);
+    if (!par) continue;
+    const grandIds = getNpcParentIds(par);
+    if (grandIds.includes(a.id)) return true;
+    if (grandIds.some((gid) => aParents.includes(gid))) return true;
   }
 
   return false;
@@ -257,6 +295,19 @@ export function stampInitialFamilyLineage(state: GameState): void {
 
   if (mom && grandma && !mom.motherNpcId) mom.motherNpcId = grandma.id;
   if (dad && grandpa && !dad.fatherNpcId) dad.fatherNpcId = grandpa.id;
+
+  // Link Gen-1 Mother & Father mutually when no status has been stamped yet.
+  // Randomly married, dating, or separated co-parents (deterministic per city seed).
+  if (mom && dad && mom.partnerStatus === undefined && dad.partnerStatus === undefined) {
+    const rng = createRng((state.city?.seed ?? 1337) + 917);
+    const roll = rng();
+    const status: 'married' | 'dating' | 'separated' =
+      roll < 0.45 ? 'married' : roll < 0.7 ? 'dating' : 'separated';
+    mom.partnerNpcId = dad.id;
+    dad.partnerNpcId = mom.id;
+    mom.partnerStatus = status;
+    dad.partnerStatus = status;
+  }
 
   for (const n of fam) {
     if (isSiblingRole(n.role)) {

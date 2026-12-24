@@ -31,6 +31,8 @@ const ALL_FEMALE_FIRST = new Set(Object.values(HERITAGE_META).flatMap((m) => m.f
 const ALL_NEUTRAL_FIRST = new Set(Object.values(HERITAGE_META).flatMap((m) => m.neutralNames));
 
 function repairSavedNpc(n: Npc, seed: number, idx: number): Npc {
+  // Never rewrite names/genders on dead NPCs so memorials and graveyard records stay intact
+  if (!n.alive) return n;
   const rng = createRng(seed + idx * 53 + n.name.length);
   const roleLow = (n.role || '').toLowerCase();
   let gender: Gender = n.gender ?? inferGenderFromRole(n.role, rng);
@@ -232,6 +234,16 @@ export function loadSavedGameWithFactory(
       properties: parsed.properties ?? [],
       rackets: Array.isArray(parsed.rackets) ? parsed.rackets : [],
       pregnancies: Array.isArray(parsed.pregnancies) ? parsed.pregnancies : [],
+      worldPregnancies: Array.isArray(parsed.worldPregnancies)
+        ? parsed.worldPregnancies.filter(
+            (wp) =>
+              wp &&
+              typeof wp === 'object' &&
+              typeof wp.id === 'string' &&
+              typeof wp.monthsElapsed === 'number' &&
+              Number.isFinite(wp.monthsElapsed)
+          )
+        : [],
       gangPoliticsLog: Array.isArray(parsed.gangPoliticsLog) ? parsed.gangPoliticsLog : [],
       eventCooldowns: parsed.eventCooldowns ?? {},
       turnActions: parsed.turnActions ? { ...parsed.turnActions } : {},

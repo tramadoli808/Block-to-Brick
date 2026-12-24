@@ -119,17 +119,23 @@ import {
 import { applyCustomCityLabelsToState } from '../src/game/cityGenerator';
 import { nameFromHeritage } from '../src/game/heritage';
 import { buildTrialFromCrimes, getCellmateNpc, hasPrisonShank, recordPlayerCrime } from '../src/game/prisonAndCourt';
-import { launderCash, practiceSkill, quashFugitiveWarrant, scrubOpenCrimes, treatCondition } from '../src/game/lifeSim';
+import { launderCash, practiceSkill, quashFugitiveWarrant, scrubOpenCrimes, tickAgingBillsAndHealth, treatCondition } from '../src/game/lifeSim';
 import { bodyActionState, computeStrength, trainMuscleState } from '../src/game/bodyAndEncounters';
 import {
+  areNpcsRelated,
   getEligibleHeirs,
   isBiologicalKin,
   playerEntityId,
   repairLineageState,
 } from '../src/game/lineage';
-import { ensureHoodCultureFields, useFromDrugStash } from '../src/game/hoodCulture';
+import {
+  ensureHoodCultureFields,
+  resolveNpcSpiralAction,
+  tickDrugTrapRiskMonthly,
+  useFromDrugStash,
+} from '../src/game/hoodCulture';
 import { tickWeaponCoolingAndStashes } from '../src/game/economy';
-import { policeAndPrisonPlugin } from '../src/game/plugins';
+import { ALL_PLUGINS, policeAndPrisonPlugin } from '../src/game/plugins';
 import { tickPregnancies } from '../src/game/pregnancy';
 import { getRelationshipActionRule } from '../src/game/engine';
 import type { PendingEvent } from '../src/game/types';
@@ -2536,6 +2542,147 @@ test('heir succession, lineage restoration, incest block, Jr. rank safeguard, as
   });
   assert.equal(relState.prison, null);
   assert.equal(relState.npcs.some((n) => n.id === forgetTarget.id), false, 'Natural prison release must prune forgotten low-bond podMet faces');
+});
+
+// 26. Logic & Bug Sweep Regression Suite
+test('parent mutual linkage, half-sib guard, hood plugins, drug decay, single-partner guards, spiral caps, and owned-home lien all hold', () => {
+  // A) Starting parents linked mutually across seeds with mixed statuses
+  const statusesSeen = new Set<string>();
+  for (let seed = 1001; seed < 1030; seed++) {
+    const st = createNewGameState(seed);
+    const mom = st.npcs.find((n) => n.group === 'family' && /mother|mom/i.test(n.role));
+    const dad = st.npcs.find((n) => n.group === 'family' && /father|dad/i.test(n.role));
+    assert.ok(mom && dad, 'Expected two starting parents');
+    assert.equal(mom.partnerNpcId, dad.id);
+    assert.equal(dad.partnerNpcId, mom.id);
+    assert.equal(mom.partnerStatus, dad.partnerStatus);
+    assert.ok(['married', 'dating', 'separated'].includes(mom.partnerStatus!));
+    statusesSeen.add(mom.partnerStatus!);
+  }
+  assert.ok(statusesSeen.size >= 2, `Expected varied starting parent statuses, got ${[...statusesSeen].join(',')}`);
+
+  // B) Parent heir preserves actual married / dating / separated status AND never claims isSecretBio half-sibs
+  for (const status of ['married', 'dating', 'separated'] as const) {
+    const ps = createNewGameState(4400 + status.length);
+    const mom = ps.npcs.find((n) => n.group === 'family' && /mother|mom/i.test(n.role))!;
+    const dad = ps.npcs.find((n) => n.group === 'family' && /father|dad/i.test(n.role))!;
+    mom.partnerNpcId = dad.id;
+    dad.partnerNpcId = mom.id;
+    mom.partnerStatus = status;
+    dad.partnerStatus = status;
+    dad.bond = 30;
+    const secretSib = createNpc('npc_secret_sib', 'Secret Bio Brother', 'family', null, mom.tileId, 20, 40, createRng(77), {
+      gender: 'man',
+      isSecretBio: true,
+      motherNpcId: 'someone_else',
+      fatherNpcId: dad.id,
+    });
+    ps.npcs.push(secretSib);
+    ps.player.dead = true;
+    const after = continueAsHeir(ps, mom.id);
+    const survivingDad = after.npcs.find((n) => n.id === dad.id)!;
+    const survivingSecret = after.npcs.find((n) => n.id === secretSib.id)!;
+    if (status === 'married') {
+      assert.equal(survivingDad.married, true);
+      assert.equal(survivingDad.group, 'partner');
+      assert.equal(after.player.partnerNpcId, dad.id);
+    } else if (status === 'dating') {
+      assert.equal(survivingDad.married, false);
+      assert.equal(survivingDad.group, 'partner');
+      assert.equal(survivingDad.role, 'Boyfriend');
+      assert.equal(after.player.partnerNpcId, dad.id);
+    } else {
+      assert.equal(survivingDad.married, false);
+      assert.equal(survivingDad.group, 'family');
+      assert.equal(survivingDad.role, 'Co-Parent');
+      assert.equal(survivingDad.romance, 0);
+      assert.equal(after.player.partnerNpcId, null);
+    }
+    assert.notEqual(survivingSecret.motherNpcId, playerEntityId(after.player.timelineGen), 'Half-sibling must NOT be claimed as parent heir bio kid');
+  }
+
+  // C) Pairwise NPC kinship catches world siblings & parent-child unrelated to player
+  const kinState = createNewGameState(5501);
+  const wDad = createNpc('w_dad', 'Local', 'homie', null, kinState.player.homeTileId, 44, 10, createRng(1), { gender: 'man' });
+  const wKid1 = createNpc('w_k1', 'Local', 'homie', null, kinState.player.homeTileId, 22, 10, createRng(2), { gender: 'woman', fatherNpcId: wDad.id });
+  const wKid2 = createNpc('w_k2', 'Local', 'homie', null, kinState.player.homeTileId, 20, 10, createRng(3), { gender: 'man', fatherNpcId: wDad.id });
+  const unrelated = createNpc('w_unrel', 'Local', 'homie', null, kinState.player.homeTileId, 25, 10, createRng(4), { gender: 'man' });
+  kinState.npcs.push(wDad, wKid1, wKid2, unrelated);
+  assert.equal(areNpcsRelated(kinState, wKid1, wKid2), true, 'World siblings sharing fatherNpcId must be flagged related');
+  assert.equal(areNpcsRelated(kinState, wDad, wKid1), true, 'World parent-child must be flagged related');
+  assert.equal(areNpcsRelated(kinState, wKid1, unrelated), false, 'Unrelated world NPCs must remain eligible');
+
+  // D) New hood plugins registered in ALL_PLUGINS
+  const ids = new Set(ALL_PLUGINS.map((p) => p.id));
+  for (const req of ['music', 'drug_trap', 'npc_spirals', 'world_pregnancies', 'nemesis']) {
+    assert.ok(ids.has(req), `Missing plugin registration: ${req}`);
+  }
+
+  // E) Drug decay bug fixed: doing 1 drug use prevents tolerance cooldown
+  const dState = createNewGameState(5502);
+  ensureHoodCultureFields(dState);
+  dState.player.drugStash = { herb: 2, pills: 1, hard: 0 };
+  dState.player.drugTolerance = 40;
+  const usedOnce = useFromDrugStash(dState, 'herb');
+  assert.equal(usedOnce.ok, true);
+  const tolAfterUse = usedOnce.state.player.drugTolerance!;
+  tickDrugTrapRiskMonthly(usedOnce.state, createRng(9), () => {}, () => {});
+  assert.equal(usedOnce.state.player.drugTolerance, tolAfterUse, 'Using 1 drug this turn must prevent tolerance decay');
+
+  // F) Spiral enable capped 1/turn & prefers herb before pills; healthy clinic_care blocked
+  const spState = createNewGameState(5503);
+  ensureHoodCultureFields(spState);
+  const spNpc = spState.npcs.find((n) => n.alive && n.group === 'homie')!;
+  spNpc.hp = 100;
+  spNpc.bruises = 0;
+  spNpc.lastPressedTurn = undefined;
+  assert.equal(resolveNpcSpiralAction(spState, spNpc.id, 'clinic_care').ok, false, 'Healthy NPC must not allow clinic_care bond farm');
+  spNpc.spiral = { kind: 'addiction', severity: 1, monthsActive: 1, enabledCount: 0 };
+  spState.player.cash = 0;
+  spState.player.drugStash = { herb: 1, pills: 1, hard: 0 };
+  const en1 = resolveNpcSpiralAction(spState, spNpc.id, 'enable');
+  assert.equal(en1.ok, true);
+  assert.equal(en1.state.player.drugStash?.herb, 0, 'Enable should spend herb before pills');
+  assert.equal(en1.state.player.drugStash?.pills, 1, 'Pills should be preserved when herb is available');
+  assert.equal(resolveNpcSpiralAction(en1.state, spNpc.id, 'enable').ok, false, 'Second enable same turn must be blocked');
+
+  // G) Dating side piece while married does NOT add second partner; double propose/marry blocked
+  const rState = createNewGameState(5504);
+  rState.player.cash = 1000;
+  const [n1, n2] = rState.npcs.filter((n) => n.alive && n.group === 'homie' && !isBiologicalKin(rState, n));
+  n1.married = true;
+  n1.romance = 100;
+  n1.group = 'partner';
+  rState.player.partnerNpcId = n1.id;
+  n2.romance = 80;
+  const afterDate = executeRelationshipAction(rState, n2.id, 'date');
+  const sideAfterDate = afterDate.npcs.find((n) => n.id === n2.id)!;
+  assert.notEqual(sideAfterDate.group, 'partner', 'Dating side piece while married must not create a second partner group');
+  assert.equal(sideAfterDate.affairWithPlayer, true);
+  assert.equal(getRelationshipActionRule(afterDate, sideAfterDate, 'propose').enabled, false, 'Propose must be blocked while already married');
+  assert.equal(executeRelationshipAction(afterDate, n2.id, 'propose'), afterDate, 'Propose execution must reject double commitment');
+
+  // H) Married spouse support continues at reduced rate while jailed
+  const jState = createNewGameState(5505);
+  const jSpouse = jState.npcs.find((n) => n.alive && n.group === 'homie')!;
+  jSpouse.married = true;
+  jSpouse.bond = 60;
+  jState.prison = createPrisonState(6, createRng(10), jState.player.gender);
+  jState.player.bank = 0;
+  jState.player.cash = 0;
+  tickAgingBillsAndHealth(jState, createRng(11), () => {}, () => {});
+  assert.ok(jState.player.bank > 0 && jState.player.bank <= 120, `Expected reduced jailed spouse deposit, got ${jState.player.bank}`);
+
+  // I) Owned home is protected from 3-strike eviction (rolls tax to debt instead)
+  const hState = createNewGameState(5506);
+  const ownedTile = hState.tiles.find((t) => t.id === hState.player.homeTileId)!;
+  ownedTile.owner = 'player';
+  hState.player.cash = 0;
+  hState.player.bank = 0;
+  hState.player.evictionStrikes = 2;
+  tickAgingBillsAndHealth(hState, createRng(12), () => {}, () => {});
+  assert.equal(hState.player.homeTileId, ownedTile.id, '3-strike bills must NOT evict player from owned home');
+  assert.ok((hState.player.loanDebt ?? 0) > 0, 'Unpaid property tax must roll onto debt');
 });
 
 console.log('\nAll simulation tests passed!');

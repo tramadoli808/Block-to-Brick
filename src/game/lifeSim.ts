@@ -344,22 +344,27 @@ export function tickAgingBillsAndHealth(
     }
 
     if ((committed.suspicion ?? 0) >= 85 && !state.pendingEvent && sideAffairs.length > 0 && rng() < 0.45) {
-      const side = sideAffairs[0];
+      const namesLabel =
+        sideAffairs.length === 1
+          ? sideAffairs[0].name
+          : `${sideAffairs[0].name} + ${sideAffairs.length - 1} more`;
       committed.bond = clamp(committed.bond - 45, -100, 100);
       committed.romance = clamp(committed.romance - 40, 0, 100);
-      committed.suspicion = 25;
-      side.affairWithPlayer = false;
-      if (side.group === 'partner' && !side.married && !side.engaged) {
-        side.group = 'homie';
-        side.romance = clamp(side.romance - 25, 0, 100);
+      committed.suspicion = 15;
+      for (const side of sideAffairs) {
+        side.affairWithPlayer = false;
+        if (side.group === 'partner' && !side.married && !side.engaged) {
+          side.group = 'homie';
+          side.romance = clamp(side.romance - 25, 0, 100);
+        }
       }
       p.stress = clamp(p.stress + 22, 0, 100);
-      addBanner({ title: 'Caught Cheating!', detail: `${committed.name} found out about ${side.name}.`, tone: 'brick' });
+      addBanner({ title: 'Caught Cheating!', detail: `${committed.name} found out about ${namesLabel}.`, tone: 'brick' });
       addFeed({
         category: 'social',
         location: 'Home',
-        title: `${committed.name} Caught Receipts (${side.name})`,
-        body: `Late texts lit up the dresser screen—${committed.name} confronted you and shut down things with ${side.name}.`,
+        title: `${committed.name} Caught Receipts (${namesLabel})`,
+        body: `Late texts lit up the dresser screen—${committed.name} confronted you and shut down every side link.`,
         speakerName: committed.name,
         speakerId: committed.id,
         deltas: [{ label: '-45 bond', tone: 'neg' }, { label: '-40 romance', tone: 'neg' }],
@@ -402,18 +407,21 @@ export function tickAgingBillsAndHealth(
     }
   }
 
-  // 3. Married spouse monthly support
+  // 3. Married spouse monthly support (keeps flowing at reduced rate while jailed)
   const spouse = state.npcs.find((n) => n.alive && n.married && !n.inPrison);
-  if (spouse && !isJailed && spouse.bond >= -10) {
-    const contrib = 110 + Math.floor(rng() * 90);
+  if (spouse && spouse.bond >= -10) {
+    const baseContrib = 110 + Math.floor(rng() * 90);
+    const contrib = isJailed ? Math.round(baseContrib * 0.55) : baseContrib;
     p.bank += contrib;
-    p.stress = clamp(p.stress - 5, 0, 100);
+    p.stress = clamp(p.stress - (isJailed ? 3 : 5), 0, 100);
     if (state.turn % 2 === 0) {
       addFeed({
         category: 'money',
-        location: 'Home',
+        location: isJailed ? 'County Lockup' : 'Home',
         title: `Household Check (${spouse.name})`,
-        body: `${spouse.name} dropped $${contrib} into the shared checking account.`,
+        body: isJailed
+          ? `${spouse.name} kept the account afloat while you're locked up, depositing a reduced $${contrib}.`
+          : `${spouse.name} dropped $${contrib} into the shared checking account.`,
         speakerName: spouse.name,
         speakerId: spouse.id,
         deltas: [{ label: `+$${contrib} bank`, tone: 'blue' }],
@@ -507,22 +515,35 @@ export function tickAgingBillsAndHealth(
         deltas: [{ label: `+$${shortfall + 15} debt`, tone: 'neg' }, { label: `strike ${p.evictionStrikes}/3`, tone: 'heat' }],
       });
       if (p.evictionStrikes >= 3) {
-        const fbId = getFallbackHomeTileId(state);
-        p.homeTileId = fbId;
-        p.rentedTileId = null;
-        for (const t of state.tiles) {
-          t.isHome = t.id === fbId;
-        }
         p.evictionStrikes = 0;
-        p.clout = Math.max(0, p.clout - 10);
-        addBanner({ title: 'Evicted!', detail: 'Sent back to Oak Ct Apt 2B.', tone: 'brick' });
-        addFeed({
-          category: 'law',
-          location: 'Housing Court',
-          title: 'Eviction Order Served',
-          body: 'Sheriff padlocked your door after 3 missed months. Moved your boxes back to Oak Ct.',
-          deltas: [{ label: 'evicted', tone: 'neg' }, { label: '-10 clout', tone: 'neg' }],
-        });
+        if (bills.ownsHome) {
+          p.clout = Math.max(0, p.clout - 5);
+          p.stress = clamp(p.stress + 8, 0, 100);
+          addBanner({ title: 'Tax Lien Notice', detail: 'Missed property taxes rolled to debt (home kept).', tone: 'gold' });
+          addFeed({
+            category: 'law',
+            location: 'County Assessor',
+            title: 'Property Tax Lien Filed',
+            body: 'Because you own your home outright, the sheriff cannot evict you—unpaid taxes stayed on your loan debt balance instead.',
+            deltas: [{ label: 'home kept', tone: 'pos' }, { label: '-5 clout', tone: 'neg' }],
+          });
+        } else {
+          const fbId = getFallbackHomeTileId(state);
+          p.homeTileId = fbId;
+          p.rentedTileId = null;
+          for (const t of state.tiles) {
+            t.isHome = t.id === fbId;
+          }
+          p.clout = Math.max(0, p.clout - 10);
+          addBanner({ title: 'Evicted!', detail: 'Sent back to Oak Ct Apt 2B.', tone: 'brick' });
+          addFeed({
+            category: 'law',
+            location: 'Housing Court',
+            title: 'Eviction Order Served',
+            body: 'Sheriff padlocked your door after 3 missed months. Moved your boxes back to Oak Ct.',
+            deltas: [{ label: 'evicted', tone: 'neg' }, { label: '-10 clout', tone: 'neg' }],
+          });
+        }
       }
     }
 

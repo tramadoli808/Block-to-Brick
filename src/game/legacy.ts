@@ -27,7 +27,7 @@ import {
   siblingRoleLabel,
   stampInitialFamilyLineage,
 } from './lineage';
-import { eliminateGangLeader } from './gangPolitics';
+import { eliminateGangLeader, getPairTreaty, setPairTreaty } from './gangPolitics';
 import { clamp, cloneGameState, createRng, pick, uid } from './utils';
 import type { CreateNpcFn } from './gangOps';
 import type {
@@ -227,6 +227,15 @@ export function continueAsHeirWithFactories(prev: GameState, heirNpcId: string, 
   } else if (heirKind === 'sibling') {
     heirBioMomId = heirBioMomId ?? prev.player.bioMotherId ?? null;
     heirBioDadId = heirBioDadId ?? (heir.isSecretBio ? null : prev.player.bioFatherId ?? null);
+  } else if (heirKind === 'parent') {
+    if (!heirBioMomId) {
+      const gMom = next.npcs.find((n) => n.group === 'family' && /\b(grandma|grandmother)\b/i.test(n.role));
+      if (gMom) heirBioMomId = gMom.id;
+    }
+    if (!heirBioDadId) {
+      const gDad = next.npcs.find((n) => n.group === 'family' && /\b(grandpa|grandfather)\b/i.test(n.role));
+      if (gDad) heirBioDadId = gDad.id;
+    }
   }
 
   // Subtle surname hyphenation option for children raised by a second parent
@@ -256,6 +265,7 @@ export function continueAsHeirWithFactories(prev: GameState, heirNpcId: string, 
   next.pendingTrial = null;
 
   // Unconditionally vacate dead previous player from any Shot Caller seat (prevents Jr. name collision bug!)
+  const prevGangObj = prev.player.gangId ? next.gangs.find((g) => g.id === prev.player.gangId) : null;
   for (const g of next.gangs) {
     if (g.isActive && g.leaderName === prev.player.name) {
       eliminateGangLeader(next, g, prev.player.name, prev.player.causeOfDeath || 'Passed away', {
@@ -270,57 +280,167 @@ export function continueAsHeirWithFactories(prev: GameState, heirNpcId: string, 
       g.grudge = 'none';
       g.relation = clamp(Math.round((g.relation ?? 0) * 0.25), -20, 20);
       g.cavalryActive = false;
-    }
-  }
-
-  // Birth any carried NPC pregnancy left behind by deceased parent if time advanced across term
-  const halfSiblingsBorn: Npc[] = [];
-  if (heirKind === 'child' || heirKind === 'spouse' || heirKind === 'sibling') {
-    for (const pr of next.pregnancies ?? []) {
-      if (pr.carrier === 'npc' && pr.motherNpcId) {
-        const mom = next.npcs.find((n) => n.id === pr.motherNpcId && n.alive);
-        const monthsRemaining = Math.max(1, 9 - pr.monthsElapsed);
-        if (mom && ageJump * 12 >= monthsRemaining) {
-          const babyAge = Math.max(0, ageJump - 1);
-          const babyGender: Gender = rng() < 0.48 ? 'woman' : 'man';
-          const momLast = mom.name.trim().split(/\s+/).slice(-1)[0];
-          const newborn = factories.createNpc(
-            uid('hsib'),
-            heirKind === 'child'
-              ? siblingRoleLabel(babyGender, babyAge, newHeirAge)
-              : heirKind === 'spouse'
-                ? babyAge >= 18
-                  ? 'Your Adult Child'
-                  : 'Your Kid'
-                : babyGender === 'woman'
-                  ? 'Niece'
-                  : 'Nephew',
-            'family',
-            null,
-            mom.tileId,
-            babyAge,
-            64,
-            rng,
-            {
-              gender: babyGender,
-              heritage: prev.player.heritage,
-              skinTone: rng() < 0.5 ? mom.skinTone : prev.player.skinTone,
-              isChild: heirKind === 'spouse' && babyAge < 18,
-              motherNpcId: mom.id,
-              fatherNpcId: deceasedEntityId,
-              parentNpcId: mom.id,
-              otherParentNpcId: deceasedEntityId,
-            },
-            pLast || momLast
-          );
-          halfSiblingsBorn.push(newborn);
+      if (prevGangObj && g.id !== prevGangObj.id) {
+        const treaty = getPairTreaty(prevGangObj, g.id);
+        if (treaty.status === 'blood') {
+          setPairTreaty(prevGangObj, g, 'beef', next.turn, {
+            score: -28,
+            disrespect: 40,
+            reason: 'Cooldown after leadership passing',
+          });
+        } else if (treaty.status === 'beef') {
+          setPairTreaty(prevGangObj, g, 'neutral', next.turn, {
+            score: 0,
+            disrespect: 15,
+            reason: 'Faded after leadership passing',
+          });
         }
       }
     }
   }
 
+  // Birth any carried pregnancy left behind by deceased player (both NPC carriers and female player carriers)
+  const halfSiblingsBorn: Npc[] = [];
+  for (const pr of next.pregnancies ?? []) {
+    const monthsRemaining = Math.max(1, 9 - pr.monthsElapsed);
+    if (ageJump * 12 < monthsRemaining) continue;
+
+    if (pr.carrier === 'npc' && pr.motherNpcId) {
+      const mom = next.npcs.find((n) => n.id === pr.motherNpcId && n.alive);
+      if (!mom) continue;
+      const babyAge = Math.max(0, ageJump - 1);
+      const babyGender: Gender = rng() < 0.48 ? 'woman' : 'man';
+      const momLast = mom.name.trim().split(/\s+/).slice(-1)[0];
+      const babyRole =
+        heirKind === 'child'
+          ? siblingRoleLabel(babyGender, babyAge, newHeirAge)
+          : heirKind === 'spouse'
+            ? babyAge >= 18
+              ? 'Your Adult Child'
+              : 'Your Kid'
+            : heirKind === 'sibling'
+              ? babyGender === 'woman'
+                ? 'Niece'
+                : 'Nephew'
+              : heirKind === 'parent'
+                ? babyGender === 'woman'
+                  ? 'Granddaughter'
+                  : 'Grandson'
+                : 'Late Homie’s Kid';
+      const newborn = factories.createNpc(
+        uid('hsib'),
+        babyRole,
+        heirKind === 'homie' ? 'homie' : 'family',
+        null,
+        mom.tileId,
+        babyAge,
+        heirKind === 'homie' ? 28 : 64,
+        rng,
+        {
+          gender: babyGender,
+          heritage: prev.player.heritage,
+          skinTone: rng() < 0.5 ? mom.skinTone : prev.player.skinTone,
+          isChild: heirKind === 'spouse' && babyAge < 18,
+          motherNpcId: mom.id,
+          fatherNpcId: deceasedEntityId,
+          parentNpcId: mom.id,
+          otherParentNpcId: deceasedEntityId,
+        },
+        pLast || momLast
+      );
+      halfSiblingsBorn.push(newborn);
+    } else if (pr.carrier === 'player') {
+      // Pregnant female player died; deliver if near-term or survived into delivery before passing
+      if (pr.monthsElapsed < 7 && rng() < 0.5) continue;
+      const dad = pr.fatherNpcId ? next.npcs.find((n) => n.id === pr.fatherNpcId && n.alive) : undefined;
+      const babyAge = Math.max(0, ageJump - 1);
+      const babyGender: Gender = rng() < 0.48 ? 'woman' : 'man';
+      const babyRole =
+        heirKind === 'child'
+          ? siblingRoleLabel(babyGender, babyAge, newHeirAge)
+          : heirKind === 'spouse'
+            ? babyAge >= 18
+              ? 'Your Adult Child'
+              : 'Your Kid'
+            : heirKind === 'sibling'
+              ? babyGender === 'woman'
+                ? 'Niece'
+                : 'Nephew'
+              : heirKind === 'parent'
+                ? babyGender === 'woman'
+                  ? 'Granddaughter'
+                  : 'Grandson'
+                : 'Late Homie’s Kid';
+      const newborn = factories.createNpc(
+        uid('hsib'),
+        babyRole,
+        heirKind === 'homie' ? 'homie' : 'family',
+        null,
+        dad?.tileId ?? heir.tileId,
+        babyAge,
+        heirKind === 'homie' ? 28 : 64,
+        rng,
+        {
+          gender: babyGender,
+          heritage: prev.player.heritage,
+          skinTone: dad ? (rng() < 0.5 ? dad.skinTone : prev.player.skinTone) : prev.player.skinTone,
+          isChild: heirKind === 'spouse' && babyAge < 18,
+          motherNpcId: deceasedEntityId,
+          fatherNpcId: dad?.id ?? null,
+          parentNpcId: deceasedEntityId,
+          otherParentNpcId: dad?.id,
+        },
+        pLast
+      );
+      halfSiblingsBorn.push(newborn);
+    }
+  }
+
+  // Pre-resolve parent-heir identity & AT MOST ONE co-parent before iterating NPCs
+  // so two NPCs can never both get matched/promoted as spouses and non-binary parents resolve cleanly.
+  const isMomHeir =
+    heirKind === 'parent' &&
+    (heir.id === prev.player.bioMotherId ||
+      (!prev.player.bioFatherId && heir.id !== prev.player.bioFatherId && isMotherRole(heir.role)));
+  const isDadHeir =
+    heirKind === 'parent' &&
+    !isMomHeir &&
+    (heir.id === prev.player.bioFatherId || isFatherRole(heir.role));
+
+  let matchedCoParentId: string | null = null;
+  let coParentStatus: 'married' | 'dating' | 'separated' | 'none' = 'none';
+  if (heirKind === 'parent') {
+    const candidates = next.npcs.filter((n) => n.id !== heir.id && n.alive);
+    const directPartner = heir.partnerNpcId
+      ? candidates.find((n) => n.id === heir.partnerNpcId)
+      : undefined;
+    const expectedOtherBioId = isMomHeir
+      ? prev.player.bioFatherId
+      : isDadHeir
+        ? prev.player.bioMotherId
+        : null;
+    const bioOther = expectedOtherBioId ? candidates.find((n) => n.id === expectedOtherBioId) : undefined;
+    const roleOther =
+      !heir.partnerNpcId && !expectedOtherBioId
+        ? candidates.find((n) =>
+            isMomHeir ? isFatherRole(n.role) : isDadHeir ? isMotherRole(n.role) : false
+          )
+        : undefined;
+    const foundOther = directPartner ?? bioOther ?? roleOther;
+    if (foundOther) {
+      matchedCoParentId = foundOther.id;
+      coParentStatus =
+        heir.partnerStatus && heir.partnerStatus !== 'none'
+          ? heir.partnerStatus
+          : foundOther.partnerStatus && foundOther.partnerStatus !== 'none'
+            ? foundOther.partnerStatus
+            : 'separated';
+    }
+  }
+
   // Advance surviving NPCs by ageJump, resolve prison sentences, natural elder passings & generational role remapping
   const survivingNpcs: Npc[] = [];
+  let parentPartnerNpcId: string | null = null;
   for (const raw of next.npcs) {
     if (raw.id === heir.id) continue;
 
@@ -448,7 +568,48 @@ export function continueAsHeirWithFactories(prev: GameState, heirNpcId: string, 
         role = matureWorldRoleForAge({ ...raw, age: aged, role });
       }
     } else if (heirKind === 'parent') {
-      if (wasDeceasedChild) {
+      const isOtherParent = Boolean(matchedCoParentId && raw.id === matchedCoParentId);
+
+      if (isOtherParent) {
+        isChild = false;
+        if (coParentStatus === 'married') {
+          group = 'partner';
+          role = raw.gender === 'woman' ? 'Wife' : raw.gender === 'man' ? 'Husband' : 'Spouse';
+          bond = Math.max(bond, 55);
+          parentPartnerNpcId = raw.id;
+        } else if (coParentStatus === 'dating') {
+          group = 'partner';
+          role = raw.gender === 'woman' ? 'Girlfriend' : raw.gender === 'man' ? 'Boyfriend' : 'Partner';
+          bond = Math.max(bond, 35);
+          parentPartnerNpcId = raw.id;
+        } else {
+          // Separated co-parents stay non-romantic with existing bond intact
+          group = 'family';
+          role = 'Co-Parent';
+        }
+      } else if (wasDeceasedChild) {
+        group = 'family';
+        role = raw.gender === 'woman' ? 'Granddaughter' : 'Grandson';
+      } else if (raw.group === 'family' && (isSiblingRole(raw.role) || raw.isSecretBio)) {
+        group = 'family';
+        isChild = aged < 18;
+        role = aged >= 18
+          ? (raw.gender === 'woman' ? 'Your Adult Daughter' : raw.gender === 'man' ? 'Your Adult Son' : 'Your Adult Child')
+          : (raw.gender === 'woman' ? 'Your Daughter' : raw.gender === 'man' ? 'Your Son' : 'Your Kid');
+        // Never overwrite parentage on secret half-siblings or NPCs already linked to a different bio parent
+        if (!raw.isSecretBio) {
+          if (isMomHeir && (!motherNpcId || motherNpcId === heir.id)) motherNpcId = newEntityId;
+          if (isDadHeir && (!fatherNpcId || fatherNpcId === heir.id)) fatherNpcId = newEntityId;
+        }
+      } else if (raw.group === 'family' && /\b(grandma|grandmother|grandpa|grandfather)\b/i.test(raw.role)) {
+        group = 'family';
+        role = raw.gender === 'woman' ? 'Mother' : 'Father';
+        if (raw.gender === 'woman' && !heirBioMomId) heirBioMomId = raw.id;
+        if (raw.gender === 'man' && !heirBioDadId) heirBioDadId = raw.id;
+      } else if (raw.group === 'family' && /\b(aunt|aunty|uncle)\b/i.test(raw.role)) {
+        group = 'family';
+        role = siblingRoleLabel(raw.gender, aged, newHeirAge);
+      } else if (raw.group === 'family' && /\b(niece|nephew)\b/i.test(raw.role)) {
         group = 'family';
         role = raw.gender === 'woman' ? 'Granddaughter' : 'Grandson';
       } else {
@@ -464,6 +625,9 @@ export function continueAsHeirWithFactories(prev: GameState, heirNpcId: string, 
       }
     }
 
+    const isParentPartner = Boolean(heirKind === 'parent' && matchedCoParentId === raw.id);
+    const isParentMarriedSpouse = isParentPartner && coParentStatus === 'married';
+    const isParentDatingPartner = isParentPartner && coParentStatus === 'dating';
     survivingNpcs.push({
       ...raw,
       age: aged,
@@ -476,32 +640,59 @@ export function continueAsHeirWithFactories(prev: GameState, heirNpcId: string, 
       prisonMonths,
       motherNpcId,
       fatherNpcId,
-      married: false,
+      partnerNpcId: isParentPartner ? null : raw.partnerNpcId,
+      partnerStatus: isParentPartner ? coParentStatus : raw.partnerStatus,
+      married: isParentMarriedSpouse,
       engaged: false,
-      romance: 0,
+      romance: isParentMarriedSpouse
+        ? Math.max(raw.romance ?? 0, 82)
+        : isParentDatingPartner
+          ? Math.max(raw.romance ?? 0, 58)
+          : 0,
       affairWithPlayer: false,
       cheatedOnPlayer: false,
       suspicion: 0,
     });
   }
 
-  // Birth any carried world pregnancies across the time skip too
+  // Birth any carried world pregnancies that finish across the time skip
+  const remainingWorldPregnancies = [];
   for (const wp of next.worldPregnancies ?? []) {
+    const monthsRemaining = Math.max(1, 9 - wp.monthsElapsed);
+    if (ageJump * 12 < monthsRemaining) {
+      remainingWorldPregnancies.push({
+        ...wp,
+        monthsElapsed: wp.monthsElapsed + ageJump * 12,
+      });
+      continue;
+    }
     const mom = wp.motherNpcId ? survivingNpcs.find((n) => n.id === wp.motherNpcId && n.alive) : undefined;
     const dad = wp.fatherNpcId ? survivingNpcs.find((n) => n.id === wp.fatherNpcId && n.alive) : undefined;
+    // If a mother was explicitly tracked and died during the skip, do not birth an orphaned mid-term pregnancy
+    if (wp.motherNpcId && !mom && wp.monthsElapsed < 8) continue;
     const anchor = mom ?? dad;
     if (!anchor) continue;
     const babyAge = Math.max(0, ageJump - 1);
     const babyGender: Gender = rng() < 0.48 ? 'woman' : 'man';
     const isSibAnchor = anchor.group === 'family' && isSiblingRole(anchor.role);
+    const isParentAnchor = anchor.group === 'family' && (isMotherRole(anchor.role) || isFatherRole(anchor.role));
+    const isGrandAnchor = anchor.group === 'family' && /\b(grandma|grandmother|grandpa|grandfather)\b/i.test(anchor.role);
     const anchorFirst = anchor.name.trim().split(/\s+/)[0];
     const babyRole = isSibAnchor
       ? nieceNephewRoleLabel(babyGender, babyAge)
-      : babyAge >= 18
-        ? 'Young Local'
-        : babyAge >= 15
-          ? `${anchorFirst}'s Teen`
-          : `${anchorFirst}'s Kid`;
+      : isParentAnchor
+        ? siblingRoleLabel(babyGender, babyAge, newHeirAge)
+        : isGrandAnchor
+          ? babyGender === 'woman'
+            ? 'Aunt'
+            : babyGender === 'man'
+              ? 'Uncle'
+              : 'Relative'
+          : babyAge >= 18
+            ? 'Young Local'
+            : babyAge >= 15
+              ? `${anchorFirst}'s Teen`
+              : `${anchorFirst}'s Kid`;
     const baby = factories.createNpc(
       uid('wpkid'),
       babyRole,
@@ -598,7 +789,7 @@ export function continueAsHeirWithFactories(prev: GameState, heirNpcId: string, 
     vehicles: inheritedVehicles,
     activeVehicleId: activeVehId,
     hasCar: Boolean(activeVehId),
-    partnerNpcId: null,
+    partnerNpcId: heirKind === 'parent' ? parentPartnerNpcId : null,
     bioMotherId: heirBioMomId,
     bioFatherId: heirBioDadId,
     education: 'none',
@@ -638,7 +829,7 @@ export function continueAsHeirWithFactories(prev: GameState, heirNpcId: string, 
   next.turnActions = {};
   next.rackets = [];
   next.pregnancies = [];
-  next.worldPregnancies = [];
+  next.worldPregnancies = remainingWorldPregnancies;
 
   repairLineageState(next);
 

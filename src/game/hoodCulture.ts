@@ -19,7 +19,7 @@ import type {
   PendingEvent,
   StatDelta,
 } from './types';
-import { canUseTurnAction, clamp, cloneGameState, pick, recordTurnAction, uid } from './utils';
+import { canUseTurnAction, clamp, cloneGameState, getTurnActionCount, pick, recordTurnAction, uid } from './utils';
 
 type FeedAddFn = (entry: Omit<FeedEntry, 'id' | 'turn' | 'month' | 'year'>) => void;
 type BannerAddFn = (banner: Omit<MilestoneBanner, 'id'>) => void;
@@ -362,9 +362,14 @@ export function tickMusicCatalogMonthly(
     const beef = pick(beefs, rng);
     if ((beef.lastReplyTurn ?? -99) < state.turn - 1) {
       beef.lastReplyTurn = state.turn;
-      const dissRel = releases.find(
-        (r) => r.monthsLeft > 0 && r.dissTargetName && beef.artistName.toLowerCase().includes(r.dissTargetName.toLowerCase().slice(0, 4))
-      );
+      const beefArtistNorm = beef.artistName.trim().toLowerCase();
+      const beefArtistSlug = beefArtistNorm.replace(/\s+/g, '_');
+      const dissRel = releases.find((r) => {
+        if (r.monthsLeft <= 0 || !r.dissTargetName) return false;
+        if (beef.gangId && r.dissTargetId === beef.gangId) return true;
+        if (r.dissTargetId && r.dissTargetId === beefArtistSlug) return true;
+        return r.dissTargetName.trim().toLowerCase() === beefArtistNorm;
+      });
       if (dissRel) dissRel.buzz = clamp(dissRel.buzz + 18, 0, 100);
       p.clout += 4;
       p.heat = clamp(p.heat + 5, 0, 100);
@@ -667,11 +672,11 @@ export function tickDrugTrapRiskMonthly(
   const isJailed = Boolean(state.prison && state.prison.monthsLeft > 0);
   if (isJailed) return;
 
-  const didFlip = !canUseTurnAction(state, 'drug:corner', 2) || !canUseTurnAction(state, 'drug:bulk', 1);
+  const didFlip = getTurnActionCount(state, 'drug:corner') > 0 || getTurnActionCount(state, 'drug:bulk') > 0;
   if (!didFlip) {
     p.trapHeat = clamp((p.trapHeat ?? 0) - 8, 0, 100);
   }
-  const didUse = !canUseTurnAction(state, 'drug:use', 2);
+  const didUse = getTurnActionCount(state, 'drug:use') > 0;
   if (!didUse) {
     p.drugTolerance = clamp((p.drugTolerance ?? 0) - 6, 0, 100);
   }
@@ -744,6 +749,10 @@ export function resolveNpcSpiralAction(
   const dateStr = `${next.month}/${next.timeline_year}`;
 
   if (action === 'clinic_care') {
+    const recentlyPressed = npc.lastPressedTurn !== undefined && prev.turn - npc.lastPressedTurn <= 3;
+    if (npc.hp >= 100 && npc.bruises <= 0 && !recentlyPressed) {
+      return { ok: false, msg: `${npc.name} is healthy and doesn't need clinic care.`, state: prev };
+    }
     const fee = getKarmaPrice(75, p.karma ?? 0, 'clean');
     if (p.cash + p.bank < fee) return { ok: false, msg: `Need $${fee} for clinic bills.`, state: prev };
     if (!canUseTurnAction(prev, `npc:clinic:${npcId}`, 1)) {
@@ -868,21 +877,32 @@ export function resolveNpcSpiralAction(
   }
 
   if (action === 'enable') {
+    if (!canUseTurnAction(prev, `npc:enable:${npcId}`, 1)) {
+      return { ok: false, msg: `Already slipped ${npc.name} cash or supply this month.`, state: prev };
+    }
     const canStashGive = (p.drugStash?.herb ?? 0) > 0 || (p.drugStash?.pills ?? 0) > 0;
     const useCash = p.cash >= 65 || !canStashGive;
     if (useCash && p.cash < 65) return { ok: false, msg: 'Need $65 cash or stash to cover them.', state: prev };
-    if (useCash) p.cash -= 65;
-    else if ((p.drugStash?.pills ?? 0) > 0) p.drugStash!.pills -= 1;
-    else p.drugStash!.herb -= 1;
+    let spentLabel = '$65 cash';
+    if (useCash) {
+      p.cash -= 65;
+    } else if ((p.drugStash?.herb ?? 0) > 0) {
+      p.drugStash!.herb -= 1;
+      spentLabel = '1 herb';
+    } else {
+      p.drugStash!.pills -= 1;
+      spentLabel = '1 pills';
+    }
 
+    recordTurnAction(next, `npc:enable:${npcId}`);
     npc.bond = clamp(npc.bond + 8, -100, 100);
     npc.spiral.enabledCount = (npc.spiral.enabledCount ?? 0) + 1;
     if (rng() < 0.45 && npc.spiral.severity < 3) {
       npc.spiral.severity = (npc.spiral.severity + 1) as 1 | 2 | 3;
     }
     p.karma = clamp((p.karma ?? 0) - 4, -100, 100);
-    npc.history.unshift({ turn: next.turn, date: dateStr, note: 'Slipped cash/supply to keep things quiet.' });
-    return { ok: true, msg: `Covered ${npc.name} quietly (spiral deepened)`, state: next };
+    npc.history.unshift({ turn: next.turn, date: dateStr, note: `Slipped ${spentLabel} to keep things quiet.` });
+    return { ok: true, msg: `Covered ${npc.name} with ${spentLabel} (spiral deepened)`, state: next };
   }
 
   // cut_off
@@ -1260,9 +1280,9 @@ export function tickEscalatingRetaliationMonthly(
     ? state.gangs.filter((g) => {
         if (!g.isActive || g.id === pGang.id) return false;
         const st = getPairTreaty(pGang, g.id).status;
-        return st === 'blood' || st === 'war';
+        return st === 'blood';
       })
-    : state.gangs.filter((g) => g.isActive && g.grudge === 'blood');
+    : state.gangs.filter((g) => g.isActive && (g.grudge === 'blood' || (g.relation ?? 0) <= -45));
 
   const beefNpcs = state.npcs.filter((n) => n.alive && !n.inPrison && n.grudge === 'beef');
   const bloodNpcs = state.npcs.filter((n) => n.alive && !n.inPrison && n.grudge === 'blood');
@@ -1276,19 +1296,20 @@ export function tickEscalatingRetaliationMonthly(
   const homeProp = state.properties.find((pr) => pr.tileId === p.homeTileId);
   const homeFortified = (homeProp?.fortifiedTurns ?? 0) > 0;
 
-  // A. BEEF / WAR TIER: Vandalism against parked car & unfortified properties
+  // A. BEEF / BLOOD TIER: Vandalism against parked car & unfortified properties
   const vandalismChance = clamp(
     (beefGangs.length * 0.1 + beefNpcs.length * 0.08 + bloodGangs.length * 0.06) * homeSuburbsMod,
     0,
     0.42
   );
   if (rng() < vandalismChance) {
-    const oppName =
-      beefNpcs[0]?.name ??
-      beefGangs[0]?.name ??
-      bloodNpcs[0]?.name ??
-      bloodGangs[0]?.name ??
-      'Opps';
+    const oppPool = [
+      ...beefNpcs.map((n) => n.name),
+      ...beefGangs.map((g) => g.name),
+      ...bloodNpcs.map((n) => n.name),
+      ...bloodGangs.map((g) => g.name),
+    ];
+    const oppName = oppPool.length > 0 ? pick(oppPool, rng) : 'Opps';
     const cars = p.vehicles.filter((v) => !v.impounded && v.condition > 15);
     const props = state.properties.filter((pr) => (pr.damagedMonths ?? 0) <= 0);
 

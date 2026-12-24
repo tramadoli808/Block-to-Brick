@@ -257,26 +257,29 @@ export function tickNpcMortality(
     }
   }
 
-  // 4. Personal blood-grudge NPC-on-NPC retaliation
+  // 4. Personal blood-grudge NPC-on-NPC retaliation (only targets actual hostile rival gangs)
   if (state.city.heatLevel >= 32 && rng() < 0.05) {
     const revengers = state.npcs.filter(
       (n) => n.alive && !n.inPrison && n.grudge === 'blood' && n.age >= 16 && n.gangId
     );
     if (revengers.length > 0) {
       const killer = pick(revengers, rng);
-      const prey = state.npcs.filter(
-        (n) =>
-          n.alive &&
-          !n.inPrison &&
-          n.id !== killer.id &&
-          n.age >= 16 &&
-          n.gangId &&
-          n.gangId !== killer.gangId
-      );
+      const killerGang = state.gangs.find((g) => g.id === killer.gangId);
+      const prey = state.npcs.filter((n) => {
+        if (!n.alive || n.inPrison || n.id === killer.id || n.age < 16 || !n.gangId || n.gangId === killer.gangId) {
+          return false;
+        }
+        if (!killerGang) return false;
+        const status = getPairTreaty(killerGang, n.gangId).status;
+        return status === 'blood' || status === 'beef';
+      });
       if (prey.length > 0) {
         const victim = pick(prey, rng);
         killer.inPrison = rng() < 0.25;
-        if (killer.inPrison) killer.prisonMonths = 8 + Math.floor(rng() * 12);
+        if (killer.inPrison) {
+          killer.prisonMonths = 8 + Math.floor(rng() * 12);
+          reclaimOrDropNpcWeapons(state, killer, 'prison', addFeed);
+        }
         killNpc(
           state,
           victim,
