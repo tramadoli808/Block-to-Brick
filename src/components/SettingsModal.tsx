@@ -25,12 +25,14 @@ import {
   type CustomGangPools,
   type CustomNamePools,
   type CustomPacksBundle,
+  autoMatchTemplateColors,
   buildPaletteFromColors,
   defaultGangTemplates,
+  detectColorFamily,
   exportCustomPacksJson,
   gangsToTemplates,
   generateProceduralGangs,
-  getEffectiveCityNamePresets,
+  generateRealisticCityName,
   hydrateTemplatesToGangs,
   importCustomPacksJson,
   loadCustomPacks,
@@ -154,7 +156,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [pasteText, setPasteText] = useState('');
   const [copiedPack, setCopiedPack] = useState(false);
   const [testSample, setTestSample] = useState<string | null>(null);
-  const [testGangSample, setTestGangSample] = useState<string | null>(null);
+  const [testGangSample, setTestGangSample] = useState<Gang[] | null>(null);
   const [radioSnap, setRadioSnap] = useState<RadioSnapshot>(() => radioEngine.getSnapshot());
 
   useEffect(() => {
@@ -349,9 +351,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const male = nameFromHeritage(h, rng, 'man').name;
     const female = nameFromHeritage(h, rng, 'woman').name;
     const nick = assignStreetNickname(male, [], rng, false);
-    const cityPool = getEffectiveCityNamePresets(packs);
-    const city = cityPool[Math.floor(rng() * cityPool.length)] ?? 'Port Marrow';
-    setTestSample(`${male} ("${nick}") · ${female} · ${city}`);
+    const geoOptions: Array<{ id: string; label: string }> = [
+      { id: 'coastal_bay', label: 'Coastal Harbor' },
+      { id: 'horizontal_river', label: 'River Divide' },
+      { id: 'split_confluence', label: 'Twin Fork' },
+      { id: 'central_lake', label: 'Basin Lake' },
+    ];
+    const geo = geoOptions[Math.floor(rng() * geoOptions.length)];
+    const city = generateRealisticCityName(geo.id, rng, packs);
+    setTestSample(`${male} ("${nick}") · ${female} · ${city} (${geo.label})`);
   };
 
   const btnCls = (active: boolean) =>
@@ -964,39 +972,67 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               {/* Sub-navigation for Name Pools / City Pools / Gangs */}
               <div className="grid grid-cols-3 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setCustomSubTab('names')}
-                  className={`flex h-9 items-center justify-center gap-1.5 border text-[11px] font-semibold ${
-                    customSubTab === 'names'
-                      ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]'
-                      : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
-                  }`}
-                >
-                  <Users className="h-3.5 w-3.5" /> Name Pools
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCustomSubTab('cities')}
-                  className={`flex h-9 items-center justify-center gap-1.5 border text-[11px] font-semibold ${
-                    customSubTab === 'cities'
-                      ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]'
-                      : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
-                  }`}
-                >
-                  <MapPin className="h-3.5 w-3.5" /> City Pools
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCustomSubTab('gangs')}
-                  className={`flex h-9 items-center justify-center gap-1.5 border text-[11px] font-semibold ${
-                    customSubTab === 'gangs'
-                      ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]'
-                      : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
-                  }`}
-                >
-                  <Sparkles className="h-3.5 w-3.5" /> Gang Roster
-                </button>
+                {(() => {
+                  const nameCount =
+                    packs.namePools.maleFirst.length +
+                    packs.namePools.femaleFirst.length +
+                    packs.namePools.neutralFirst.length +
+                    packs.namePools.lastNames.length +
+                    packs.namePools.nicknames.length +
+                    packs.namePools.scarNicknames.length;
+                  const cityCount =
+                    packs.cityPools.cityNames.length +
+                    packs.cityPools.waterNames.length +
+                    packs.cityPools.districtNames.length +
+                    packs.cityPools.streetNames.length +
+                    packs.cityPools.aptLabels.length;
+                  const gangCount =
+                    packs.gangPools.fullNames.length +
+                    packs.gangPools.prefixes.length +
+                    packs.gangPools.suffixes.length +
+                    packs.gangPools.vibes.length +
+                    (packs.customGangs?.length ?? 0);
+                  return (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setCustomSubTab('names')}
+                        className={`flex h-9 items-center justify-center gap-1.5 border text-[11px] font-semibold ${
+                          customSubTab === 'names'
+                            ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]'
+                            : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
+                        }`}
+                      >
+                        <Users className="h-3.5 w-3.5" /> Names
+                        {nameCount > 0 && <span className="text-[10px] text-[#c8963e] tabular-nums">({nameCount})</span>}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCustomSubTab('cities')}
+                        className={`flex h-9 items-center justify-center gap-1.5 border text-[11px] font-semibold ${
+                          customSubTab === 'cities'
+                            ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]'
+                            : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
+                        }`}
+                      >
+                        <MapPin className="h-3.5 w-3.5" /> Cities
+                        {cityCount > 0 && <span className="text-[10px] text-[#c8963e] tabular-nums">({cityCount})</span>}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCustomSubTab('gangs')}
+                        className={`flex h-9 items-center justify-center gap-1.5 border text-[11px] font-semibold ${
+                          customSubTab === 'gangs'
+                            ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]'
+                            : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
+                        }`}
+                      >
+                        <Sparkles className="h-3.5 w-3.5" /> Gangs
+                        {gangCount > 0 && <span className="text-[10px] text-[#c8963e] tabular-nums">({gangCount})</span>}
+                      </button>
+                    </>
+                  );
+                })()}
               </div>
 
               {/* NAME POOLS */}
@@ -1026,6 +1062,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </button>
                     </div>
                   </div>
+
+                  {packs.namePools.mode === 'override' &&
+                    packs.namePools.maleFirst.length === 0 &&
+                    packs.namePools.femaleFirst.length === 0 &&
+                    packs.namePools.neutralFirst.length === 0 &&
+                    packs.namePools.lastNames.length === 0 && (
+                      <div className="border border-[#c8963e]/50 bg-[#1f190f] px-3 py-2 text-[10px] text-[#e5be73]">
+                        Custom Only is on, but Name Pools are empty — falling back to built-in names until you add entries.
+                      </div>
+                    )}
 
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                     <PoolFieldEditor
@@ -1109,35 +1155,45 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   </div>
 
+                  {packs.cityPools.mode === 'override' &&
+                    packs.cityPools.cityNames.length === 0 &&
+                    packs.cityPools.districtNames.length === 0 &&
+                    packs.cityPools.streetNames.length === 0 &&
+                    packs.cityPools.waterNames.length === 0 && (
+                      <div className="border border-[#c8963e]/50 bg-[#1f190f] px-3 py-2 text-[10px] text-[#e5be73]">
+                        Custom Only is on, but all City Pools are empty — falling back to built-in US city defaults until you add entries.
+                      </div>
+                    )}
+
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                     <PoolFieldEditor
                       label="City Names"
-                      placeholder="e.g. New Veridia, Iron Harbor, Southhaven..."
+                      placeholder="e.g. Port Camden, Millbrook, Cedar Falls..."
                       items={packs.cityPools.cityNames}
                       onCommit={(cityNames) => updateCityPools({ cityNames }, 'Saved City Names.')}
                     />
                     <PoolFieldEditor
                       label="District Names"
-                      placeholder="e.g. Lower Docks, Neon Heights, Redbrick Row..."
+                      placeholder="e.g. Lower Docks, Parkside, Union Heights..."
                       items={packs.cityPools.districtNames}
                       onCommit={(districtNames) => updateCityPools({ districtNames }, 'Saved District Names.')}
                     />
                     <PoolFieldEditor
                       label="Street &amp; Block Names"
-                      placeholder="e.g. Mercer Blvd, Cobalt Row, Rail Spur..."
+                      placeholder="e.g. Mercer Blvd, Canal St, Oak Crossing..."
                       items={packs.cityPools.streetNames}
                       onCommit={(streetNames) => updateCityPools({ streetNames }, 'Saved Street Names.')}
                     />
                     <PoolFieldEditor
                       label="Apartment / Starting Cribs"
-                      placeholder="e.g. Harbor Lofts 4C, Crown Courts 2A..."
+                      placeholder="e.g. Harbor Lofts 4C, Parkside Arms 2A..."
                       items={packs.cityPools.aptLabels}
                       onCommit={(aptLabels) => updateCityPools({ aptLabels }, 'Saved Apartment Names.')}
                     />
                     <div className="sm:col-span-2">
                       <PoolFieldEditor
                         label="Waterway / River / Bay Names"
-                        placeholder="e.g. Obsidian Channel, Westbay Reach..."
+                        placeholder="e.g. Cedar River, Westport Bay, Silverlake..."
                         items={packs.cityPools.waterNames}
                         onCommit={(waterNames) => updateCityPools({ waterNames }, 'Saved Water Names.')}
                       />
@@ -1264,54 +1320,111 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </div>
                     </div>
 
+                    {packs.gangPools.mode === 'override' &&
+                      packs.gangPools.fullNames.length === 0 &&
+                      (packs.gangPools.prefixes.length === 0 || packs.gangPools.suffixes.length === 0) && (
+                        <div className="border border-[#c8963e]/50 bg-[#1f190f] px-3 py-2 text-[10px] text-[#e5be73]">
+                          Custom Only is on without Full Names or a Prefix + Suffix pair — falling back to built-in crews until you add entries.
+                        </div>
+                      )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 border border-[#262632] bg-[#111115] px-2.5 py-2">
+                      <div>
+                        <div className="text-[11px] font-semibold text-[#ecebe4]">Strict hue matching</div>
+                        <div className="text-[10px] text-[#9896a3]">
+                          Locks color words (red, blue, green, grape, black, gold, white, grey, orange, pink) to matching turf colors.
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextVal = !(packs.gangPools.strictHueMatch !== false);
+                          updateGangPools(
+                            { strictHueMatch: nextVal },
+                            nextVal
+                              ? 'Strict hue matching ON — color words lock to matching turf hues.'
+                              : 'Strict hue matching OFF — crews pick colors freely.'
+                          );
+                        }}
+                        className={btnCls(packs.gangPools.strictHueMatch !== false)}
+                      >
+                        {packs.gangPools.strictHueMatch !== false ? 'On' : 'Off'}
+                      </button>
+                    </div>
+
                     <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                       <PoolFieldEditor
                         label="Full Crew Names"
-                        placeholder="e.g. 8 Trey Syndicate, Southside Vipers, Blacktop Mob..."
+                        placeholder="e.g. Grape Street, Black Mob, 8th Street Kings..."
                         items={packs.gangPools.fullNames}
                         onCommit={(fullNames) => updateGangPools({ fullNames }, 'Saved Full Crew Names.')}
                       />
                       <PoolFieldEditor
                         label="Crew Name Prefixes"
-                        placeholder="e.g. North, Velvet, Cinder, Brass, Westside..."
+                        placeholder="e.g. Westside, Grape, Red, Black, Mercer..."
                         items={packs.gangPools.prefixes}
                         onCommit={(prefixes) => updateGangPools({ prefixes }, 'Saved Crew Prefixes.')}
                       />
                       <PoolFieldEditor
                         label="Crew Name Suffixes"
-                        placeholder="e.g. Syndicate, Boyz, Cartel, Block, Ward..."
+                        placeholder="e.g. Street, Block, Mob, Crew, Family..."
                         items={packs.gangPools.suffixes}
                         onCommit={(suffixes) => updateGangPools({ suffixes }, 'Saved Crew Suffixes.')}
                       />
                       <PoolFieldEditor
                         label="Crew Vibes / Mottos"
-                        placeholder="e.g. Armored vans & harbor drops, Silent corners..."
+                        placeholder="e.g. Harbor drops & quiet money, Late corners..."
                         items={packs.gangPools.vibes}
                         onCommit={(vibes) => updateGangPools({ vibes }, 'Saved Crew Vibes.')}
                       />
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2 border-t border-[#262632] pt-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const rng = createRng(Date.now());
-                          const rolled = generateProceduralGangs(
-                            rng,
-                            () => nameFromHeritage(generateHeritage(rng), rng, rng() < 0.78 ? 'man' : 'woman').name,
-                            packs
-                          );
-                          setTestGangSample(
-                            `${rolled.length} crews: ${rolled.map((g) => `${g.name} [${g.tag}]`).join(' · ')}`
-                          );
-                        }}
-                        className="flex h-8 items-center gap-1.5 border border-[#262632] bg-[#18181f] px-2.5 text-[11px] text-[#ecebe4] hover:border-[#d8d4c8]"
-                      >
-                        <Dices className="h-3.5 w-3.5 text-[#c8963e]" /> Test Roll Gang Roster
-                      </button>
-                      <span className="text-[11px] text-[#9896a3]">
-                        {testGangSample ?? 'Preview random crew generation from your current Gang Pool.'}
-                      </span>
+                    <div className="space-y-2 border-t border-[#262632] pt-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const rng = createRng(Date.now());
+                            const rolled = generateProceduralGangs(
+                              rng,
+                              () => nameFromHeritage(generateHeritage(rng), rng, rng() < 0.78 ? 'man' : 'woman').name,
+                              packs
+                            );
+                            setTestGangSample(rolled);
+                          }}
+                          className="flex h-8 items-center gap-1.5 border border-[#262632] bg-[#18181f] px-2.5 text-[11px] text-[#ecebe4] hover:border-[#d8d4c8]"
+                        >
+                          <Dices className="h-3.5 w-3.5 text-[#c8963e]" /> Test Roll Gang Roster
+                        </button>
+                        {!testGangSample && (
+                          <span className="text-[11px] text-[#9896a3]">
+                            Preview crews, tags, and live color swatches from your current Gang Pool.
+                          </span>
+                        )}
+                      </div>
+                      {testGangSample && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {testGangSample.map((g) => {
+                            const matchedHue = packs.gangPools.strictHueMatch !== false ? detectColorFamily(g.name) : null;
+                            return (
+                              <span
+                                key={g.id}
+                                className="inline-flex items-center gap-1.5 border border-[#262632] bg-[#111115] px-2 py-1 text-[10px] text-[#ecebe4]"
+                              >
+                                <span
+                                  className="inline-block h-2.5 w-2.5 shrink-0 border border-white/25"
+                                  style={{ backgroundColor: g.color }}
+                                />
+                                <span className="font-semibold">{g.name}</span>
+                                <span className="text-[#9896a3]">[{g.tag}]</span>
+                                {matchedHue && (
+                                  <span className="text-[9px] uppercase text-[#c8963e]">{matchedHue}</span>
+                                )}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -1320,21 +1433,42 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div>
                       <h4 className="text-xs font-semibold text-[#ecebe4]">Fixed Gang Roster Templates</h4>
                       <p className="text-[10px] text-[#9896a3]">
-                        Used when New World Gang Mode is set to Fixed Roster, or apply directly to current city.
+                        Used in Fixed Roster mode or applied directly to your city. Editing switches mode to Fixed Roster.
                       </p>
                     </div>
-                    {onSyncCustomGangs && (
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <button
                         type="button"
                         onClick={() => {
-                          onSyncCustomGangs(customPanelGangs);
-                          setStatusMsg('Applied custom gang names, tags & colors to current city!');
+                          const baseTpls =
+                            packs.customGangs && packs.customGangs.length > 0
+                              ? packs.customGangs
+                              : defaultGangTemplates();
+                          const { templates, matchedCount } = autoMatchTemplateColors(baseTpls);
+                          updateAndPersistPacks(
+                            { ...packs, customGangs: templates },
+                            matchedCount > 0
+                              ? `Auto-matched colors for ${matchedCount} color-named crew${matchedCount === 1 ? '' : 's'}.`
+                              : 'No color keywords found in Fixed Roster names.'
+                          );
                         }}
-                        className="h-8 border border-[#2e8b57] bg-[#121e17] px-2.5 text-[10px] font-semibold text-[#9be0b7] hover:bg-[#192b21]"
+                        className="h-8 border border-[#c8963e]/60 bg-[#1a1610] px-2.5 text-[10px] font-semibold text-[#e5be73] hover:border-[#e5be73]"
                       >
-                        Apply Styles to Current City
+                        Auto-match colors
                       </button>
-                    )}
+                      {onSyncCustomGangs && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSyncCustomGangs(customPanelGangs);
+                            setStatusMsg('Applied custom gang names, tags & colors to current city!');
+                          }}
+                          className="h-8 border border-[#2e8b57] bg-[#121e17] px-2.5 text-[10px] font-semibold text-[#9be0b7] hover:bg-[#192b21]"
+                        >
+                          Apply Styles to Current City
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <GangCustomizerPanel
                     gangs={customPanelGangs}

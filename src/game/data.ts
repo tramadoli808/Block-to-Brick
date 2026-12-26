@@ -533,12 +533,12 @@ export const DEFAULT_GANGS: Array<{
   pattern: Gang['pattern'];
   initiationType: Gang['initiationType'];
 }> = [
-  { id: 'g1', name: 'Violet Nine', tag: 'V9', vibe: 'Disciplined · commercial nights', color: '#7c5cbf', pattern: 'diag', initiationType: 'clout' },
-  { id: 'g2', name: 'Bone Crew', tag: 'BC', vibe: 'Old-school · quiet money', color: '#d8d4c8', pattern: 'dot', initiationType: 'vouch' },
-  { id: 'g3', name: 'Verde Block', tag: 'VB', vibe: 'Tight family · turf loyalists', color: '#2e8b57', pattern: 'cross', initiationType: 'vouch' },
-  { id: 'g4', name: 'Brick Row', tag: 'BR', vibe: 'Heavy hitters · high heat', color: '#b23a3a', pattern: 'slash', initiationType: 'jump_in' },
-  { id: 'g5', name: 'Steel Tide', tag: 'ST', vibe: 'Downtown runners · cars', color: '#4a7ba7', pattern: 'grid', initiationType: 'tax_run' },
-  { id: 'g6', name: 'Gold Crown', tag: 'GC', vibe: 'Flashy · pawn & dice', color: '#c8963e', pattern: 'ring', initiationType: 'tax_run' },
+  { id: 'g1', name: 'Grape Street', tag: 'GS', vibe: 'Disciplined · late nights', color: '#7e4bb8', pattern: 'diag', initiationType: 'clout' },
+  { id: 'g2', name: 'Black Mob', tag: 'BM', vibe: 'Old-school · quiet money', color: '#2f323a', pattern: 'dot', initiationType: 'vouch' },
+  { id: 'g3', name: 'Green Ave', tag: 'GA', vibe: 'Tight family · turf loyalists', color: '#2d8a5b', pattern: 'cross', initiationType: 'vouch' },
+  { id: 'g4', name: 'Red Block', tag: 'RB', vibe: 'Heavy hitters · high heat', color: '#b83a44', pattern: 'slash', initiationType: 'jump_in' },
+  { id: 'g5', name: 'Navy Crew', tag: 'NC', vibe: 'Downtown runners · cars', color: '#305a8c', pattern: 'grid', initiationType: 'tax_run' },
+  { id: 'g6', name: 'Gold Coast', tag: 'GC', vibe: 'Flashy · pawn & dice', color: '#c79232', pattern: 'ring', initiationType: 'tax_run' },
 ];
 
 export const INITIATION_LABELS: Record<Gang['initiationType'], { name: string; req: string }> = {
@@ -548,7 +548,26 @@ export const INITIATION_LABELS: Record<Gang['initiationType'], { name: string; r
   tax_run: { name: 'Tribute / Cut', req: 'Pay $1,200 hustle buy-in or own a whip' },
 };
 
-export const CITY_NAME_PRESETS = ['Port Marrow', 'East Camden', 'Alder Basin', 'Cinder Row', 'Brick Haven', 'New Harlow'];
+export const CITY_NAME_PRESETS = [
+  'Port Camden',
+  'Millbrook',
+  'Cedar Falls',
+  'Harborview',
+  'Twin Forks',
+  'Silverlake',
+  'Bridgeport',
+  'Westport',
+  'Clearwater',
+  'Oak Crossing',
+  'Bayview',
+  'Redbank',
+  'Fairmount',
+  'Union Springs',
+  'Riverdale',
+  'Cape Harlow',
+  'St. Clair',
+  'Lakeshore',
+];
 
 export const ZONE_META: Record<
   ZoneType,

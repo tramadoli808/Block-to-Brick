@@ -61,6 +61,19 @@ import {
   pickDefaultCityColorGrade,
   resolveEffectiveColorGrade,
 } from '../src/game/pixelCityFx';
+import {
+  BANNED_SLOP_WORDS,
+  GEOGRAPHY_CITY_POOLS,
+  SIMPLE_COLOR_HUE_FAMILIES,
+  autoMatchTemplateColors,
+  defaultCustomPacks,
+  deriveGangTag,
+  detectColorFamily,
+  generateDistrictAnchoredGangName,
+  generateProceduralGangs,
+  generateRealisticCityName,
+  normalizeCustomPacks,
+} from '../src/game/customPacks';
 import { eventsPlugin } from '../src/game/plugins';
 import {
   dropRacket,
@@ -2655,7 +2668,7 @@ test('parent mutual linkage, half-sib guard, hood plugins, drug decay, single-pa
   // G) Dating side piece while married does NOT add second partner; double propose/marry blocked
   const rState = createNewGameState(5504);
   rState.player.cash = 1000;
-  const [n1, n2] = rState.npcs.filter((n) => n.alive && n.group === 'homie' && !isBiologicalKin(rState, n));
+  const [n1, n2] = rState.npcs.filter((n) => n.alive && n.group === 'homie' && n.age >= 18 && !isBiologicalKin(rState, n));
   n1.married = true;
   n1.romance = 100;
   n1.group = 'partner';
@@ -2851,6 +2864,109 @@ test('clean business owners avoid hood/rival/drive-by events and each city gets 
     rolledIds.has('biz_supplier_deal') || rolledIds.has('biz_customer_buzz'),
     'Clean business owner should receive business events'
   );
+});
+
+test('29. Quality-scored gang naming has zero slop words, zero duplicates, unique smart tags across 60 cities', () => {
+  const packs = defaultCustomPacks();
+  for (let seed = 1; seed <= 60; seed++) {
+    const rng = createRng(9000 + seed * 31);
+    const gangs = generateProceduralGangs(rng, () => 'Shot Caller', packs);
+    const seenNames = new Set<string>();
+    const seenTags = new Set<string>();
+    const firstWords = new Map<string, number>();
+    for (const g of gangs) {
+      const lower = g.name.toLowerCase();
+      assert.equal(seenNames.has(lower), false, `Duplicate gang name ${g.name} on seed ${seed}`);
+      seenNames.add(lower);
+      assert.equal(seenTags.has(g.tag), false, `Duplicate gang tag ${g.tag} on seed ${seed}`);
+      seenTags.add(g.tag);
+      const tokens = lower.replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(Boolean);
+      assert.equal(new Set(tokens).size, tokens.length, `Repeated word inside gang name "${g.name}"`);
+      for (const tok of tokens) {
+        assert.equal(BANNED_SLOP_WORDS.has(tok), false, `Banned slop word "${tok}" in "${g.name}"`);
+      }
+      firstWords.set(tokens[0], (firstWords.get(tokens[0]) ?? 0) + 1);
+    }
+  }
+  const tagSet = new Set<string>();
+  assert.equal(deriveGangTag('700 Block', tagSet, 0), '700');
+  assert.equal(deriveGangTag('14th Ave Locs', tagSet, 1), '14AL');
+  assert.equal(deriveGangTag('The Syndicate', tagSet, 2), 'SYN');
+});
+
+test('30. Simple color hue locking respects strictHueMatch and preserves legacy pack compatibility', () => {
+  assert.equal(detectColorFamily('Grape Street'), 'purple');
+  assert.equal(detectColorFamily('Black Mob'), 'black');
+  assert.equal(detectColorFamily('Red Block'), 'red');
+  assert.equal(detectColorFamily('Green Ave'), 'green');
+  assert.equal(detectColorFamily('Blue Line'), 'blue');
+  assert.equal(detectColorFamily('Gold Coast'), 'gold');
+  assert.equal(detectColorFamily('Mercer Family'), null);
+  assert.equal(detectColorFamily('Garrett Crew'), null); // no false match on "red" substring
+
+  // Legacy pack JSON omitting strictHueMatch defaults to true
+  const legacy = normalizeCustomPacks({
+    packName: 'Old Pack',
+    gangPools: {
+      mode: 'override',
+      rosterMode: 'random',
+      minCount: 4,
+      maxCount: 4,
+      fullNames: ['Red Block', 'Grape Street', 'Green Ave', 'Black Mob'],
+      prefixes: [],
+      suffixes: [],
+      vibes: [],
+    },
+  });
+  assert.equal(legacy.gangPools.strictHueMatch, true);
+
+  const lockedGangs = generateProceduralGangs(createRng(1234), () => 'Lead', legacy);
+  for (const g of lockedGangs) {
+    const fam = detectColorFamily(g.name);
+    assert.ok(fam, `Expected color family for ${g.name}`);
+    const allowed = SIMPLE_COLOR_HUE_FAMILIES[fam!].swatches.map((h) => h.toLowerCase());
+    assert.ok(allowed.includes(g.color.toLowerCase()), `${g.name} got non-matching color ${g.color}`);
+  }
+
+  // With strictHueMatch: false, colors are not forced into matching hue families
+  const unlocked = { ...legacy, gangPools: { ...legacy.gangPools, strictHueMatch: false } };
+  let sawFreeform = false;
+  for (let i = 0; i < 8; i++) {
+    const gs = generateProceduralGangs(createRng(400 + i * 7), () => 'Lead', unlocked);
+    for (const g of gs) {
+      const fam = detectColorFamily(g.name);
+      if (fam && !SIMPLE_COLOR_HUE_FAMILIES[fam].swatches.map((h) => h.toLowerCase()).includes(g.color.toLowerCase())) {
+        sawFreeform = true;
+      }
+    }
+  }
+  assert.equal(sawFreeform, true, 'strictHueMatch: false should allow non-locked colors');
+
+  // Auto-match helper aligns fixed roster templates
+  const { templates, matchedCount } = autoMatchTemplateColors([
+    { id: 't1', name: 'Red Block', tag: 'RB', vibe: 'Test', color: '#2d8a5b', pattern: 'diag', initiationType: 'vouch', aggression: 0.5 },
+    { id: 't2', name: 'Mercer Family', tag: 'MF', vibe: 'Test', color: '#7e4bb8', pattern: 'dot', initiationType: 'vouch', aggression: 0.5 },
+  ]);
+  assert.equal(matchedCount, 1);
+  assert.ok(SIMPLE_COLOR_HUE_FAMILIES.red.swatches.includes(templates[0].color));
+  assert.equal(templates[1].color, '#7e4bb8');
+});
+
+test('31. Geography-matched US city names and district-anchored dynamic crew names stay clean', () => {
+  const rng = createRng(777);
+  for (const arch of Object.keys(GEOGRAPHY_CITY_POOLS)) {
+    const cityName = generateRealisticCityName(arch, rng);
+    assert.ok(GEOGRAPHY_CITY_POOLS[arch].includes(cityName), `City "${cityName}" should match archetype ${arch}`);
+    for (const tok of cityName.toLowerCase().split(/\s+/)) {
+      assert.equal(BANNED_SLOP_WORDS.has(tok), false, `Banned word "${tok}" in city "${cityName}"`);
+    }
+  }
+
+  const used = new Set<string>(['red block']);
+  const splinter = generateDistrictAnchoredGangName('Bramwell Projects', used, createRng(88), 'splinter');
+  const vacuum = generateDistrictAnchoredGangName('Oak Ct Flats', used, createRng(99), 'vacuum');
+  assert.ok(splinter.length >= 4 && !splinter.toLowerCase().includes('cinder'));
+  assert.ok(vacuum.length >= 4 && !vacuum.toLowerCase().includes('foundry'));
 });
 
 console.log('\nAll simulation tests passed!');

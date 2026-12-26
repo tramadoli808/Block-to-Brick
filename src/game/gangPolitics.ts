@@ -5,6 +5,12 @@ import {
   getNeighbors,
   getTurfValueScore,
 } from './cityGenerator';
+import {
+  deriveGangTag,
+  generateDistrictAnchoredGangName,
+  loadCustomPacks,
+  pickPaletteForGangName,
+} from './customPacks';
 import type { CreateNpcFn } from './gangOps';
 import type {
   CanonicalTreatyStatus,
@@ -558,24 +564,10 @@ export function recordPoliticsEvent(
    NAMING POOLS FOR DYNAMIC VACUUM CREWS & SPLINTER SETS
    ============================================================================ */
 
-const SET_SUFFIXES = ['Youngins', 'Mob', 'Cartel', 'Click', 'Section', 'Boys', 'Loyalists', 'Reapers', 'Outlaws', 'Wave'];
-const VACUUM_PREFIXES = ['Westside', 'Eastgate', 'Northside', 'Southbound', 'Iron', 'Sable', 'Copper', 'Cinder', 'Canal', 'Tide'];
-const VACUUM_NOUNS = ['Syndicate', 'Brim', 'Foundry', 'Pact', 'Locs', 'Order', 'Collective', 'Kings', 'Hustlers', 'Unit'];
 const TAG_STYLE_CYCLE: GangPalette['tagStyle'][] = ['solid', 'split', 'outline', 'slash', 'ring'];
 
 function makeTag(name: string, existingTags: Set<string>, fallbackIdx: number): string {
-  const words = name
-    .replace(/[^a-zA-Z0-9\s]/g, '')
-    .split(/\s+/)
-    .filter(Boolean);
-  let tag =
-    words.length >= 2
-      ? `${words[0][0]}${words[1][0]}`.toUpperCase()
-      : (words[0] ?? 'GX').slice(0, 2).toUpperCase();
-  if (!existingTags.has(tag)) return tag;
-  const alt = `${tag}${fallbackIdx % 9}`;
-  if (!existingTags.has(alt)) return alt;
-  return `${tag[0]}${String.fromCharCode(65 + (fallbackIdx % 26))}`;
+  return deriveGangTag(name, existingTags, fallbackIdx);
 }
 
 function makeUniqueGangId(state: GameState, prefix: 'set' | 'vac' | 'plr'): GangId {
@@ -1067,8 +1059,9 @@ function triggerSplinterSet(
 
   const distName = state.districts.find((d) => d.id === seedTile.districtId)?.name ?? 'Border';
   const shortDist = distName.split(' ')[0];
+  const existingNames = new Set(state.gangs.map((g) => g.name.toLowerCase()));
   const existingTags = new Set(state.gangs.map((g) => g.tag.toUpperCase()));
-  const name = `${shortDist} ${pick(SET_SUFFIXES, rng)}`;
+  const name = generateDistrictAnchoredGangName(distName, existingNames, rng, 'splinter');
   const tag = makeTag(name, existingTags, state.gangs.length + 1);
   const newId = makeUniqueGangId(state, 'set');
   const isBetrayal = rng() < 0.48 || parent.cohesion < 0.42;
@@ -1259,15 +1252,16 @@ function tryVacuumFillSpawn(
     }
     if (cluster.length < 2) continue;
 
+    const existingNames = new Set(state.gangs.map((g) => g.name.toLowerCase()));
     const existingTags = new Set(state.gangs.map((g) => g.tag.toUpperCase()));
-    const name = `${pick(VACUUM_PREFIXES, rng)} ${pick(VACUUM_NOUNS, rng)}`;
+    const usedHexes = new Set(state.gangs.map((g) => g.color.toLowerCase()));
+    const name = generateDistrictAnchoredGangName(dist.name, existingNames, rng, 'vacuum');
     const tag = makeTag(name, existingTags, state.gangs.length + 1);
     const newId = makeUniqueGangId(state, 'vac');
 
-    // Choose a distinct readable base hue avoiding existing hues if possible
-    const hue = Math.floor((state.city.seed + state.gangs.length * 67 + state.turn * 19) % 360);
-    const primary = hslToHex(hue, 52 + Math.floor(rng() * 18), 46 + Math.floor(rng() * 12));
-    const palette = buildBasePalette(primary, pick(TAG_STYLE_CYCLE, rng));
+    const strictHueMatch = loadCustomPacks().gangPools.strictHueMatch !== false;
+    const { primary, accent } = pickPaletteForGangName(name, rng, usedHexes, strictHueMatch);
+    const palette = buildBasePalette(primary, pick(TAG_STYLE_CYCLE, rng), accent);
 
     const newCrew: Gang = {
       id: newId,

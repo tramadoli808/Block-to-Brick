@@ -621,7 +621,7 @@ export function createNewGameState(
   const initial: GameState = {
     version: 4,
     city: {
-      name: customCityName?.trim() || pick(cityNamePool.length > 0 ? cityNamePool : CITY_NAME_PRESETS, rng),
+      name: customCityName?.trim() || generated.cityName || pick(cityNamePool.length > 0 ? cityNamePool : CITY_NAME_PRESETS, rng),
       seed: worldSeed,
       gridSize: generated.gridSize,
       geographyType: generated.geographyLabel,

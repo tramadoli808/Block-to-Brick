@@ -1,5 +1,5 @@
 import { GRID_SIZE } from './data';
-import { getEffectiveCityNamePresets, loadCustomPacks, resolveNamePool } from './customPacks';
+import { generateRealisticCityName, loadCustomPacks, resolveNamePool } from './customPacks';
 import type {
   District,
   GameState,
@@ -22,6 +22,7 @@ export type GeographyArchetype =
 
 export interface GeneratedCity {
   gridSize: number;
+  cityName: string;
   geographyType: GeographyArchetype;
   geographyLabel: string;
   waterName: string;
@@ -294,46 +295,46 @@ export function getPoiTile(state: GameState, poiType: PoiType): Tile | undefined
    ============================================================================ */
 
 const WATER_NAMES_RIVER = [
-  'Marrow River',
-  'Caldera Channel',
   'Redbank River',
-  'Ironwood Slough',
-  'St. Jude Canal',
-  'Blackwater Creek',
-  'Verona River',
-  'Copper Run',
-  'Sable Waterway',
-  'Oakhaven River',
+  'Cedar River',
+  'Millbrook Creek',
+  'St. Clair River',
+  'Blackwater River',
+  'Westbank Channel',
+  'Broadwater Creek',
+  'Oak Run',
+  'Clearwater River',
+  'Mercer River',
 ];
 
 const WATER_NAMES_BAY = [
   'Harbor Bay',
-  'Halcyon Sound',
+  'Bayside Sound',
   'Mariner Cove',
   'Cypress Bay',
   'Pelican Basin',
-  'Bayside Reach',
-  'Saltwind Harbor',
-  'Anchorage Lagoon',
+  'Westport Bay',
+  'North Harbor',
+  'Clearwater Bay',
 ];
 
 const WATER_NAMES_POND = [
   'Willow Pond',
-  'Mirror Basin',
-  'Duckweed Pond',
-  'Cedar Reflections',
-  'Meadow Lagoon',
+  'Mirror Lake',
+  'Cedar Lake',
+  'Silverlake',
+  'Meadow Pond',
 ];
 
 const DISTRICT_PREFIXES: Record<ZoneType, string[]> = {
-  downtown: ['Civic', 'Grand', 'Vanguard', 'Metro', 'Harbor', 'Beacon', 'Sterling', 'Capital', 'Summit', 'Atlas'],
+  downtown: ['Civic', 'Grand', 'Central', 'Metro', 'Harbor', 'Beacon', 'Union', 'Capital', 'Summit', 'Market'],
   commercial: ['4th Ave', 'Mercer', 'Broad St', 'Canal', 'Midtown', 'Arcade', 'Junction', 'Beacon', 'Union', 'Market'],
-  projects: ['Oak Ct', 'Bramwell', 'Kensington', 'Cinder', 'Lowline', 'Stonybrook', 'Tanner', 'Grove', 'Redbrick', 'Alder'],
-  hood: ['Brick Row', 'Ash Walk', 'Linden', 'Elmhurst', 'Sycamore', 'Walnut', 'Magnolia', 'Hollis', 'Marlow', 'Burnside'],
+  projects: ['Oak Ct', 'Bramwell', 'Kensington', 'Hillside', 'Lowline', 'Stonybrook', 'Tanner', 'Grove', 'Lincoln', 'Alder'],
+  hood: ['Cedar', 'Parkside', 'Linden', 'Elmhurst', 'Sycamore', 'Walnut', 'Magnolia', 'Hollis', 'Marlow', 'Burnside'],
   suburbs: ['Cedar Ridge', 'Ridgecrest', 'Birchwood', 'Fairview', 'Maple Hill', 'Oakmeadow', 'Westbrook', 'Hawthorne', 'Briarcliff', 'Suncrest'],
-  industrial: ['Foundry', 'Ironworks', 'Eastport', 'Bramwell', 'Creekside', 'Railhead', 'Steelton', 'Millbrook', 'Cargo', 'Smelter'],
+  industrial: ['Railside', 'Eastport', 'Bramwell', 'Creekside', 'Railhead', 'Millbrook', 'Cargo', 'Stockyard', 'Dockside', 'Canal'],
   waterfront: ['Harbor', 'Quayside', 'Dockside', 'Marina', 'Pierpoint', 'Seawall', 'Tidewater', 'Breakwater'],
-  park: ['Willow', 'Greenbelt', 'Emerald', 'Laurel', 'Parkview', 'Fernwood', 'Highland', 'Meadowbrook'],
+  park: ['Willow', 'Greenbelt', 'Pinecrest', 'Laurel', 'Parkview', 'Fernwood', 'Highland', 'Meadowbrook'],
 };
 
 const DISTRICT_SUFFIXES: Record<ZoneType, string[]> = {
@@ -1869,8 +1870,12 @@ export function generateProceduralCity(
     });
   }
 
+  const packs = loadCustomPacks();
+  const cityName = generateRealisticCityName(archetype, rng, packs);
+
   return {
     gridSize: N,
+    cityName,
     geographyType: archetype,
     geographyLabel: GEOGRAPHY_LABELS[archetype],
     waterName: archetype === 'coastal_bay' || archetype === 'central_lake' ? bayName : riverName,
@@ -1888,11 +1893,20 @@ export function generateProceduralCity(
  */
 export function applyCustomCityLabelsToState(prev: GameState, rollCityName = false): GameState {
   const rng = createSeededRng(prev.city.seed + Date.now() % 10000);
-  const cp = loadCustomPacks().cityPools;
-  const cityPool = getEffectiveCityNamePresets();
-  const nextCityName = rollCityName && cityPool.length > 0 ? pick(cityPool, rng) : prev.city.name;
+  const packs = loadCustomPacks();
+  const cp = packs.cityPools;
+  const labelToArch = (Object.entries(GEOGRAPHY_LABELS) as Array<[GeographyArchetype, string]>).find(
+    ([, lbl]) => lbl === prev.city.geographyType
+  )?.[0];
+  const nextCityName = rollCityName ? generateRealisticCityName(labelToArch, rng, packs) : prev.city.name;
 
-  const waterPool = resolveNamePool(WATER_NAMES_RIVER, cp.waterNames, cp.mode);
+  const baseWaterList =
+    labelToArch === 'coastal_bay'
+      ? WATER_NAMES_BAY
+      : labelToArch === 'central_lake'
+        ? WATER_NAMES_POND
+        : WATER_NAMES_RIVER;
+  const waterPool = resolveNamePool(baseWaterList, cp.waterNames, cp.mode);
   const nextWaterName = pick(waterPool, rng);
 
   const usedDistricts = new Set<string>();
