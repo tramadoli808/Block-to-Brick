@@ -304,6 +304,8 @@ export const PrisonConsole: React.FC<PrisonConsoleProps> = ({
                       inPrison
                       traits={n.traits}
                       grudge={n.grudge}
+                      stress={n.stress}
+                      npcMood={n.mood}
                       lowHp={n.hp <= 30}
                       size={38}
                       seed={n.name}

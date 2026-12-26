@@ -137,6 +137,13 @@ import {
 import { VEHICLE_CATALOG } from '../src/game/data';
 import { cloneGameState, getTurnActionCount } from '../src/game/utils';
 import { killNpc, tickNpcMortality, tickPlayerLethalRisks } from '../src/game/mortality';
+import {
+  ensureTrackedNpcStats,
+  getNpcStatusSummary,
+  isTrackedNpc,
+  shiftNpcStats,
+  tickTrackedNpcStatsMonthly,
+} from '../src/game/npcStats';
 import { buildTerritorySignature, computeTerritoryOverlay } from '../src/game/territoryOverlay';
 import { rollAutoProgressionEvent, resolveWorldDramaChoice } from '../src/game/worldDrama';
 import {
@@ -3078,6 +3085,97 @@ test('33. Pixel portrait traits produce deterministic eye colors, mood cues, and
   assert.notEqual(lightLip.base, deepLip.base);
   const deadLip = deriveLipColors('#e6c2a8', 'woman', true);
   assert.equal(deadLip.base, '#4d4b52');
+});
+
+test('34. Tracked NPC stats skip filler locals, ripple from grief & beef, and drive portrait mood', () => {
+  const s = createNewGameState(9191);
+  s.player.cash = 5000;
+  s.player.bank = 2000;
+
+  // Casual distant filler NPC should NOT be tracked or polluted with stress/mood
+  const homeTileId = s.tiles[0].id;
+  const filler = createNpc('npc_filler', 'Corner Regular', 'homie', null, homeTileId, 27, 6, createRng(101), {
+    gender: 'man',
+  });
+  filler.grudge = 'none';
+  filler.grudgeScore = 0;
+  delete filler.stress;
+  delete filler.mood;
+  delete filler.interactionCount;
+
+  // Qualifying contacts: close kin, active rival
+  const sis = createNpc('npc_sis', 'Sister', 'family', null, homeTileId, 23, 55, createRng(102), {
+    gender: 'woman',
+  });
+  const mom = createNpc('npc_mom', 'Mother', 'family', null, homeTileId, 48, 65, createRng(103), {
+    gender: 'woman',
+  });
+  const rival = createNpc('npc_rival', 'Corner Rival', 'rival', null, homeTileId, 26, -35, createRng(104), {
+    gender: 'man',
+    grudge: 'beef',
+    grudgeScore: 45,
+  });
+
+  s.npcs.push(filler, sis, mom, rival);
+
+  assert.equal(isTrackedNpc(filler), false);
+  assert.equal(isTrackedNpc(sis), true);
+  assert.equal(isTrackedNpc(rival), true);
+
+  tickTrackedNpcStatsMonthly(s, createRng(202));
+  assert.equal(filler.stress, undefined, 'Filler NPC must not get persisted stress');
+  assert.equal(filler.mood, undefined, 'Filler NPC must not get persisted mood');
+  assert.ok(typeof sis.stress === 'number' && typeof sis.mood === 'number');
+  assert.ok(typeof rival.stress === 'number' && typeof rival.mood === 'number');
+
+  // Bereavement shock propagates when kin dies
+  const sisStressBefore = sis.stress!;
+  const sisMoodBefore = sis.mood!;
+  killNpc(s, mom, { cause: 'Passed away suddenly', paintMemorial: false }, () => {});
+  assert.ok(sis.stress! > sisStressBefore, 'Surviving kin stress should spike on family death');
+  assert.ok(sis.mood! < sisMoodBefore, 'Surviving kin mood should drop on family death');
+  assert.equal(sis.lastLossTurn, s.turn);
+  assert.equal(getNpcStatusSummary(sis, s.turn).label, 'Grieving recent loss');
+
+  // Comforting / gifting a low-mood tracked NPC uplifts mood, lowers stress, and boosts bond
+  sis.mood = 20;
+  sis.stress = 80;
+  const bondBeforeGift = sis.bond;
+  const afterGift = executeRelationshipAction(s, sis.id, 'gift');
+  const sisAfterGift = afterGift.npcs.find((n) => n.id === sis.id)!;
+  assert.ok(sisAfterGift.mood! > 20, 'Gift should lift low NPC mood');
+  assert.ok(sisAfterGift.stress! < 80, 'Gift should ease NPC stress');
+  assert.ok(sisAfterGift.bond >= bondBeforeGift + 11, 'Low-mood comfort bonus should grant extra bond');
+
+  // Arguing with a tracked NPC increases stress and lowers mood
+  const stressBeforeArgue = sisAfterGift.stress!;
+  const moodBeforeArgue = sisAfterGift.mood!;
+  afterGift.turn += 1;
+  afterGift.turnActions = {};
+  const afterArgue = executeRelationshipAction(afterGift, sis.id, 'argue');
+  const sisAfterArgue = afterArgue.npcs.find((n) => n.id === sis.id)!;
+  assert.ok(sisAfterArgue.stress! > stressBeforeArgue);
+  assert.ok(sisAfterArgue.mood! < moodBeforeArgue);
+
+  // Interacting 3+ times promotes a casual filler NPC into tracked status
+  let talkState = afterArgue;
+  for (let i = 0; i < 3; i++) {
+    talkState.turn += 1;
+    talkState.turnActions = {};
+    talkState = executeRelationshipAction(talkState, filler.id, 'talk');
+  }
+  const promoted = talkState.npcs.find((n) => n.id === filler.id)!;
+  assert.ok((promoted.interactionCount ?? 0) >= 3);
+  assert.equal(isTrackedNpc(promoted), true);
+  const promotedStats = ensureTrackedNpcStats(promoted);
+  assert.ok(promotedStats.stress >= 0 && promotedStats.mood >= 0);
+
+  // Portrait live npcMood expression cues
+  assert.equal(resolvePortraitTraits({ seed: 'p_low', npcMood: 22, stress: 30 }).eyeExpr, 'weary');
+  const happyPortrait = resolvePortraitTraits({ seed: 'p_hi', npcMood: 86, stress: 20 });
+  assert.notEqual(happyPortrait.mouthExpr, 'tense');
+  shiftNpcStats(promoted, { stress: 10, mood: -10 });
+  assert.equal(typeof promoted.stress, 'number');
 });
 
 console.log('\nAll simulation tests passed!');

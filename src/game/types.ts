@@ -687,6 +687,10 @@ export interface Npc {
   hasOwnWeapon?: boolean;
   spiral?: NpcSpiralState | null;
   lastPressedTurn?: number;
+  stress?: number;
+  mood?: number;
+  interactionCount?: number;
+  lastLossTurn?: number;
 }
 
 export type MusicReleaseFormat = 'single' | 'mixtape' | 'ep';

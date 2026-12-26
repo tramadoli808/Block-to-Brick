@@ -22,6 +22,7 @@ import {
   getSetTransferRelation,
   type FoundGangOptions,
 } from '../game/gangPolitics';
+import { ensureTrackedNpcStats } from '../game/npcStats';
 import type { Gang, GangId, GameState, Npc } from '../game/types';
 import { canUseTurnAction } from '../game/utils';
 import { ColorWheelPicker } from './ColorWheelPicker';
@@ -791,6 +792,8 @@ export const SelfGangTab: React.FC<SelfGangTabProps> = ({
                   inPrison={m.inPrison}
                   traits={m.traits}
                   grudge={m.grudge}
+                  stress={m.stress}
+                  npcMood={m.mood}
                   lowHp={m.hp <= 30}
                   size={42}
                   seed={m.id}
@@ -806,6 +809,42 @@ export const SelfGangTab: React.FC<SelfGangTabProps> = ({
                     </span>
                     {m.grudge !== 'none' && <span className="ml-1.5 text-[#c8963e] uppercase">{m.grudge}</span>}
                   </div>
+                  {m.alive && (() => {
+                    const cStats = ensureTrackedNpcStats(m);
+                    const hpCol = cStats.hp < 35 ? '#e04848' : cStats.hp < 65 ? '#c8963e' : '#4fb477';
+                    const moodCol = cStats.mood <= 28 ? '#d96363' : cStats.mood >= 74 ? '#6fa2d4' : '#9896a3';
+                    return (
+                      <div className="mt-1 grid grid-cols-3 gap-1.5 text-[9px] tabular-nums">
+                        <div>
+                          <div className="flex justify-between text-[#7c7a86]">
+                            <span>HP</span>
+                            <span style={{ color: hpCol }}>{cStats.hp}</span>
+                          </div>
+                          <div className="mt-0.5 h-1 w-full bg-[#15151c]">
+                            <div className="h-full" style={{ width: `${cStats.hp}%`, backgroundColor: hpCol }} />
+                          </div>
+                        </div>
+                        <div>
+                          <div className="flex justify-between text-[#7c7a86]">
+                            <span>STR</span>
+                            <span className="text-[#f2f2f0]">{cStats.stress}</span>
+                          </div>
+                          <div className="mt-0.5 h-1 w-full bg-[#15151c]">
+                            <div className="h-full bg-[#f2f2f0]" style={{ width: `${cStats.stress}%` }} />
+                          </div>
+                        </div>
+                        <div>
+                          <div className="flex justify-between text-[#7c7a86]">
+                            <span>MOOD</span>
+                            <span style={{ color: moodCol }}>{cStats.mood}</span>
+                          </div>
+                          <div className="mt-0.5 h-1 w-full bg-[#15151c]">
+                            <div className="h-full" style={{ width: `${cStats.mood}%`, backgroundColor: moodCol }} />
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
               </button>
               {isShotCaller && m.name !== p.name && (

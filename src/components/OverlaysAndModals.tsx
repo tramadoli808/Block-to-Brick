@@ -181,6 +181,8 @@ export const OverlaysAndModals: React.FC<OverlaysAndModalsProps> = ({
                       gangAccessory={sp.gangAccessory}
                       traits={sp.traits}
                       grudge={sp.grudge}
+                      stress={sp.stress}
+                      npcMood={sp.mood}
                       lowHp={sp.hp <= 30}
                       size={56}
                       seed={sp.id}
@@ -427,6 +429,8 @@ export const OverlaysAndModals: React.FC<OverlaysAndModalsProps> = ({
                     gangAccessory={speaker.gangAccessory}
                     traits={speaker.traits}
                     grudge={speaker.grudge}
+                    stress={speaker.stress}
+                    npcMood={speaker.mood}
                     lowHp={speaker.hp <= 30}
                     size={54}
                     seed={speaker.id}

@@ -5,6 +5,7 @@ import { upgradeGrudge } from './heritage';
 import { addHealthCondition, defaultSkills } from './lifeSim';
 import { recordDeath } from './legacy';
 import { killNpc } from './mortality';
+import { ensureTrackedNpcStats, shiftNpcStats } from './npcStats';
 import { buildTrialFromCrimes, recordPlayerCrime } from './prisonAndCourt';
 import type {
   DrugStashMap,
@@ -768,6 +769,7 @@ export function resolveNpcSpiralAction(
     npc.hp = clamp(npc.hp + 38, 1, 100);
     npc.bruises = Math.max(0, npc.bruises - 1);
     npc.bond = clamp(npc.bond + 16, -100, 100);
+    shiftNpcStats(npc, { stress: -12, mood: 15 });
     p.karma = clamp((p.karma ?? 0) + 4, -100, 100);
     npc.history.unshift({ turn: next.turn, date: dateStr, note: `Covered clinic care (-$${fee}).` });
     next.feed.unshift({
@@ -800,6 +802,7 @@ export function resolveNpcSpiralAction(
     if (npc.spiral.kind === 'debt') {
       npc.spiral = null;
       npc.bond = clamp(npc.bond + 24, -100, 100);
+      shiftNpcStats(npc, { stress: -18, mood: 22 });
       p.karma = clamp((p.karma ?? 0) + 6, -100, 100);
       npc.history.unshift({ turn: next.turn, date: dateStr, note: `Cleared street debt (-$${fee}).` });
       next.feed.unshift({
@@ -821,6 +824,7 @@ export function resolveNpcSpiralAction(
     npc.spiral.inRehab = true;
     npc.spiral.rehabMonthsLeft = Math.max(1, npc.spiral.severity);
     npc.bond = clamp(npc.bond + 18, -100, 100);
+    shiftNpcStats(npc, { stress: -14, mood: 16 });
     p.karma = clamp((p.karma ?? 0) + 7, -100, 100);
     npc.history.unshift({ turn: next.turn, date: dateStr, note: `Checked into Mercy Rehab (-$${fee}).` });
     next.feed.unshift({
@@ -849,6 +853,7 @@ export function resolveNpcSpiralAction(
       if (npc.spiral.severity > 1) {
         npc.spiral.severity = (npc.spiral.severity - 1) as 1 | 2 | 3;
         npc.bond = clamp(npc.bond + 10, -100, 100);
+        shiftNpcStats(npc, { stress: -10, mood: 12 });
         npc.history.unshift({ turn: next.turn, date: dateStr, note: 'Real talk pulled them back a step.' });
         next.feed.unshift({
           id: uid('f'),
@@ -867,11 +872,13 @@ export function resolveNpcSpiralAction(
       }
       npc.spiral = null;
       npc.bond = clamp(npc.bond + 14, -100, 100);
+      shiftNpcStats(npc, { stress: -16, mood: 18 });
       npc.history.unshift({ turn: next.turn, date: dateStr, note: 'Pulled out of spiral after real talk.' });
       return { ok: true, msg: `${npc.name} snapped out of it cleanly`, state: next };
     }
 
     npc.bond = clamp(npc.bond - 8, -100, 100);
+    shiftNpcStats(npc, { stress: 6, mood: -6 });
     p.stress = clamp(p.stress + 8, 0, 100);
     return { ok: true, msg: `${npc.name} brushed off the talk (-8 bond)`, state: next };
   }
@@ -896,6 +903,7 @@ export function resolveNpcSpiralAction(
 
     recordTurnAction(next, `npc:enable:${npcId}`);
     npc.bond = clamp(npc.bond + 8, -100, 100);
+    shiftNpcStats(npc, { stress: 8, mood: -8 });
     npc.spiral.enabledCount = (npc.spiral.enabledCount ?? 0) + 1;
     if (rng() < 0.45 && npc.spiral.severity < 3) {
       npc.spiral.severity = (npc.spiral.severity + 1) as 1 | 2 | 3;
@@ -908,6 +916,7 @@ export function resolveNpcSpiralAction(
   // cut_off
   npc.cutOff = true;
   npc.bond = clamp(npc.bond - 30, -100, 100);
+  shiftNpcStats(npc, { stress: 18, mood: -24 });
   npc.history.unshift({ turn: next.turn, date: dateStr, note: 'Cut off over ongoing spiral.' });
   return { ok: true, msg: `Cut ties with ${npc.name}`, state: next };
 }
@@ -934,6 +943,7 @@ export function tickNpcSpiralsMonthly(
         npc.spiral = null;
         npc.bond = clamp(npc.bond + 12, -100, 100);
         npc.hp = clamp(npc.hp + 15, 1, 100);
+        shiftNpcStats(npc, { stress: -24, mood: 26 });
         npc.history.unshift({ turn: state.turn, date: dateStr, note: 'Finished program clean.' });
         addFeed({
           category: 'milestone',
@@ -959,6 +969,7 @@ export function tickNpcSpiralsMonthly(
       const dmg = 10 + sp.severity * 6;
       npc.hp = clamp(npc.hp - dmg, 1, 100);
       npc.bruises = Math.min(3, npc.bruises + 1);
+      shiftNpcStats(npc, { stress: 18, mood: -20 });
       p.stress = clamp(p.stress + 6, 0, 100);
       addFeed({
         category: 'conflict',
@@ -1003,6 +1014,7 @@ export function tickNpcSpiralsMonthly(
           );
         } else {
           npc.hp = clamp(npc.hp - 26, 8, 100);
+          shiftNpcStats(npc, { stress: 22, mood: -22 });
           p.stress = clamp(p.stress + 12, 0, 100);
           addBanner({ title: `${npc.name} ER Scare`, detail: 'Bad batch sent them to Mercy ER.', tone: 'brick' });
           addFeed({
@@ -1035,6 +1047,10 @@ export function tickNpcSpiralsMonthly(
   );
   if (eligible.length === 0) return;
 
+  const hasHighStressCircle = eligible.some((n) => {
+    const st = ensureTrackedNpcStats(n);
+    return st.stress >= 68 || st.mood <= 28;
+  });
   const hasHardStash = (p.drugStash?.hard ?? 0) > 0 || (p.drugStash?.pills ?? 0) > 0;
   const playerHasAddiction = (p.conditions ?? []).some((c) => c.id === 'addiction');
   const onsetChance = clamp(
@@ -1042,20 +1058,33 @@ export function tickNpcSpiralsMonthly(
       (hasHardStash ? 0.04 : 0) +
       (playerHasAddiction ? 0.05 : 0) +
       ((p.evictionStrikes ?? 0) > 0 ? 0.04 : 0) +
-      ((state.city.chaosScore ?? 15) >= 60 ? 0.03 : 0),
+      ((state.city.chaosScore ?? 15) >= 60 ? 0.03 : 0) +
+      (hasHighStressCircle ? 0.05 : 0),
     0.04,
-    0.22
+    0.26
   );
   if (rng() >= onsetChance) return;
 
-  const target = pick(eligible, rng);
+  // Prefer distressed/grieving contacts over thriving contacts
+  const distressed = eligible.filter((n) => {
+    const st = ensureTrackedNpcStats(n);
+    return st.stress >= 64 || st.mood <= 34 || (n.lastLossTurn !== undefined && state.turn - n.lastLossTurn <= 3);
+  });
+  const resilient = eligible.filter((n) => {
+    const st = ensureTrackedNpcStats(n);
+    return !(st.mood >= 72 && st.stress <= 28);
+  });
+  const pool = distressed.length > 0 && rng() < 0.72 ? distressed : resilient.length > 0 ? resilient : eligible;
+  const target = pick(pool, rng);
   const pressedRecently = target.lastPressedTurn !== undefined && state.turn - target.lastPressedTurn <= 2;
-  const kind: NpcSpiralKind = pressedRecently
+  const tStats = ensureTrackedNpcStats(target);
+  const kind: NpcSpiralKind = pressedRecently || (target.lastLossTurn !== undefined && state.turn - target.lastLossTurn <= 3) || tStats.stress >= 72
     ? 'crash'
     : target.traits.includes('greedy') || rng() < 0.42
       ? 'debt'
       : 'addiction';
   target.spiral = { kind, severity: 1, monthsActive: 1 };
+  shiftNpcStats(target, { stress: 16, mood: -18 });
   target.history.unshift({
     turn: state.turn,
     date: dateStr,
@@ -1404,6 +1433,7 @@ export function tickEscalatingRetaliationMonthly(
   victim.bruises = Math.min(3, victim.bruises + 2);
   if (victim.hp < 50 && victim.scars < 3) victim.scars += 1;
   victim.lastPressedTurn = state.turn;
+  shiftNpcStats(victim, { stress: 28, mood: -26, forceTrack: true });
   victim.history.unshift({
     turn: state.turn,
     date: `${state.month}/${state.timeline_year}`,

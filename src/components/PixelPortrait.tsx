@@ -124,6 +124,7 @@ export function resolvePortraitTraits(opts: {
   lowHp?: boolean;
   solitary?: boolean;
   mood?: EyeExpression;
+  npcMood?: number;
 }): {
   iris: IrisPalette;
   gaze: -1 | 0 | 1;
@@ -141,6 +142,7 @@ export function resolvePortraitTraits(opts: {
     lowHp = false,
     solitary = false,
     mood,
+    npcMood,
   } = opts;
 
   const hIris = hashStr(`${seed}:iris`) % 100;
@@ -171,6 +173,9 @@ export function resolvePortraitTraits(opts: {
   } else if (grudge === 'beef') {
     eyeExpr = 'sharp';
     if (mouthExpr === 'slight_smile') mouthExpr = 'firm_set';
+  } else if (npcMood !== undefined && npcMood <= 28) {
+    eyeExpr = 'weary';
+    if (mouthExpr === 'slight_smile' || mouthExpr === 'smirk') mouthExpr = 'tense';
   } else if (traits?.includes('hothead')) {
     eyeExpr = 'sharp';
     browStyle = 'angled_stern';
@@ -187,6 +192,14 @@ export function resolvePortraitTraits(opts: {
     eyeExpr = 'steady';
   } else if (age >= 58 && (hExpr & 1) === 0 && eyeExpr === 'wide') {
     eyeExpr = 'weary';
+  }
+
+  if (!mood && !(solitary || lowHp || stress >= 68) && grudge !== 'blood' && grudge !== 'beef') {
+    if (npcMood !== undefined && npcMood >= 74 && stress < 42) {
+      if (eyeExpr === 'weary') eyeExpr = 'steady';
+      if (mouthExpr === 'tense') mouthExpr = 'calm';
+      else if (mouthExpr === 'calm' || mouthExpr === 'firm_set') mouthExpr = 'slight_smile';
+    }
   }
 
   return { iris, gaze, eyeExpr, browStyle, mouthExpr };
@@ -233,6 +246,7 @@ interface PixelPortraitProps {
   stress?: number;
   lowHp?: boolean;
   mood?: EyeExpression;
+  npcMood?: number;
   dead?: boolean;
   size?: number;
   seed?: string;
@@ -265,6 +279,7 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
   stress = 0,
   lowHp = false,
   mood,
+  npcMood,
   dead = false,
   size = 64,
   seed = 'char',
@@ -298,6 +313,7 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
       lowHp,
       solitary,
       mood,
+      npcMood,
     });
     const activeGang = Boolean(bandanaColor && !inPrison);
     const effOutfit = resolveOutfitStyle(outfitStyle, seed, age, gender);
@@ -1338,6 +1354,7 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
     stress,
     lowHp,
     mood,
+    npcMood,
     dead,
     seed,
   ]);

@@ -17,6 +17,7 @@ import {
 import { recordDeath } from './legacy';
 import { addHealthCondition, getPrimaryCommittedPartner } from './lifeSim';
 import { isBiologicalKin } from './lineage';
+import { applyBereavementShock, ensureTrackedNpcStats, isTrackedNpc, shiftNpcStats } from './npcStats';
 import { maybeStartPregnancy } from './pregnancy';
 import { damageActiveVehicle, damageCarryWeapon, getCarryWeapon, markActiveVehicleHot, markCarryWeaponHot, reclaimOrDropNpcWeapons, rollConflictLethality } from './economy';
 import { eliminateGangLeader, getPairTreaty, getRankLabel, shiftPairRelation, syncGangLeadersFromNpcs } from './gangPolitics';
@@ -425,6 +426,14 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
   const rule = getRelationshipActionRule(prev, npc, action);
   if (!rule.visible || !rule.enabled) return prev;
 
+  npc.interactionCount = (npc.interactionCount ?? 0) + 1;
+  if (isTrackedNpc(npc)) {
+    ensureTrackedNpcStats(npc);
+  }
+  const npcWasLowMood = (npc.mood ?? 60) <= 35 || (npc.lastLossTurn !== undefined && next.turn - npc.lastLossTurn <= 3);
+  const npcStressedHard = (npc.stress ?? 25) >= 65 || (npc.mood ?? 60) <= 30;
+  const npcGrieving = npc.lastLossTurn !== undefined && next.turn - npc.lastLossTurn <= 3;
+
   const isJailed = Boolean(next.prison);
   const npcJailed = Boolean(npc.inPrison);
   if (isJailed && npcJailed) {
@@ -498,9 +507,12 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
         giftCost = 35;
       }
       const fadeChance = clamp(
-        (action === 'gift' ? 0.48 : 0.64) - Math.min(0.14, p.clout * 0.0012) + (perc.limp ? 0.08 : 0),
+        (action === 'gift' ? 0.48 : 0.64) -
+          Math.min(0.14, p.clout * 0.0012) +
+          (perc.limp ? 0.08 : 0) +
+          (npcStressedHard ? 0.1 : 0),
         0.32,
-        0.78
+        0.84
       );
       if (rng() < fadeChance) {
         category = 'conflict';
@@ -514,6 +526,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
           p.heat = clamp(p.heat + 14, 0, 100);
           npc.bruises = Math.min(3, npc.bruises + 2);
           npc.bond = clamp(npc.bond - 6, -100, 100);
+          shiftNpcStats(npc, { hp: -18, stress: 16, mood: -16 });
           title = `${npc.name} Swung — Scrap Outside ${spot}`;
           body = `You walked up to ${npc.name} despite blood beef. Hands flew immediately—you held your ground and clipped ${pr.obj} hard.`;
           quote = 'Don’t ever step within arms reach again!';
@@ -563,7 +576,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
         p.cash -= 35;
         giftCost = 35;
       }
-      const roll = rng() + (action === 'gift' ? 0.14 : 0) + (p.clout >= 50 ? 0.06 : 0);
+      const roll = rng() + (action === 'gift' ? 0.14 : 0) + (p.clout >= 50 ? 0.06 : 0) - (npcStressedHard ? 0.1 : 0);
       if (roll < 0.38) {
         category = 'conflict';
         const dmg = 12 + Math.floor(rng() * 14);
@@ -571,6 +584,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
         p.bruises = Math.min(3, p.bruises + 1);
         p.heat = clamp(p.heat + 10, 0, 100);
         npc.bond = clamp(npc.bond - 6, -100, 100);
+        shiftNpcStats(npc, { hp: -8, stress: 12, mood: -12 });
         if (!p.injuries) p.injuries = [];
         if (rng() < 0.32) {
           const inj = createInjury('fight', rng);
@@ -601,6 +615,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
         const gain = action === 'gift' ? 10 : 4;
         npc.bond = clamp(npc.bond + gain, -100, 100);
         upgradeGrudge(npc, action === 'gift' ? -14 : -7);
+        shiftNpcStats(npc, { stress: action === 'gift' ? -8 : -4, mood: action === 'gift' ? 10 : 5 });
         title = `Tense Talk With ${npc.name}`;
         body = `Kept your tone steady outside ${spot}. ${npc.name} cooled down a notch, though the beef isn’t gone.`;
         quote = 'Alright. Keep moving smart and maybe we squash this later.';
@@ -625,7 +640,9 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
     case 'talk': {
       const rum = pick(RUMOR_POOL, rng);
       npc.rumor = rum;
-      npc.bond = clamp(npc.bond + 8, -100, 100);
+      const comfortBonus = npcWasLowMood ? 3 : 0;
+      npc.bond = clamp(npc.bond + 8 + comfortBonus, -100, 100);
+      shiftNpcStats(npc, { stress: -6, mood: 7 });
       p.clout += isJailed || npc.age < 18 ? 0 : 1;
       if (isJailed) {
         title = npcJailed ? `Wrote ${npc.name}` : `Phone Call With ${npc.name}`;
@@ -633,20 +650,22 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
           ? `${npc.name} babbled happily through the handset while family held it up.`
           : `Checked in on the pod line while ${pr.subj} passed word: "${rum}"`;
         p.stress = clamp(p.stress - 6, 0, 100);
-        deltas.push({ label: '+8 bond', tone: 'pos' }, { label: '-6 stress', tone: 'pos' });
+        deltas.push({ label: `+${8 + comfortBonus} bond`, tone: 'pos' }, { label: '-6 stress', tone: 'pos' });
       } else if (npcJailed) {
         title = `Visited ${npc.name} at County`;
         body = `Sat across scratched plexiglass trading updates on the outside block.`;
-        deltas.push({ label: '+8 bond', tone: 'pos' });
+        deltas.push({ label: `+${8 + comfortBonus} bond`, tone: 'pos' });
       } else if (npc.age < 6) {
         title = `Played With ${npc.name}`;
         body = `Spent quiet time at home making ${npc.name} laugh.`;
         p.stress = clamp(p.stress - 8, 0, 100);
-        deltas.push({ label: '+8 bond', tone: 'pos' }, { label: '-8 stress', tone: 'pos' });
+        deltas.push({ label: `+${8 + comfortBonus} bond`, tone: 'pos' }, { label: '-8 stress', tone: 'pos' });
       } else {
         title = `Checked In With ${npc.name}`;
-        body = `Leaned against the rail outside ${spot} while ${pr.subj} passed word: "${rum}"`;
-        deltas.push({ label: '+8 bond', tone: 'pos' }, { label: 'rumor learned', tone: 'blue' });
+        body = npcWasLowMood
+          ? `Checked on ${npc.name} outside ${spot} while ${pr.subj} got things off ${pr.poss} chest: "${rum}"`
+          : `Leaned against the rail outside ${spot} while ${pr.subj} passed word: "${rum}"`;
+        deltas.push({ label: `+${8 + comfortBonus} bond`, tone: 'pos' }, { label: npcWasLowMood ? 'comforted' : 'rumor learned', tone: 'blue' });
       }
       break;
     }
@@ -655,7 +674,9 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       p.cash -= cost;
       p.stress = clamp(p.stress - 14, 0, 100);
       p.food = clamp(p.food + (npc.age < 6 ? 6 : 16), 0, 100);
-      npc.bond = clamp(npc.bond + 12, -100, 100);
+      const liftBonus = npcWasLowMood ? 5 : 0;
+      npc.bond = clamp(npc.bond + 12 + liftBonus, -100, 100);
+      shiftNpcStats(npc, { stress: -11, mood: 14 });
       title = npc.age < 6 ? `Quality Time With ${npc.name}` : `Hung Out at ${spot}`;
       body =
         npc.age < 6
@@ -663,12 +684,14 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
           : npc.group === 'family'
             ? `Brought groceries up to the apartment and sat across the kitchen table while the game played muted.`
             : `Met ${npc.name} behind ${spot} and split a warm box of wings watching taillights pass.`;
-      deltas.push({ label: '+12 bond', tone: 'pos' }, { label: '-14 stress', tone: 'pos' });
+      deltas.push({ label: `+${12 + liftBonus} bond`, tone: 'pos' }, { label: '-14 stress', tone: 'pos' });
+      if (liftBonus > 0) deltas.push({ label: 'cheered up', tone: 'blue' });
       if (cost > 0) deltas.push({ label: `-$${cost}`, tone: 'neg' });
       break;
     }
     case 'compliment':
       npc.bond = clamp(npc.bond + 9, -100, 100);
+      shiftNpcStats(npc, { stress: -6, mood: 9 });
       if (isJailed) {
         title = `Wrote a Letter to ${npc.name}`;
         body = `Folded lined notebook paper cleanly and dropped it into Pod B mail.`;
@@ -689,7 +712,9 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
     case 'gift': {
       if (p.cash < 35) return prev;
       p.cash -= 35;
-      npc.bond = clamp(npc.bond + 22, -100, 100);
+      const liftBonus = npcWasLowMood ? 6 : 0;
+      npc.bond = clamp(npc.bond + 22 + liftBonus, -100, 100);
+      shiftNpcStats(npc, { stress: -14, mood: 18 });
       if (npc.grudge !== 'blood') upgradeGrudge(npc, -18);
       if (npcJailed) {
         title = `Put $35 on ${npc.name}'s Books`;
@@ -699,17 +724,29 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
         body = `Picked up fresh clothes, snacks, and a new toy from the strip.`;
       } else {
         title = `Gifted ${npc.name}`;
-        body = `Dropped off a clean gift bag outside ${spot}.`;
+        body = npcWasLowMood
+          ? `Dropped off a clean gift bag outside ${spot}—genuinely lifted ${npc.name}'s spirits.`
+          : `Dropped off a clean gift bag outside ${spot}.`;
       }
-      deltas.push({ label: '-$35', tone: 'neg' }, { label: '+22 bond', tone: 'pos' });
+      deltas.push({ label: '-$35', tone: 'neg' }, { label: `+${22 + liftBonus} bond`, tone: 'pos' });
+      if (liftBonus > 0) deltas.push({ label: 'lifted spirits', tone: 'blue' });
       break;
     }
     case 'ask_cash':
+      if ((npcGrieving || (npc.stress ?? 0) >= 82) && rng() < 0.7) {
+        shiftNpcStats(npc, { stress: 5, mood: -4 });
+        title = `${npc.name} Passed`;
+        body = npcGrieving
+          ? `${npc.name} is still dealing with recent loss and isn't in a place to front cash right now.`
+          : `${npc.name} has too much pressure on ${pr.poss} plate right now to float cash.`;
+        break;
+      }
       if (isJailed && next.prison) {
         if (npc.bond >= 20 && !npcJailed && npc.age >= 18) {
           const give = 25 + Math.floor(rng() * 35);
           next.prison.commissaryBalance += give;
           npc.bond = clamp(npc.bond - 6, -100, 100);
+          shiftNpcStats(npc, { stress: 6, mood: -4 });
           title = `${npc.name} Loaded $${give} Commissary`;
           body = `Dropped money onto your County books for ramen, soap, and sick call.`;
           deltas.push({ label: `+$${give} comm`, tone: 'pos' }, { label: '-6 bond', tone: 'neutral' });
@@ -721,6 +758,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
         const give = 40 + Math.floor(rng() * 55);
         p.cash += give;
         npc.bond = clamp(npc.bond - 8, -100, 100);
+        shiftNpcStats(npc, { stress: 7, mood: -5 });
         title = `${npc.name} Fronted $${give}`;
         body = `Slid folded bills cleanly into your hand outside ${spot}.`;
         deltas.push({ label: `+$${give}`, tone: 'pos' }, { label: '-8 bond', tone: 'neutral' });
@@ -771,6 +809,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       npc.prisonMonths = 0;
       npc.bond = clamp(npc.bond + 28, -100, 100);
       upgradeGrudge(npc, -20);
+      shiftNpcStats(npc, { stress: -26, mood: 28 });
       p.clout += 10;
       title = `Bailed Out ${npc.name} ($${bailCost})`;
       body = `Signed the bond desk slip at County Courthouse and picked up ${npc.name} outside Gate B.`;
@@ -785,6 +824,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
         npc.inPrison = false;
         npc.prisonMonths = 0;
         npc.bond = clamp(npc.bond + 40, -100, 100);
+        shiftNpcStats(npc, { stress: -20, mood: 24 });
         p.heat = clamp(p.heat + 34, 0, 100);
         p.clout += 26;
         p.wantedFugitive = true;
@@ -807,9 +847,11 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       if (isBiologicalKin(next, npc)) return prev;
       const committed = getPrimaryCommittedPartner(next);
       npc.romance = clamp(npc.romance + 16, 0, 100);
+      shiftNpcStats(npc, { stress: -5, mood: 8 });
       if (committed && committed.id !== npc.id) {
         npc.affairWithPlayer = true;
         committed.suspicion = clamp((committed.suspicion ?? 0) + 12, 0, 100);
+        shiftNpcStats(committed, { stress: 4, mood: -4 });
         p.cheatingCount = (p.cheatingCount ?? 0) + 1;
         deltas.push({ label: 'side flirt', tone: 'heat' });
       }
@@ -828,9 +870,11 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       p.cash -= pay;
       npc.romance = clamp(npc.romance + 22, 0, 100);
       npc.bond = clamp(npc.bond + 14, -100, 100);
+      shiftNpcStats(npc, { stress: -10, mood: 15 });
       if (committed && committed.id !== npc.id) {
         npc.affairWithPlayer = true;
         committed.suspicion = clamp((committed.suspicion ?? 0) + 20, 0, 100);
+        shiftNpcStats(committed, { stress: 6, mood: -6 });
         p.cheatingCount = (p.cheatingCount ?? 0) + 1;
         // Keep side affairs out of the primary `partner` group to enforce the single-partner invariant
         deltas.push({ label: 'affair secret', tone: 'heat' });
@@ -850,10 +894,12 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       if (isBiologicalKin(next, npc) || npc.romance < 35) return prev;
       const committed = getPrimaryCommittedPartner(next);
       npc.romance = clamp(npc.romance + 15, 0, 100);
+      shiftNpcStats(npc, { stress: -14, mood: 18 });
       p.stress = clamp(p.stress - 24, 0, 100);
       if (committed && committed.id !== npc.id) {
         npc.affairWithPlayer = true;
         committed.suspicion = clamp((committed.suspicion ?? 0) + 28, 0, 100);
+        shiftNpcStats(committed, { stress: 8, mood: -8 });
         p.cheatingCount = (p.cheatingCount ?? 0) + 1;
         deltas.push({ label: 'cheated', tone: 'heat' });
       }
@@ -881,6 +927,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       npc.engaged = true;
       npc.affairWithPlayer = false;
       npc.group = 'partner';
+      shiftNpcStats(npc, { stress: -12, mood: 20, forceTrack: true });
       p.partnerNpcId = npc.id;
       title = `Engaged to ${npc.name}`;
       body = `${npc.name} said yes under the streetlights outside ${spot}.`;
@@ -901,6 +948,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       npc.group = 'partner';
       npc.bond = clamp(npc.bond + 24, -100, 100);
       npc.romance = 100;
+      shiftNpcStats(npc, { stress: -22, mood: 28, forceTrack: true });
       p.partnerNpcId = npc.id;
       p.clout += 12;
       p.stress = clamp(p.stress - 20, 0, 100);
@@ -918,6 +966,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       npc.suspicion = 0;
       npc.group = 'homie';
       npc.bond = clamp(npc.bond - 32, -100, 100);
+      shiftNpcStats(npc, { stress: 20, mood: -24 });
       if (p.partnerNpcId === npc.id) {
         const nextMain = next.npcs.find((x) => x.alive && x.id !== npc.id && x.group === 'partner');
         p.partnerNpcId = nextMain?.id ?? null;
@@ -941,6 +990,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       npc.group = 'homie';
       npc.bond = clamp(npc.bond - 55, -100, 100);
       upgradeGrudge(npc, 30);
+      shiftNpcStats(npc, { stress: 30, mood: -32 });
       if (p.partnerNpcId === npc.id) p.partnerNpcId = null;
       p.stress = clamp(p.stress + 26, 0, 100);
       title = `Divorced ${npc.name}`;
@@ -952,6 +1002,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       category = 'conflict';
       npc.bond = clamp(npc.bond - 22, -100, 100);
       upgradeGrudge(npc, 18);
+      shiftNpcStats(npc, { stress: 14, mood: -16 });
       title = `Heated Words With ${npc.name}`;
       body = `Voices echoed hard across ${spot}.`;
       deltas.push({ label: '-22 bond', tone: 'neg' }, { label: `grudge: ${npc.grudge}`, tone: 'heat' });
@@ -963,11 +1014,13 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
         p.clout += 10;
         p.heat = clamp(p.heat + 7, 0, 100);
         upgradeGrudge(npc, 20);
+        shiftNpcStats(npc, { stress: 18, mood: -16 });
         title = `Backed ${npc.name} Down`;
         body = `${carry ? `Flashed your ${carry.name} under your coat at ${spot}.` : perc.frame === 'hulking' || perc.frame === 'unit' ? `Towered over ${pr.obj} at ${spot}.` : `Stepped into ${pr.poss} space at ${spot}.`} ${pr.subj} blinked first.`;
         deltas.push({ label: '+10 clout', tone: 'gold' });
       } else {
         p.clout = Math.max(0, p.clout - 4);
+        shiftNpcStats(npc, { stress: 6, mood: -4 });
         title = `${npc.name} Held Ground`;
         body = perc.limp
           ? `${npc.name} clocked your limp and laughed you off.`
@@ -1018,6 +1071,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
         npc.suspicion = 0;
         if (p.partnerNpcId === npc.id) p.partnerNpcId = null;
         reclaimOrDropNpcWeapons(next, npc, 'death_hostile');
+        applyBereavementShock(next, npc);
         if (next.prison?.podNpcIds) {
           next.prison.podNpcIds = next.prison.podNpcIds.filter((id) => id !== npc.id);
         }
@@ -1049,6 +1103,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       // Non-fatal outcome (no longer forced above 10 HP — can drop to critical 1–15)
       recordPlayerCrime(p, 'assault');
       upgradeGrudge(npc, 36);
+      shiftNpcStats(npc, { stress: 24, mood: -26 });
       if (dmg >= 10 && rng() < 0.35) {
         if (!p.injuries) p.injuries = [];
         const inj = createInjury('fight', rng);
@@ -1079,6 +1134,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
         const commHaul = 12 + Math.floor(rng() * 24);
         next.prison.commissaryBalance += commHaul;
         upgradeGrudge(npc, 40);
+        shiftNpcStats(npc, { stress: 20, mood: -22 });
         if (rng() < 0.35) {
           next.prison.solitaryMonths = Math.max(next.prison.solitaryMonths, 1);
           deltas.push({ label: '1m solitary', tone: 'heat' });
@@ -1094,6 +1150,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       p.heat = clamp(p.heat + 20, 0, 100);
       recordPlayerCrime(p, 'robbery');
       upgradeGrudge(npc, 44);
+      shiftNpcStats(npc, { stress: 22, mood: -24 });
       title = `Ran ${npc.name}'s Pockets`;
       body = `Stripped $${haul} behind ${spot}.`;
       deltas.push({ label: `+$${haul}`, tone: 'pos' }, { label: '+20 heat', tone: 'heat' });
@@ -1104,6 +1161,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       npc.inPrison = true;
       npc.prisonMonths = 4 + Math.floor(rng() * 6);
       upgradeGrudge(npc, 65);
+      shiftNpcStats(npc, { stress: 32, mood: -34 });
       reclaimOrDropNpcWeapons(next, npc, 'prison');
       title = `Set Up ${npc.name}`;
       body = `Tipped off the right plates outside ${spot}.`;
@@ -1119,6 +1177,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       p.heat = clamp(p.heat + 10, 0, 100);
       npc.bond = clamp(npc.bond - 18, -100, 100);
       upgradeGrudge(npc, 22);
+      shiftNpcStats(npc, { stress: 16, mood: -18 });
       recordPlayerCrime(p, 'robbery');
       title = `Taxed ${npc.name}`;
       body = `Collected $${haul} street tax off ${npc.name} near ${spot}.`;
@@ -1169,6 +1228,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
         npc.suspicion = 0;
         if (p.partnerNpcId === npc.id) p.partnerNpcId = null;
         reclaimOrDropNpcWeapons(next, npc, 'death_hostile');
+        applyBereavementShock(next, npc);
         p.clout += 22;
         if (gang) {
           const elim = eliminateGangLeader(next, gang, npc, `Contract hit paid by ${p.name}.`);
@@ -1225,6 +1285,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       npc.suspicion = 0;
       if (p.partnerNpcId === npc.id) p.partnerNpcId = null;
       reclaimOrDropNpcWeapons(next, npc, 'death_hostile');
+      applyBereavementShock(next, npc);
       npc.grudge = 'blood';
       npc.grudgeScore = 100;
       p.kills += 1;
@@ -1370,6 +1431,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       npc.crewRank = clamp(npc.crewRank + 1, 1, 4);
       npc.role = `${playerGang.tag} ${getRankLabel(playerGang, npc.crewRank)}`;
       npc.bond = clamp(npc.bond + 18, -100, 100);
+      shiftNpcStats(npc, { stress: -10, mood: 16 });
       syncGangLeadersFromNpcs(next, playerGang, rng);
       title = `Promoted ${npc.name}`;
       body = `Bumped ${pr.obj} up to ${npc.role}.`;
@@ -1384,6 +1446,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       npc.role = `${playerGang.tag} ${getRankLabel(playerGang, npc.crewRank)}`;
       npc.bond = clamp(npc.bond - 24, -100, 100);
       upgradeGrudge(npc, 26);
+      shiftNpcStats(npc, { stress: 18, mood: -20 });
       syncGangLeadersFromNpcs(next, playerGang, rng);
       title = `Demoted ${npc.name}`;
       body = `Pulled ${pr.poss} corner keys — knocked back to ${npc.role}.`;
@@ -1404,6 +1467,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       npc.inPrison = true;
       npc.prisonMonths = 6 + Math.floor(rng() * 6);
       upgradeGrudge(npc, 80);
+      shiftNpcStats(npc, { stress: 34, mood: -36 });
       reclaimOrDropNpcWeapons(next, npc, 'prison');
       if (gang) {
         syncGangLeadersFromNpcs(next, gang, rng);
@@ -1420,6 +1484,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
     }
     case 'cut_off':
       npc.cutOff = true;
+      shiftNpcStats(npc, { stress: 16, mood: -20 });
       reclaimOrDropNpcWeapons(next, npc, 'cut_off');
       title = `Cut Off ${npc.name}`;
       body = `Blocked ${pr.poss} number.`;

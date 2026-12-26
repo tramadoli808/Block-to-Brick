@@ -58,6 +58,7 @@ import {
   setPairTreaty,
 } from './gangPolitics';
 import { addHealthCondition, defaultSkills, ensureLifeFields, getPrimaryCommittedPartner, scrubOpenCrimes, tickAgingBillsAndHealth } from './lifeSim';
+import { tickTrackedNpcStatsMonthly } from './npcStats';
 import {
   ensureHoodCultureFields,
   resolveSpiralEventChoice,
@@ -2196,6 +2197,7 @@ export function advanceTurnState(prev: GameState): GameState {
   }
   if (!next.player.dead) {
     tickNpcMortality(next, rng, addFeed, addBanner);
+    tickTrackedNpcStatsMonthly(next, rng);
     tickPlayerLethalRisks(next, rng, addFeed, addBanner);
   }
 

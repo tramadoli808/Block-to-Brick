@@ -46,6 +46,7 @@ import { OverlaysAndModals, type ConfirmDefectGangState } from './components/Ove
 import { PixelPortrait } from './components/PixelPortrait';
 import { PrisonConsole } from './components/PrisonConsole';
 import { PWAInstallButton, OfflineIndicator } from './components/PWAControls';
+import { ensureTrackedNpcStats, getNpcStatusSummary, isTrackedNpc } from './game/npcStats';
 import { RadioMiniBar } from './components/RadioMiniBar';
 import { SelfGangTab } from './components/SelfGangTab';
 import { SelfLifeTab } from './components/SelfLifeTab';
@@ -3546,6 +3547,8 @@ export default function App() {
                                   scars={speaker.scars}
                                   traits={speaker.traits}
                                   grudge={speaker.grudge}
+                                  stress={speaker.stress}
+                                  npcMood={speaker.mood}
                                   lowHp={speaker.hp <= 30}
                                   dead={!speaker.alive}
                                   inPrison={speaker.inPrison}
@@ -3908,6 +3911,8 @@ export default function App() {
                           glasses={npc.glasses}
                           traits={npc.traits}
                           grudge={npc.grudge}
+                          stress={npc.stress}
+                          npcMood={npc.mood}
                           lowHp={npc.hp <= 30}
                           dead={!npc.alive}
                           size={48}
@@ -3945,7 +3950,46 @@ export default function App() {
                             {!npc.spiral && npc.lastPressedTurn !== undefined && state.turn - npc.lastPressedTurn <= 2 && (
                               <span className="ml-2 text-[#d96363]">Pressed</span>
                             )}
+                            {npc.lastLossTurn !== undefined && state.turn - npc.lastLossTurn <= 3 && (
+                              <span className="ml-2 text-[#d96363]">Grieving</span>
+                            )}
                           </p>
+                          {npc.alive && isTrackedNpc(npc) && (() => {
+                            const nStats = ensureTrackedNpcStats(npc);
+                            const hpCol = nStats.hp < 35 ? '#e04848' : nStats.hp < 65 ? '#c8963e' : '#4fb477';
+                            const moodCol = nStats.mood <= 28 ? '#d96363' : nStats.mood >= 74 ? '#6fa2d4' : '#9896a3';
+                            return (
+                              <div className="mt-1.5 grid grid-cols-3 gap-1.5 text-[9px] tabular-nums">
+                                <div>
+                                  <div className="flex justify-between text-[#7c7a86]">
+                                    <span>HP</span>
+                                    <span style={{ color: hpCol }}>{nStats.hp}</span>
+                                  </div>
+                                  <div className="mt-0.5 h-1 w-full bg-[#0e0e13]">
+                                    <div className="h-full" style={{ width: `${nStats.hp}%`, backgroundColor: hpCol }} />
+                                  </div>
+                                </div>
+                                <div>
+                                  <div className="flex justify-between text-[#7c7a86]">
+                                    <span>STR</span>
+                                    <span className="text-[#f2f2f0]">{nStats.stress}</span>
+                                  </div>
+                                  <div className="mt-0.5 h-1 w-full bg-[#0e0e13]">
+                                    <div className="h-full bg-[#f2f2f0]" style={{ width: `${nStats.stress}%` }} />
+                                  </div>
+                                </div>
+                                <div>
+                                  <div className="flex justify-between text-[#7c7a86]">
+                                    <span>MOOD</span>
+                                    <span style={{ color: moodCol }}>{nStats.mood}</span>
+                                  </div>
+                                  <div className="mt-0.5 h-1 w-full bg-[#0e0e13]">
+                                    <div className="h-full" style={{ width: `${nStats.mood}%`, backgroundColor: moodCol }} />
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })()}
                         </div>
                       </button>
                     );
@@ -4015,6 +4059,8 @@ export default function App() {
                           glasses={selectedNpc.glasses}
                           traits={selectedNpc.traits}
                           grudge={selectedNpc.grudge}
+                          stress={selectedNpc.stress}
+                          npcMood={selectedNpc.mood}
                           lowHp={selectedNpc.hp <= 30}
                           dead={!selectedNpc.alive}
                           size={64}
@@ -4051,7 +4097,61 @@ export default function App() {
                             {selectedNpc.lastPressedTurn !== undefined && state.turn - selectedNpc.lastPressedTurn <= 2 && (
                               <span className="text-[#d96363]"> · Pressed by Opps</span>
                             )}
+                            {selectedNpc.lastLossTurn !== undefined && state.turn - selectedNpc.lastLossTurn <= 3 && (
+                              <span className="text-[#d96363]"> · Grieving</span>
+                            )}
                           </p>
+                          {selectedNpc.alive && isTrackedNpc(selectedNpc) && (() => {
+                            const sStats = ensureTrackedNpcStats(selectedNpc);
+                            const sSummary = getNpcStatusSummary(selectedNpc, state.turn);
+                            const summaryColor =
+                              sSummary.tone === 'good'
+                                ? '#4fb477'
+                                : sSummary.tone === 'warn'
+                                  ? '#c8963e'
+                                  : sSummary.tone === 'bad'
+                                    ? '#d96363'
+                                    : '#9896a3';
+                            const hpCol = sStats.hp < 35 ? '#e04848' : sStats.hp < 65 ? '#c8963e' : '#4fb477';
+                            const moodCol = sStats.mood <= 28 ? '#d96363' : sStats.mood >= 74 ? '#6fa2d4' : '#9896a3';
+                            return (
+                              <div className="mt-2 space-y-1.5">
+                                <div className="text-[10px]">
+                                  <span className="text-[#6c6a76]">Condition: </span>
+                                  <span className="font-medium" style={{ color: summaryColor }}>{sSummary.label}</span>
+                                </div>
+                                <div className="grid max-w-sm grid-cols-3 gap-2.5 text-[10px] tabular-nums">
+                                  <div>
+                                    <div className="flex justify-between text-[#8c8a96]">
+                                      <span>Health</span>
+                                      <span style={{ color: hpCol }}>{sStats.hp}</span>
+                                    </div>
+                                    <div className="mt-0.5 h-1.5 w-full bg-[#0a0a0c]">
+                                      <div className="h-full" style={{ width: `${sStats.hp}%`, backgroundColor: hpCol }} />
+                                    </div>
+                                  </div>
+                                  <div>
+                                    <div className="flex justify-between text-[#8c8a96]">
+                                      <span>Stress</span>
+                                      <span className="text-[#f2f2f0]">{sStats.stress}</span>
+                                    </div>
+                                    <div className="mt-0.5 h-1.5 w-full bg-[#0a0a0c]">
+                                      <div className="h-full bg-[#f2f2f0]" style={{ width: `${sStats.stress}%` }} />
+                                    </div>
+                                  </div>
+                                  <div>
+                                    <div className="flex justify-between text-[#8c8a96]">
+                                      <span>Mood</span>
+                                      <span style={{ color: moodCol }}>{sStats.mood}</span>
+                                    </div>
+                                    <div className="mt-0.5 h-1.5 w-full bg-[#0a0a0c]">
+                                      <div className="h-full" style={{ width: `${sStats.mood}%`, backgroundColor: moodCol }} />
+                                    </div>
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })()}
                         </div>
                       </div>
                       <button

@@ -13,6 +13,7 @@ import { createWeaponInstance, getCarryWeapon, getKarmaPrice, rollConflictLethal
 import { generateHeritage, nameFromHeritage } from './heritage';
 import { recordDeath } from './legacy';
 import { isBiologicalKin } from './lineage';
+import { applyBereavementShock, shiftNpcStats } from './npcStats';
 import { canUseTurnAction, clamp, cloneGameState, createRng, formatDate, pick, recordTurnAction, uid } from './utils';
 import type {
   ContrabandId,
@@ -747,10 +748,14 @@ export function executePodInmateAction(
         pr.cellmateNpcId = undefined;
         pr.cellmateName = 'Vacant Bunk';
       }
+      applyBereavementShock(next, npc);
       deltas.push({ label: '+4m sentence', tone: 'heat' }, { label: '3m solitary', tone: 'neg' });
-    } else if (win && rng() < 0.45) {
-      pr.solitaryMonths = Math.max(pr.solitaryMonths, 1);
-      deltas.push({ label: '1m solitary', tone: 'heat' });
+    } else {
+      shiftNpcStats(npc, { stress: win ? 24 : 14, mood: win ? -26 : -14 });
+      if (win && rng() < 0.45) {
+        pr.solitaryMonths = Math.max(pr.solitaryMonths, 1);
+        deltas.push({ label: '1m solitary', tone: 'heat' });
+      }
     }
     title = !npc.alive ? `Killed ${npc.name} in Pod Brawl!` : win ? `Dropped ${npc.name}` : `Fought ${npc.name} on the Tier`;
     body = !npc.alive
