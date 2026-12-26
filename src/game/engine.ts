@@ -96,6 +96,7 @@ import {
   upgradeGrudge,
 } from './heritage';
 import { stampInitialFamilyLineage } from './lineage';
+import { buildMonthlyAlertPopups, compactAlertQueue, getAlertPopupMode } from './alerts';
 import {
   borrowWeaponFromNpc,
   buyVehicle,
@@ -297,12 +298,17 @@ export function defaultSettings(): GameSettings {
     textSpeed: 'snappy',
     autoFollowCamera: true,
     eventPopupMode: 'full',
+    alertPopupMode: 'important',
     ambientTraffic: 'on',
     confirmDangerous: true,
     fontStyle: 'pixel_mono',
     uiDensity: 'comfortable',
     colorBlindPatterns: false,
     pixelArtRoads: false,
+    pixelLightingAo: true,
+    pixelWindowGlow: true,
+    pixelColorGradePreset: 'auto',
+    pixelColorGradeStrength: 35,
     muted: false,
     ambientEnabled: true,
     ambientVolume: 0.38,
@@ -743,6 +749,7 @@ export function createNewGameState(
     turnActions: {},
     gangPoliticsLog: [],
     banners: [],
+    pendingAlerts: [],
     lastSavedAt: null,
   };
   const seeded = seedAllGangNpcs(initial, createNpc, 3);
@@ -2226,6 +2233,17 @@ export function advanceTurnState(prev: GameState): GameState {
 
   next.feed = [...newEntries, ...next.feed].slice(0, 120);
   next.banners = [...newBanners, ...next.banners].slice(0, 4);
+  if (next.player.dead) {
+    next.pendingAlerts = [];
+  } else {
+    const mode = getAlertPopupMode(next);
+    const turnAlerts = buildMonthlyAlertPopups(newEntries, mode, next.month, next.timeline_year);
+    if (mode === 'off') {
+      next.pendingAlerts = [];
+    } else if (turnAlerts.length > 0) {
+      next.pendingAlerts = [...(next.pendingAlerts ?? []), ...turnAlerts].slice(0, 12);
+    }
+  }
   next.lastSavedAt = new Date().toISOString();
   return next;
 }
@@ -2289,6 +2307,14 @@ export function keepHeadDownSkip(prev: GameState, months = 6): GameState {
         ...(released ? [{ label: 'released', tone: 'gold' as const }] : []),
       ],
     });
+    if (getAlertPopupMode(cur) !== 'off' && (cur.pendingAlerts?.length ?? 0) > 0) {
+      cur.pendingAlerts = compactAlertQueue(
+        cur.pendingAlerts ?? [],
+        cur.month,
+        cur.timeline_year,
+        `While Locked Down (${elapsed}m)`
+      );
+    }
   }
   return cur;
 }
@@ -2562,13 +2588,65 @@ export function resolveEventChoiceState(prev: GameState, choiceId: string): Game
       } else if (choiceId === 'crew') {
         p.cash += 130;
         p.heat = clamp(p.heat + 12, 0, 100);
-        body = 'Crew knocked loudly once at dusk. Full rent arrived inside an envelope.';
+        body = p.gangId
+          ? 'Crew knocked loudly once at dusk. Full rent arrived inside an envelope.'
+          : 'The debt collector pushed hard at dusk. Full rent arrived inside an envelope.';
         deltas.push({ label: '+$130', tone: 'pos' }, { label: '+12 heat', tone: 'heat' });
       } else {
         p.cash += 80;
         p.stress = clamp(p.stress + 10, 0, 100);
         body = 'Served a three-day notice and reclaimed the unit deposit.';
         deltas.push({ label: '+$80', tone: 'pos' }, { label: '+10 stress', tone: 'neutral' });
+      }
+      break;
+    case 'biz_supplier_deal':
+      if (choiceId === 'buy') {
+        const pay = Math.min(p.cash, 120);
+        p.cash -= pay;
+        p.bank += 215;
+        p.peakCash = Math.max(p.peakCash, p.cash + p.bank);
+        body = `Flipped the discounted pallets fast—banked $215 net profit after laying out $${pay}.`;
+        deltas.push({ label: `-$${pay}`, tone: 'neg' }, { label: '+$215 bank', tone: 'blue' });
+      } else if (choiceId === 'negotiate') {
+        const goodTalk = (p.skills?.business ?? 0) >= 12 || p.clout >= 25 || rng() < 0.62;
+        if (goodTalk) {
+          p.cash += 110;
+          p.clout += 4;
+          p.peakCash = Math.max(p.peakCash, p.cash + p.bank);
+          body = 'Trimmed the wholesale invoice cleanly and pocketed $110 extra margin.';
+          deltas.push({ label: '+$110', tone: 'pos' }, { label: '+4 clout', tone: 'gold' });
+        } else {
+          p.stress = clamp(p.stress + 5, 0, 100);
+          body = 'Vendor held firm and rolled out before closing.';
+          deltas.push({ label: '+5 stress', tone: 'neutral' });
+        }
+      } else {
+        p.stress = clamp(p.stress - 4, 0, 100);
+        p.karma = clamp(p.karma + 4, 0, 100);
+        body = 'Kept faith with your longtime distributor and saved yourself a headache.';
+        deltas.push({ label: '-4 stress', tone: 'pos' }, { label: '+4 karma', tone: 'pos' });
+      }
+      break;
+    case 'biz_customer_buzz':
+      if (choiceId === 'feature') {
+        p.bank += 165;
+        p.clout += 8;
+        p.karma = clamp(p.karma + 4, 0, 100);
+        p.peakCash = Math.max(p.peakCash, p.cash + p.bank);
+        body = 'The weekend write-up brought fresh foot traffic straight through your door.';
+        deltas.push({ label: '+$165 bank', tone: 'blue' }, { label: '+8 clout', tone: 'gold' });
+      } else if (choiceId === 'discount') {
+        p.cash += 95;
+        p.karma = clamp(p.karma + 14, 0, 100);
+        p.stress = clamp(p.stress - 6, 0, 100);
+        p.peakCash = Math.max(p.peakCash, p.cash + p.bank);
+        body = 'Regulars packed the block all Saturday and kept your name glowing.';
+        deltas.push({ label: '+$95', tone: 'pos' }, { label: '+14 karma', tone: 'pos' });
+      } else {
+        p.heat = clamp(p.heat - 10, 0, 100);
+        p.stress = clamp(p.stress - 6, 0, 100);
+        body = 'Politely declined the camera crew and kept the business running quietly.';
+        deltas.push({ label: '-10 heat', tone: 'pos' }, { label: '-6 stress', tone: 'pos' });
       }
       break;
     case 'barber_botched_lineup':

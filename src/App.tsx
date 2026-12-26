@@ -1503,7 +1503,11 @@ export default function App() {
   };
 
   const updateSettings = (patch: Partial<GameSettings>) => {
-    setState((prev) => ({ ...prev, settings: { ...prev.settings, ...patch } }));
+    setState((prev) => ({
+      ...prev,
+      settings: { ...prev.settings, ...patch },
+      ...(patch.alertPopupMode === 'off' ? { pendingAlerts: [] } : {}),
+    }));
   };
 
   const currentRadioSettings = useMemo(
@@ -3470,6 +3474,7 @@ export default function App() {
                   playSfx('click', state.settings.muted);
                 }}
                 focusRequest={focusRequest}
+                citySeed={state.city.seed}
                 onSelectTile={(id) => {
                   setSelectedTileId(id);
                   playSfx('click', state.settings.muted);
@@ -5333,6 +5338,20 @@ export default function App() {
         }}
         onCancelDefectGang={() => {
           setConfirmDefectGang(null);
+          playSfx('click', state.settings.muted);
+        }}
+        onDismissAlert={() => {
+          setState((prev) => ({
+            ...prev,
+            pendingAlerts: (prev.pendingAlerts ?? []).slice(1),
+          }));
+          playSfx('click', state.settings.muted);
+        }}
+        onDismissAllAlerts={() => {
+          setState((prev) => ({
+            ...prev,
+            pendingAlerts: [],
+          }));
           playSfx('click', state.settings.muted);
         }}
       />

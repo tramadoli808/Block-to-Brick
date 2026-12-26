@@ -890,6 +890,32 @@ export interface MilestoneBanner {
   tone: 'emerald' | 'purple' | 'brick' | 'gold' | 'blue' | 'bone';
 }
 
+export type AlertPopupMode = 'important' | 'critical' | 'off';
+
+export interface AlertPopupBundleRow {
+  id: string;
+  title: string;
+  location: string;
+  tone: MilestoneBanner['tone'];
+  deltas?: StatDelta[];
+}
+
+export interface AlertPopupItem {
+  id: string;
+  severity: 'critical' | 'important';
+  tone: MilestoneBanner['tone'];
+  location: string;
+  title: string;
+  body: string;
+  month: number;
+  year: number;
+  speakerId?: string;
+  speakerName?: string;
+  deltas?: StatDelta[];
+  isBundle?: boolean;
+  bundledItems?: AlertPopupBundleRow[];
+}
+
 export interface JobDef {
   id: string;
   title: string;
@@ -1022,12 +1048,17 @@ export interface GameSettings {
   textSpeed: 'instant' | 'snappy' | 'typewriter';
   autoFollowCamera: boolean;
   eventPopupMode: 'full' | 'inline';
+  alertPopupMode?: AlertPopupMode;
   ambientTraffic: 'on' | 'low';
   confirmDangerous: boolean;
   fontStyle: 'pixel_mono' | 'clean_mono';
   uiDensity: 'comfortable' | 'compact';
   colorBlindPatterns: boolean;
   pixelArtRoads?: boolean;
+  pixelLightingAo?: boolean;
+  pixelWindowGlow?: boolean;
+  pixelColorGradePreset?: 'auto' | 'off' | 'clean' | 'warm_dusk' | 'cold_noir' | 'emerald' | 'vintage';
+  pixelColorGradeStrength?: number;
   muted: boolean;
   ambientEnabled?: boolean;
   ambientVolume?: number;
@@ -1087,6 +1118,7 @@ export interface GameState {
   eventCooldowns: Record<string, number>;
   turnActions?: Record<string, number>;
   banners: MilestoneBanner[];
+  pendingAlerts?: AlertPopupItem[];
   lastSavedAt: string | null;
 }
 

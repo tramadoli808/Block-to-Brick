@@ -114,6 +114,7 @@ export function cloneGameState(prev: GameState, opts: CloneGameStateOptions = {}
     eventCooldowns: { ...prev.eventCooldowns },
     turnActions: prev.turnActions ? { ...prev.turnActions } : {},
     banners: [...prev.banners],
+    pendingAlerts: prev.pendingAlerts ? prev.pendingAlerts.map((a) => ({ ...a })) : [],
   };
 }
 

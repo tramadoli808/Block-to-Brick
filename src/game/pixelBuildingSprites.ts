@@ -11,6 +11,7 @@
 import { PIXEL_ROAD_FAR_W, PIXEL_ROAD_NEAR_W, type PixelRoadLod } from './pixelRoadSprites';
 import type { ProceduralShape } from './assetRegistry';
 import type { PoiType, ZoneType } from './types';
+import { bayer01, mixHex, parseHexRgb, shiftHexRgb } from './pixelCityFx';
 
 export type BuildingMaterialId =
   | 'brick_red'
@@ -44,11 +45,13 @@ export interface PixelBuildingKey {
   showTurfFlag: boolean;
   hasMemorial?: boolean;
   memorialColor?: string | null;
+  lightingAo?: boolean;
   lod: PixelRoadLod;
 }
 
 export interface PixelBuildingResult {
   canvas: HTMLCanvasElement;
+  emissiveCanvas?: HTMLCanvasElement;
   baseH: number;     // 32 (near) or 16 (far) tile base diamond height
   totalH: number;    // full sprite pixel height
   roofCrownPx: number; // pixel Y offset to building roof crown (without flags)
@@ -100,6 +103,69 @@ function setPx(data: Uint8ClampedArray, w: number, h: number, x: number, y: numb
   data[idx + 1] = g;
   data[idx + 2] = b;
   data[idx + 3] = alpha;
+}
+
+/** Blends an additive emissive glow pixel keeping the brighter alpha/channel value. */
+function addEmissivePx(
+  data: Uint8ClampedArray,
+  w: number,
+  h: number,
+  x: number,
+  y: number,
+  hex: string,
+  alpha: number
+): void {
+  if (x < 0 || y < 0 || x >= w || y >= h || alpha <= 0) return;
+  const [r, g, b] = parseHexRgb(hex);
+  const idx = (y * w + x) * 4;
+  const a = Math.min(255, Math.round(alpha));
+  if (a > data[idx + 3]) {
+    data[idx] = r;
+    data[idx + 1] = g;
+    data[idx + 2] = b;
+    data[idx + 3] = a;
+  } else if (data[idx + 3] > 0) {
+    data[idx] = Math.min(255, Math.max(data[idx], Math.round((data[idx] + r) * 0.6)));
+    data[idx + 1] = Math.min(255, Math.max(data[idx + 1], Math.round((data[idx + 1] + g) * 0.6)));
+    data[idx + 2] = Math.min(255, Math.max(data[idx + 2], Math.round((data[idx + 2] + b) * 0.6)));
+  }
+}
+
+/**
+ * Derives true three-plane directional lighting from a fixed upper-left sun:
+ *  - Roof / Top plane: brightest, warm sunlit stone lift (high zoomed-out legibility)
+ *  - Left wall plane: mid-lit, gently warm
+ *  - Right wall plane: deep cool-shifted shadow plane for crisp 3D volume
+ */
+function buildDirectionalPalette(base: MaterialPalette, lightingAo: boolean): MaterialPalette {
+  if (!lightingAo) return base;
+  const roofBase = mixHex(base.left, base.trim, 0.42);
+  const roofLit = shiftHexRgb(roofBase, 22, 20, 14);
+  const roofAlt = shiftHexRgb(roofLit, -11, -10, -8);
+  const leftLit = shiftHexRgb(base.left, 18, 15, 10);
+  const leftAlt = shiftHexRgb(base.leftAlt, 14, 12, 8);
+  const rightCool = shiftHexRgb(mixHex(base.right, '#121c30', 0.24), -2, 0, 8);
+  const rightCoolAlt = shiftHexRgb(mixHex(base.rightAlt, '#0f1829', 0.26), -3, -1, 7);
+  const trimLit = shiftHexRgb(base.trim, 32, 28, 20);
+  const trimShade = shiftHexRgb(mixHex(base.trimShade, '#161f33', 0.25), -2, 0, 6);
+  const shingleLit = shiftHexRgb(mixHex(base.shingleLit, base.trim, 0.24), 24, 20, 14);
+  const shingleShade = shiftHexRgb(mixHex(base.shingleShade, '#11192b', 0.28), -2, 0, 7);
+  const seamCool = shiftHexRgb(mixHex(base.seam, '#0e1424', 0.22), -3, -2, 3);
+  const foundationAo = shiftHexRgb(mixHex(base.foundation, '#0b0e16', 0.34), -4, -3, 0);
+  return {
+    left: leftLit,
+    leftAlt,
+    right: rightCool,
+    rightAlt: rightCoolAlt,
+    seam: seamCool,
+    roof: roofLit,
+    roofAlt,
+    trim: trimLit,
+    trimShade,
+    shingleLit,
+    shingleShade,
+    foundation: foundationAo,
+  };
 }
 
 const MATERIAL_PALETTES: Record<BuildingMaterialId, MaterialPalette> = {
@@ -311,6 +377,7 @@ function getPoiAwningColor(poi: PoiType | null, isFront: boolean): string | null
 
 export function getPixelBuildingSprite(key: PixelBuildingKey): PixelBuildingResult {
   const qH = Math.max(4, Math.min(48, Math.round(key.heightUnits)));
+  const lightingAo = key.lightingAo !== false;
   const cacheId = [
     key.lod,
     key.assetKey,
@@ -332,6 +399,7 @@ export function getPixelBuildingSprite(key: PixelBuildingKey): PixelBuildingResu
     key.showTurfFlag ? 1 : 0,
     key.hasMemorial ? 1 : 0,
     key.memorialColor ?? '',
+    lightingAo ? 1 : 0,
   ].join(':');
 
   const cached = buildingCache.get(cacheId);
@@ -358,9 +426,26 @@ export function getPixelBuildingSprite(key: PixelBuildingKey): PixelBuildingResu
   const data = img.data;
 
   const matId = resolveBuildingMaterial(key.assetKey, key.zone, key.poi, key.variant);
-  const pal = MATERIAL_PALETTES[matId];
+  const pal = buildDirectionalPalette(MATERIAL_PALETTES[matId], lightingAo);
   const v = key.variant & 3;
   const isLitTime = !key.blackout && (key.timeOfDay === 'dusk' || key.timeOfDay === 'night');
+  const emCanvas = isLitTime ? makeCanvas(w, totalH) : undefined;
+  const emCtx = emCanvas ? emCanvas.getContext('2d') : null;
+  const emImg = emCtx ? emCtx.createImageData(w, totalH) : null;
+  const emData = emImg ? emImg.data : null;
+
+  const emitWindowGlow = (wx: number, wy: number, glowHex: string, coreAlpha: number, haloAlpha: number) => {
+    if (!emData) return;
+    addEmissivePx(emData, w, h, wx, wy, glowHex, coreAlpha);
+    addEmissivePx(emData, w, h, wx - 1, wy, glowHex, haloAlpha);
+    addEmissivePx(emData, w, h, wx + 1, wy, glowHex, haloAlpha);
+    addEmissivePx(emData, w, h, wx, wy - 1, glowHex, haloAlpha * 0.8);
+    addEmissivePx(emData, w, h, wx, wy + 1, glowHex, haloAlpha * 0.9);
+    if (isNear) {
+      addEmissivePx(emData, w, h, wx - 1, wy + 1, glowHex, haloAlpha * 0.45);
+      addEmissivePx(emData, w, h, wx + 1, wy + 1, glowHex, haloAlpha * 0.45);
+    }
+  };
 
   // Isometric base footprint centered inside the ground tile diamond
   const cx = w / 2; // 32 near, 16 far
@@ -401,18 +486,20 @@ export function getPixelBuildingSprite(key: PixelBuildingKey): PixelBuildingResu
       const yBot = bBaseBotY - rise;
       const yTop = yBot - bWallH;
 
-      for (let py = yTop; py <= yBot; py++) {
+      for (let py = yTop - 1; py <= yBot; py++) {
         const floorY = yBot - py; // 0 = ground level, rises upward
         const hval = hash2(px, py, v * 17 + bWallH);
+        const wallFrac = py < yTop ? 1 : (floorY / Math.max(1, bWallH));
+        const dither = bayer01(px, py);
         let col = isLeftFace ? pal.left : pal.right;
 
         if (isNear) {
           if (floorY <= 1) {
-            // Stone/concrete foundation course
-            col = pal.foundation;
-          } else if (py === yTop && !options.isPenthouse) {
-            // Under-cornice trim shadow
-            col = pal.trimShade;
+            // Stone/concrete foundation course + base AO contact
+            col = lightingAo && floorY === 0 ? shiftHexRgb(pal.foundation, -8, -8, -6) : pal.foundation;
+          } else if (py <= yTop && !options.isPenthouse) {
+            // Under-cornice trim shadow crease
+            col = lightingAo ? shiftHexRgb(pal.trimShade, -14, -14, -10) : pal.trimShade;
           } else if (matId === 'brick_red' || matId === 'brick_brown') {
             if (floorY % 3 === 0) {
               col = isLeftFace ? pal.leftAlt : pal.rightAlt;
@@ -440,11 +527,36 @@ export function getPixelBuildingSprite(key: PixelBuildingKey): PixelBuildingResu
             if (floorY % 3 === 0) col = isLeftFace ? pal.leftAlt : pal.rightAlt;
           }
 
+          if (lightingAo) {
+            // Subtle Bayer-dithered wall AO at ground contact, under-cornice, and tall-wall gradient
+            const nearBaseAo = floorY <= 4 && floorY > 1 && dither > floorY / 4.8;
+            const nearTopAo = py >= yTop + 1 && py <= yTop + 2 && dither < 0.42;
+            const heightFadeLow = bWallH >= 14 && wallFrac < 0.36 && dither > wallFrac * 2.4;
+            const heightFadeHigh = isLeftFace && bWallH >= 14 && wallFrac > 0.72 && dither < (wallFrac - 0.65) * 1.4;
+            const backCornerAo = !isLeftFace && distFromSpine >= bHalfSpan - 2 && dither < 0.62;
+            if (nearBaseAo || nearTopAo || backCornerAo) {
+              col = mixHex(col, '#0d1322', nearBaseAo ? 0.30 : 0.24);
+            } else if (heightFadeLow) {
+              col = isLeftFace ? pal.leftAlt : pal.rightAlt;
+            } else if (heightFadeHigh) {
+              col = shiftHexRgb(col, 9, 8, 5);
+            }
+          }
+
           // Crisp front vertical corner highlight/shadow on spine
           if (distFromSpine === 0) {
             col = isLeftFace ? pal.trim : pal.seam;
           }
         } else {
+          if (lightingAo) {
+            if (floorY === 0) {
+              col = mixHex(col, '#0b101d', 0.32);
+            } else if (py <= yTop) {
+              col = mixHex(col, '#0b101d', 0.24);
+            } else if (wallFrac < 0.35 && dither > wallFrac * 2.3) {
+              col = isLeftFace ? pal.leftAlt : pal.rightAlt;
+            }
+          }
           if (distFromSpine === 0) {
             col = isLeftFace ? pal.trimShade : pal.seam;
           }
@@ -454,26 +566,29 @@ export function getPixelBuildingSprite(key: PixelBuildingKey): PixelBuildingResu
       }
     }
 
-    // 2) Roof diamond
+    // 2) Roof diamond (sealed to wall top edges so zero 1px corner seams appear)
     const roofSpan = bHalfSpan;
     for (let ry = -Math.ceil(roofSpan * 0.5) - 1; ry <= Math.ceil(roofSpan * 0.5) + 1; ry++) {
       for (let rx = -roofSpan; rx <= roofSpan; rx++) {
-        if (Math.abs(rx) + 2 * Math.abs(ry) > roofSpan) continue;
+        const manhattan = Math.abs(rx) + 2 * Math.abs(ry);
+        if (manhattan > roofSpan) continue;
         const px = bCenterX + rx;
         const py = bRoofCenterY + ry;
-        const edgeDist = roofSpan - (Math.abs(rx) + 2 * Math.abs(ry));
+        const edgeDist = roofSpan - manhattan;
+        const dither = bayer01(px, py);
 
         let col = pal.roof;
-        if (options.courtyardCutout && Math.abs(rx) + 2 * Math.abs(ry) <= Math.round(roofSpan * 0.44)) {
-          col = '#121318';
+        if (options.courtyardCutout && manhattan <= Math.round(roofSpan * 0.44)) {
+          col = '#101218';
         } else if (edgeDist <= (isNear ? 2 : 1)) {
-          // Raised parapet coping rim
+          // Raised parapet coping rim with fixed upper-left sun bias
           if (options.canopyAccent && edgeDist <= 1 && (ry > 0 || rx < 0)) {
             col = options.canopyAccent;
           } else if (key.isPlayerOwned && key.upgradeLevel >= 3 && !options.isPenthouse) {
-            col = rx < 0 || ry < 0 ? '#c8963e' : '#7a5d29';
+            col = rx < 0 || ry < 0 ? '#d9a84a' : '#7a5d29';
           } else {
-            col = rx + ry < 0 ? pal.trim : pal.trimShade;
+            const onLitEdge = rx <= 0 && ry <= 0 ? true : rx + ry < 0;
+            col = onLitEdge ? pal.trim : pal.trimShade;
           }
         } else if (isNear) {
           const hval = hash2(px, py, v * 23);
@@ -482,6 +597,20 @@ export function getPixelBuildingSprite(key: PixelBuildingKey): PixelBuildingResu
           } else if ((hval & 7) === 0) {
             col = pal.roofAlt;
           }
+          if (lightingAo) {
+            // Subtle recessed roof basin AO just inside NW sun-facing parapet wall
+            const innerNw = (rx < 0 || ry < 0) && edgeDist <= 5;
+            const innerSe = (rx > 0 || ry > 0) && edgeDist <= 4;
+            if (innerNw && (edgeDist <= 3 || dither < 0.45)) {
+              col = mixHex(col, '#111624', edgeDist <= 3 ? 0.34 : 0.18);
+            } else if (innerSe && dither < 0.28) {
+              col = shiftHexRgb(col, 8, 8, 6);
+            } else if (dither < 0.16 && (rx + ry) < 0) {
+              col = shiftHexRgb(col, 7, 6, 4);
+            }
+          }
+        } else if (lightingAo && edgeDist <= 2 && (rx < 0 || ry < 0)) {
+          col = mixHex(col, '#111624', 0.24);
         }
         setPx(data, w, h, px, py, col);
       }
@@ -490,14 +619,18 @@ export function getPixelBuildingSprite(key: PixelBuildingKey): PixelBuildingResu
     return bRoofCenterY;
   };
 
-  // Draw ground cast shadow slightly to SE
-  for (let rx = -halfSpan; rx <= halfSpan + 2 * s; rx++) {
-    for (let ry = -Math.ceil(halfSpan * 0.5); ry <= Math.ceil(halfSpan * 0.5) + s; ry++) {
-      if (Math.abs(rx - s) + 2 * Math.abs(ry - s) <= halfSpan) {
-        const px = cx + rx;
-        const py = baseCenterY + ry;
-        if (py > baseCenterY) {
-          setPx(data, w, h, px, py, '#0e1014', 180);
+  // Legacy soft ellipse shadow ONLY when Lighting & AO is off.
+  // When Lighting & AO is on, IsoCityCanvas renders true skewed hard-edge
+  // upper-left-sun ground shadows across neighboring lots & roads.
+  if (!lightingAo) {
+    for (let rx = -halfSpan; rx <= halfSpan + 2 * s; rx++) {
+      for (let ry = -Math.ceil(halfSpan * 0.5); ry <= Math.ceil(halfSpan * 0.5) + s; ry++) {
+        if (Math.abs(rx - s) + 2 * Math.abs(ry - s) <= halfSpan) {
+          const px = cx + rx;
+          const py = baseCenterY + ry;
+          if (py > baseCenterY) {
+            setPx(data, w, h, px, py, '#0e1014', 180);
+          }
         }
       }
     }
@@ -517,7 +650,7 @@ export function getPixelBuildingSprite(key: PixelBuildingKey): PixelBuildingResu
   });
   let flagAnchorRoofY = highestRoofY;
 
-  // Pitched gable roof for houses / duplexes / mansions
+  // Pitched gable roof for houses / duplexes / mansions (gap-sealed slopes & eaves)
   if (key.shape === 'gable') {
     const gableH = isNear ? 8 : 4;
     const ridgeTopY = highestRoofY - gableH;
@@ -529,44 +662,60 @@ export function getPixelBuildingSprite(key: PixelBuildingKey): PixelBuildingResu
       const px = cx + rx;
       const distX = Math.abs(rx);
       const maxSpanY = Math.floor((halfSpan - distX) * 0.5);
-      for (let ry = -maxSpanY; ry <= maxSpanY; ry++) {
-        const distFromEdge = Math.min(halfSpan - distX - 2 * Math.abs(ry), halfSpan);
-        const liftFromSide = Math.round((gableH * (halfSpan - distX)) / Math.max(1, halfSpan));
-        const py = highestRoofY + ry - Math.min(liftFromSide, gableH);
+      const liftFront = Math.round((gableH * (halfSpan - distX)) / Math.max(1, halfSpan));
+      const eaveY = highestRoofY + Math.floor((halfSpan - distX) * 0.5);
+      const slopeY = eaveY - liftFront;
+
+      // Fill front triangular masonry gable face beneath slope (sealed down to eaveY + 1)
+      for (let gy = slopeY; gy <= eaveY + 1; gy++) {
+        let gCol = rx < 0 ? pal.left : pal.right;
+        if (lightingAo && gy <= slopeY + 1) {
+          gCol = mixHex(gCol, '#0d1322', 0.34); // crisp eave overhang AO crease
+        }
+        setPx(data, w, h, px, gy, gCol);
+      }
+
+      // Paint sloped shingle planes cleanly overlapping side corners
+      for (let ry = -maxSpanY - 1; ry <= maxSpanY; ry++) {
+        const distFromEdge = halfSpan - distX - 2 * Math.abs(ry);
+        if (distFromEdge < -1) continue;
+        const py = highestRoofY + ry - Math.min(liftFront, gableH);
         const isLitSlope = rx < 0;
         const shingleCol =
           distX <= 1
             ? pal.trim
             : isLitSlope
-              ? ((px + py) % 3 === 0 ? pal.trimShade : pal.shingleLit)
-              : pal.shingleShade;
-        if (distFromEdge >= 0) {
-          setPx(data, w, h, px, py, shingleCol);
-        }
+              ? ((px + py) % 3 === 0 ? shiftHexRgb(pal.shingleLit, 12, 10, 8) : pal.shingleLit)
+              : lightingAo && (ry === maxSpanY || bayer01(px, py) < 0.25)
+                ? mixHex(pal.shingleShade, '#0e1424', 0.28)
+                : pal.shingleShade;
+        setPx(data, w, h, px, py, shingleCol);
       }
-      // Fill front triangular masonry gable face beneath slope
-      const liftFront = Math.round((gableH * (halfSpan - distX)) / Math.max(1, halfSpan));
-      const eaveY = highestRoofY + Math.floor((halfSpan - distX) * 0.5);
-      const slopeY = eaveY - liftFront;
-      for (let gy = slopeY + 1; gy <= eaveY; gy++) {
-        setPx(data, w, h, px, gy, rx < 0 ? pal.left : pal.right);
-      }
+      // Seal eave edge lip with crisp shingle drip line
+      setPx(data, w, h, px, slopeY, rx < 0 ? pal.shingleLit : pal.shingleShade);
     }
     // Brick chimney stack
     const chX = cx + (v % 2 === 0 ? -4 * s : 3 * s);
     const chTop = ridgeTopY - (isNear ? 3 : 1);
     for (let cy2 = chTop; cy2 <= chTop + (isNear ? 5 : 2); cy2++) {
-      setPx(data, w, h, chX, cy2, '#5c2e28');
-      if (isNear) setPx(data, w, h, chX + 1, cy2, '#381b17');
+      setPx(data, w, h, chX, cy2, lightingAo ? '#753d34' : '#5c2e28');
+      if (isNear) setPx(data, w, h, chX + 1, cy2, '#311a18');
     }
     highestRoofY = chTop;
   }
 
-  // Stepped penthouse crown for towers
+  // Stepped penthouse crown for towers (with base contact AO ring on roof!)
   if (key.shape === 'tower') {
     const pSpan = Math.max(isNear ? 10 : 5, Math.round(halfSpan * 0.56));
     const pWallH = Math.max(isNear ? 5 : 3, Math.round(wallH * 0.24));
     const pBaseBotY = highestRoofY + Math.round(pSpan * 0.5);
+    if (lightingAo) {
+      for (let dx = -pSpan; dx <= pSpan + s; dx++) {
+        const px = cx + dx;
+        const rise = Math.floor(Math.abs(dx) * 0.5);
+        setPx(data, w, h, px, pBaseBotY - rise + 1, '#101521', 155);
+      }
+    }
     highestRoofY = drawIsoBlock(cx, pBaseBotY, pSpan, pWallH, { isPenthouse: true });
     flagAnchorRoofY = highestRoofY;
 
@@ -574,7 +723,10 @@ export function getPixelBuildingSprite(key: PixelBuildingKey): PixelBuildingResu
     if (isNear) {
       const mastH = key.poi === 'precinct' ? 5 : 7;
       for (let my = 1; my <= mastH; my++) {
-        setPx(data, w, h, cx, highestRoofY - my, my === mastH ? '#9ea6b5' : '#4a5260');
+        setPx(data, w, h, cx, highestRoofY - my, my === mastH ? '#b6c0cf' : '#586274');
+      }
+      if (isLitTime) {
+        emitWindowGlow(cx, highestRoofY - mastH, '#ff5f5f', 180, 72);
       }
       highestRoofY -= mastH;
     }
@@ -643,13 +795,18 @@ export function getPixelBuildingSprite(key: PixelBuildingKey): PixelBuildingResu
           const wh = hash2(wx, floorBase, v * 19 + (key.zone.charCodeAt(0) || 7));
 
           let winCol = isLeft ? '#233242' : '#18232e';
+          let isWindowLit = false;
+          let glowHex = '#ffd275';
           if (isLitTime) {
             const litChance = key.zone === 'downtown' ? (wh % 3 !== 0) : (wh % 2 === 0);
             if (litChance) {
+              isWindowLit = true;
               if (matId === 'glass_steel') {
-                winCol = isLeft ? '#9ec6e8' : '#739bbd';
+                winCol = isLeft ? '#b4dbf7' : '#85b3d9';
+                glowHex = '#72c2f5';
               } else {
-                winCol = isLeft ? '#e6ba65' : '#bf8f3d';
+                winCol = isLeft ? '#f2cb72' : '#cc9c46';
+                glowHex = '#ffbe5c';
               }
             } else {
               winCol = '#141922';
@@ -661,6 +818,12 @@ export function getPixelBuildingSprite(key: PixelBuildingKey): PixelBuildingResu
           if (isNear) {
             setPx(data, w, h, wx, wy, winCol);
             setPx(data, w, h, wx, wy - 1, winCol);
+            if (isWindowLit) {
+              const coreA = key.timeOfDay === 'night' ? 168 : 115;
+              const haloA = key.timeOfDay === 'night' ? 68 : 42;
+              emitWindowGlow(wx, wy, glowHex, coreA, haloA);
+              emitWindowGlow(wx, wy - 1, glowHex, coreA, haloA * 0.78);
+            }
             if (matId !== 'glass_steel') {
               // Stone sill pixel below window
               setPx(data, w, h, wx, wy + 1, isLeft ? pal.trim : pal.trimShade);
@@ -671,6 +834,11 @@ export function getPixelBuildingSprite(key: PixelBuildingKey): PixelBuildingResu
             }
           } else {
             setPx(data, w, h, wx, wy, winCol);
+            if (isWindowLit) {
+              const coreA = key.timeOfDay === 'night' ? 150 : 98;
+              const haloA = key.timeOfDay === 'night' ? 48 : 30;
+              emitWindowGlow(wx, wy, glowHex, coreA, haloA);
+            }
           }
         }
       }
@@ -685,10 +853,16 @@ export function getPixelBuildingSprite(key: PixelBuildingKey): PixelBuildingResu
         for (let d = 3; d <= Math.min(bHalfSpan - 3, 13); d++) {
           const wx = bCenterX - 1 - d;
           const yGround = bBaseBotY - Math.floor(d * 0.5);
-          const shopGlass = isLitTime ? '#dea852' : key.blackout ? '#13161c' : '#314759';
+          const shopGlass = isLitTime ? '#ebba63' : key.blackout ? '#13161c' : '#314759';
           setPx(data, w, h, wx, yGround - 2, shopGlass);
           setPx(data, w, h, wx, yGround - 3, shopGlass);
           setPx(data, w, h, wx, yGround - 4, d % 2 === 0 ? ac : pal.trim);
+          if (isLitTime && d % 2 === 0) {
+            const coreA = key.timeOfDay === 'night' ? 160 : 105;
+            const haloA = key.timeOfDay === 'night' ? 62 : 36;
+            emitWindowGlow(wx, yGround - 2, '#ffbe5c', coreA, haloA);
+            addEmissivePx(emData!, w, h, wx, yGround - 1, '#ffaf4a', haloA * 0.8);
+          }
         }
       } else if (key.shape === 'warehouse' || key.poi === 'autoshop') {
         // Corrugated loading bay door
@@ -709,7 +883,10 @@ export function getPixelBuildingSprite(key: PixelBuildingKey): PixelBuildingResu
         setPx(data, w, h, dx - 1, yGround - 1, '#191b22');
         setPx(data, w, h, dx, yGround - 2, '#191b22');
         setPx(data, w, h, dx - 1, yGround - 2, '#191b22');
-        setPx(data, w, h, dx, yGround - 3, isLitTime ? '#e6ba65' : pal.trim);
+        setPx(data, w, h, dx, yGround - 3, isLitTime ? '#f2cb72' : pal.trim);
+        if (isLitTime) {
+          emitWindowGlow(dx, yGround - 3, '#ffbe5c', 150, 56);
+        }
       }
 
       // Upgrade L1 security shutter / camera box
@@ -817,8 +994,12 @@ export function getPixelBuildingSprite(key: PixelBuildingKey): PixelBuildingResu
   }
 
   ctx.putImageData(img, 0, 0);
+  if (emCtx && emImg && emCanvas) {
+    emCtx.putImageData(emImg, 0, 0);
+  }
   const result: PixelBuildingResult = {
     canvas,
+    emissiveCanvas: emCanvas,
     baseH,
     totalH,
     roofCrownPx,

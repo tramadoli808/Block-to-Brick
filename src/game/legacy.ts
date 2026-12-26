@@ -830,6 +830,7 @@ export function continueAsHeirWithFactories(prev: GameState, heirNpcId: string, 
   next.rackets = [];
   next.pregnancies = [];
   next.worldPregnancies = remainingWorldPregnancies;
+  next.pendingAlerts = [];
 
   repairLineageState(next);
 

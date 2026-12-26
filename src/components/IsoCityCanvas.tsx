@@ -5,6 +5,12 @@ import { getTile } from '../game/cityGenerator';
 import { GRID_SIZE } from '../game/data';
 import { drawPixelSkybox, drawTimeOfDayTint } from '../game/pixelSkybox';
 import {
+  applyPixelColorGrade,
+  computeGroundTileDrawRect,
+  drawSkewedGroundShadow,
+  resolveEffectiveColorGrade,
+} from '../game/pixelCityFx';
+import {
   PIXEL_BRIDGE_EXTRA_H,
   PIXEL_BRIDGE_FAR_EXTRA_H,
   PIXEL_ROAD_FAR_H,
@@ -95,6 +101,7 @@ interface IsoCityCanvasProps {
   showTerritories: boolean;
   onToggleTerritories: () => void;
   focusRequest: { col: number; row: number; nonce: number } | null;
+  citySeed?: number;
   onSelectTile: (tileId: string) => void;
 }
 
@@ -141,6 +148,7 @@ interface IsoStaticCache {
   bakedZoom: number;
   groundCanvas: HTMLCanvasElement;
   buildingsCanvas: HTMLCanvasElement;
+  emissiveCanvas: HTMLCanvasElement | null;
   originX: number;
   originY: number;
   logicalW: number;
@@ -155,6 +163,7 @@ interface IsoStaticCache {
   memorialCoords: Array<{ sx: number; cy: number; bw: number }>;
   fireCoords: Array<{ sx: number; cy: number; h: number; bw: number }>;
   patrolCoords: Array<{ sx: number; sy: number }>;
+  lampGlowCoords: Array<{ sx: number; sy: number }>;
 }
 
 const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
@@ -173,6 +182,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
   showTerritories,
   onToggleTerritories,
   focusRequest,
+  citySeed = 1,
   onSelectTile,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -525,9 +535,20 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
       const pulse = 0.5 + 0.5 * Math.sin(now * 0.006);
       const policeFlash = Math.sin(now * 0.012) > 0;
 
+      const pixelOn = Boolean(settings.pixelArtRoads);
+      const pixelLightingAo = pixelOn && settings.pixelLightingAo !== false;
+      const pixelWindowGlow = pixelOn && settings.pixelWindowGlow !== false;
+      const pixelColorGradePreset = pixelOn
+        ? resolveEffectiveColorGrade(settings.pixelColorGradePreset, citySeed)
+        : 'off';
+      const pixelColorGradeStrength = pixelOn
+        ? Math.max(0, Math.min(100, settings.pixelColorGradeStrength ?? 35))
+        : 0;
+      const isLitTime = crisisKind !== 'blackout' && (timeOfDay === 'dusk' || timeOfDay === 'night');
+
       const zoomKey = Math.round(zoom * 100);
       const activeCrisisKey = crisisKind ?? 'none';
-      const baseKey = `${dpr}:${timeOfDay}:${activeCrisisKey}:${showTerritories ? 1 : 0}:${settings.ambientTraffic}:${settings.colorBlindPatterns ? 1 : 0}:${settings.pixelArtRoads ? 1 : 0}:${selectedTileId ?? ''}:${policeSweepActive ? 1 : 0}:${player.tileCol},${player.tileRow},${player.prisonMonths > 0 ? 1 : 0}:${territoryOverlay.signature}:${tileVisualHash}:${memorialKey}:${districts.length}:${pendingAmbush?.tileId ?? ''}`;
+      const baseKey = `${dpr}:${timeOfDay}:${activeCrisisKey}:${showTerritories ? 1 : 0}:${settings.ambientTraffic}:${settings.colorBlindPatterns ? 1 : 0}:${pixelOn ? 1 : 0}:${pixelLightingAo ? 1 : 0}:${selectedTileId ?? ''}:${policeSweepActive ? 1 : 0}:${player.tileCol},${player.tileRow},${player.prisonMonths > 0 ? 1 : 0}:${territoryOverlay.signature}:${tileVisualHash}:${memorialKey}:${districts.length}:${pendingAmbush?.tileId ?? ''}`;
       const cacheKey = `${zoomKey}:${baseKey}`;
 
       let cache = staticCacheRef.current;
@@ -550,6 +571,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
       const memorialCoords: IsoStaticCache['memorialCoords'] = [];
       const fireCoords: IsoStaticCache['fireCoords'] = [];
       const patrolCoords: IsoStaticCache['patrolCoords'] = [];
+      const lampGlowCoords: IsoStaticCache['lampGlowCoords'] = [];
 
       // O(N) diagonal painter's order helper (used only during infrequent cache bakes)
       const visitDiagonal = (fn: (tile: Tile) => void) => {
@@ -593,13 +615,20 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
         const bCanvas = document.createElement('canvas');
         bCanvas.width = gCanvas.width;
         bCanvas.height = gCanvas.height;
+        const eCanvas = pixelOn && isLitTime ? document.createElement('canvas') : null;
+        if (eCanvas) {
+          eCanvas.width = gCanvas.width;
+          eCanvas.height = gCanvas.height;
+        }
 
         const gCtx = gCanvas.getContext('2d');
         const bCtx = bCanvas.getContext('2d');
+        const eCtx = eCanvas ? eCanvas.getContext('2d') : null;
         if (!gCtx || !bCtx) return;
 
         gCtx.setTransform(cacheScale, 0, 0, cacheScale, 0, 0);
         bCtx.setTransform(cacheScale, 0, 0, cacheScale, 0, 0);
+        if (eCtx) eCtx.setTransform(cacheScale, 0, 0, cacheScale, 0, 0);
 
         cache = {
           key: cacheKey,
@@ -607,6 +636,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
           bakedZoom: zoom,
           groundCanvas: gCanvas,
           buildingsCanvas: bCanvas,
+          emissiveCanvas: eCanvas,
           originX,
           originY,
           logicalW,
@@ -621,6 +651,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
           memorialCoords,
           fireCoords,
           patrolCoords,
+          lampGlowCoords,
         };
         staticCacheRef.current = cache;
 
@@ -673,19 +704,10 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
               variant,
               lod: waterLod,
             });
-            const dx0 = Math.round(sx - halfW);
-            const dy0 = Math.round(sy);
-            const dx1 = Math.round(sx + halfW);
-            const dy1 = Math.round(sy + tileH);
+            const { dx, dy, dw, dh } = computeGroundTileDrawRect(sx, sy, halfW, tileH, true);
             ctx.save();
             ctx.imageSmoothingEnabled = false;
-            ctx.drawImage(
-              sprite,
-              dx0,
-              dy0,
-              Math.max(1, dx1 - dx0),
-              Math.max(1, dy1 - dy0)
-            );
+            ctx.drawImage(sprite, dx, dy, dw, dh);
             ctx.restore();
           } else {
             ctx.fillStyle = proc.topColor;
@@ -724,13 +746,10 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
               underBridge: true,
               lod: waterLod,
             });
-            const dx0 = Math.round(sx - halfW);
-            const dy0 = Math.round(sy);
-            const dx1 = Math.round(sx + halfW);
-            const dy1 = Math.round(sy + tileH);
+            const { dx, dy, dw, dh } = computeGroundTileDrawRect(sx, sy, halfW, tileH, true);
             ctx.save();
             ctx.imageSmoothingEnabled = false;
-            ctx.drawImage(sprite, dx0, dy0, Math.max(1, dx1 - dx0), Math.max(1, dy1 - dy0));
+            ctx.drawImage(sprite, dx, dy, dw, dh);
             ctx.restore();
           } else {
             ctx.fillStyle = '#0d2130';
@@ -824,19 +843,10 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
               variant,
               lod: roadLod,
             });
-            const dx0 = Math.round(sx - halfW);
-            const dy0 = Math.round(sy);
-            const dx1 = Math.round(sx + halfW);
-            const dy1 = Math.round(sy + tileH);
+            const { dx, dy, dw, dh } = computeGroundTileDrawRect(sx, sy, halfW, tileH, true);
             ctx.save();
             ctx.imageSmoothingEnabled = false;
-            ctx.drawImage(
-              sprite,
-              dx0,
-              dy0,
-              Math.max(1, dx1 - dx0),
-              Math.max(1, dy1 - dy0)
-            );
+            ctx.drawImage(sprite, dx, dy, dw, dh);
             ctx.restore();
           } else {
             ctx.fillStyle = proc.groundColor;
@@ -964,13 +974,10 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
               variant: Math.abs(tile.col * 13 + tile.row * 7) & 7,
               lod: landLod,
             });
-            const dx0 = Math.round(sx - halfW);
-            const dy0 = Math.round(sy);
-            const dx1 = Math.round(sx + halfW);
-            const dy1 = Math.round(sy + tileH);
+            const { dx, dy, dw, dh } = computeGroundTileDrawRect(sx, sy, halfW, tileH, true);
             ctx.save();
             ctx.imageSmoothingEnabled = false;
-            ctx.drawImage(sprite, dx0, dy0, Math.max(1, dx1 - dx0), Math.max(1, dy1 - dy0));
+            ctx.drawImage(sprite, dx, dy, dw, dh);
             ctx.restore();
           } else {
             const sameLotLeft = Boolean(
@@ -1001,13 +1008,10 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
                 variant: Math.abs(tile.col * 11 + tile.row * 17) & 3,
                 lod: lotLod,
               });
-              const dx0 = Math.round(sx - halfW);
-              const dy0 = Math.round(sy);
-              const dx1 = Math.round(sx + halfW);
-              const dy1 = Math.round(sy + tileH);
+              const { dx, dy, dw, dh } = computeGroundTileDrawRect(sx, sy, halfW, tileH, true);
               ctx.save();
               ctx.imageSmoothingEnabled = false;
-              ctx.drawImage(sprite, dx0, dy0, Math.max(1, dx1 - dx0), Math.max(1, dy1 - dy0));
+              ctx.drawImage(sprite, dx, dy, dw, dh);
               ctx.restore();
             } else {
               // Non-road land / lot tile
@@ -1228,8 +1232,54 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
         ctx.restore();
       }
 
+      // PASS A.5: Skewed hard-edge directional ground shadows (fixed upper-left sun)
+      // Baked onto groundCanvas after all ground/road/water tiles so tall towers cast
+      // crisp shade across adjacent streets & neighboring pads while keeping cars & roofs readable!
+      if (pixelLightingAo) {
+        const shadowAlphaScale =
+          crisisKind === 'blackout'
+            ? 0.65
+            : timeOfDay === 'day'
+              ? 1.0
+              : timeOfDay === 'dusk'
+                ? 0.92
+                : 0.72;
+        visitDiagonal((tile) => {
+          if (tile.isRoad || (tile.isWater && !tile.bridgeOverWater) || tile.bridgeOverWater) return;
+          const asset = tileAssets.get(tile.id) ?? getAsset(tile.assetKey, tile.zoneType ?? tile.zone, tile.poiType ?? tile.landmark);
+          const proc = asset.procedural;
+          if (proc.shape === 'court' || proc.shape === 'park' || proc.shape === 'dock' || proc.shape === 'hill') {
+            return;
+          }
+          const customImg = getLoadedAssetImage(asset.imageSrc);
+          if (customImg && asset.category !== 'env') return;
+          const sx = (tile.col - tile.row) * halfW + camX;
+          const sy = (tile.col + tile.row) * halfH + camY;
+          const wingScale = tile.isLotAnchor === false ? 0.72 : 1.0;
+          const shapeMult =
+            proc.shape === 'plaza'
+              ? 0.48
+              : proc.shape === 'gable'
+                ? 0.68
+                : proc.shape === 'courtyard'
+                  ? 0.8
+                  : proc.shape === 'warehouse'
+                    ? 0.85
+                    : 1.0;
+          const wallPx = Math.max(4, tile.height * zoom * 0.88 * (proc.heightScale ?? 1) * wingScale * shapeMult);
+          const footprintRatio =
+            proc.shape === 'warehouse' || proc.shape === 'plaza' || proc.shape === 'courtyard'
+              ? 0.72
+              : proc.shape === 'tower'
+                ? 0.62
+                : 0.66;
+          drawSkewedGroundShadow(ctx, sx, sy, halfW, tileH, wallPx, footprintRatio, shadowAlphaScale);
+        });
+      }
+
       // Switch bake target to buildings offscreen canvas (keeps ambient cars cleanly behind tall roofs!)
       const bBakeCtx = cache.buildingsCanvas.getContext('2d');
+      const eBakeCtx = cache.emissiveCanvas ? cache.emissiveCanvas.getContext('2d') : null;
       if (bBakeCtx) ctx = bBakeCtx;
 
       // PASS B: Structures, POIs, props, upgrades, murals, ambush & player beacons
@@ -1279,6 +1329,12 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
                 ctx.imageSmoothingEnabled = false;
                 ctx.drawImage(spr, Math.round(anchorX - sw * 0.4), Math.round(anchorY - sh), sw, sh);
                 ctx.restore();
+                if (mode === 'night' || mode === 'dusk') {
+                  lampGlowCoords.push({
+                    sx: anchorX - camX + sw * 0.25,
+                    sy: anchorY - sh * 0.76 - camY,
+                  });
+                }
               } else if (pk === 'prop_hydrant') {
                 const spr = getPixelHydrantSprite(propLod);
                 const sw = Math.max(3, Math.round(5.2 * zoom));
@@ -1501,6 +1557,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
             showTurfFlag,
             hasMemorial: Boolean(memRec),
             memorialColor,
+            lightingAo: pixelLightingAo,
             lod: bLod,
           });
           const dx0 = Math.round(sx - halfW);
@@ -1512,6 +1569,12 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
           ctx.imageSmoothingEnabled = false;
           ctx.drawImage(spr.canvas, dx0, dy0, dw, dh);
           ctx.restore();
+          if (eBakeCtx && spr.emissiveCanvas) {
+            eBakeCtx.save();
+            eBakeCtx.imageSmoothingEnabled = false;
+            eBakeCtx.drawImage(spr.emissiveCanvas, dx0, dy0, dw, dh);
+            eBakeCtx.restore();
+          }
           pixelRoofCrownY = dy0 + (dh * spr.roofCrownPx) / spr.totalH;
           pixelRoofTopY = dy0 + (dh * spr.roofTopPx) / spr.totalH;
         } else if (proc.shape === 'gable') {
@@ -1936,7 +1999,36 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
           cache.logicalW * cacheZoomScale,
           cache.logicalH * cacheZoomScale
         );
+        // 3b. Emissive dusk/night window, storefront & streetlamp glow pass (0-rebake toggle!)
+        if (pixelWindowGlow && isLitTime && cache.emissiveCanvas) {
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.globalAlpha = timeOfDay === 'night' ? 0.56 : 0.36;
+          ctx.drawImage(
+            cache.emissiveCanvas,
+            drawX,
+            drawY,
+            cache.logicalW * cacheZoomScale,
+            cache.logicalH * cacheZoomScale
+          );
+        }
         ctx.restore();
+
+        if (pixelWindowGlow && isLitTime && cache.lampGlowCoords.length > 0) {
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          const pxSz = Math.max(2, Math.round(2.4 * zoom));
+          const haloSz = Math.max(4, Math.round(5.2 * zoom));
+          for (let li = 0; li < cache.lampGlowCoords.length; li++) {
+            const lp = cache.lampGlowCoords[li];
+            const lx = Math.round(lp.sx * cacheZoomScale + camX);
+            const ly = Math.round(lp.sy * cacheZoomScale + camY);
+            ctx.fillStyle = timeOfDay === 'night' ? 'rgba(255, 206, 118, 0.22)' : 'rgba(245, 184, 96, 0.14)';
+            ctx.fillRect(lx - haloSz * 0.5, ly - haloSz * 0.5, haloSz, haloSz);
+            ctx.fillStyle = timeOfDay === 'night' ? 'rgba(255, 232, 168, 0.44)' : 'rgba(255, 214, 138, 0.28)';
+            ctx.fillRect(lx - pxSz * 0.5, ly - pxSz * 0.5, pxSz, pxSz);
+          }
+          ctx.restore();
+        }
 
         // 4. Dynamic building overlays (only animated tiles!)
         if (cache.smokeCoords.length > 0) {
@@ -2044,6 +2136,11 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
 
       // Subtle cached atmospheric tint & vignette before the unoccluded player beacon
       drawTimeOfDayTint(ctx, rect.width, rect.height, timeOfDay, crisisKind);
+
+      // Interactive Beta Pixel City post-blit Color Grade pass (0 sprite-cache rebuilds!)
+      if (pixelColorGradePreset !== 'off' && pixelColorGradeStrength > 0) {
+        applyPixelColorGrade(ctx, rect.width, rect.height, pixelColorGradePreset, pixelColorGradeStrength);
+      }
 
       // PASS C: Unoccluded Player Beacon & Off-Screen Edge Pointer
       const pTile = getTile(tiles, player.tileCol, player.tileRow, gridSize);

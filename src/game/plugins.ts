@@ -725,7 +725,15 @@ export const eventsPlugin: GamePlugin = {
     const dadNpc = state.npcs.find((n) => n.alive && n.role === 'Father');
     const sibNpc = state.npcs.find((n) => n.alive && (n.role.toLowerCase().includes('sibling') || n.role.toLowerCase().includes('brother') || n.role.toLowerCase().includes('sister')));
     const elderNpc = state.npcs.find((n) => n.alive && (n.role === 'Grandma' || n.role === 'Aunty'));
-    const livingRival = state.npcs.find((n) => n.alive && !n.inPrison && (n.grudge === 'blood' || n.grudge === 'beef' || n.group === 'rival'));
+    const livingRival = state.npcs.find(
+      (n) =>
+        n.alive &&
+        !n.inPrison &&
+        (n.grudge === 'blood' || n.grudge === 'beef' || (Boolean(p.gangId) && n.group === 'rival'))
+    );
+    const hasBusiness = state.properties.some((pr) => pr.isFront) || state.properties.length > 0;
+    const isStreetInvolved =
+      Boolean(p.gangId) || p.heat >= 15 || (p.skills?.street ?? 0) >= 16 || Boolean(p.wantedFugitive);
     const bloodNem = state.npcs.find((n) => n.alive && !n.inPrison && n.grudge === 'blood');
 
     const tileLabel = tile?.label ?? 'East Elm Corner';
@@ -793,7 +801,7 @@ export const eventsPlugin: GamePlugin = {
       });
     }
 
-    if (tile?.zone === 'hood' || tile?.zone === 'projects') {
+    if ((tile?.zone === 'hood' || tile?.zone === 'projects') && (Boolean(p.gangId) || p.heat >= 18 || (p.skills?.street ?? 0) >= 20)) {
       push(1.4, {
         id: `evt_bad_batch_${state.turn}`,
         templateId: 'evt_bad_batch',
@@ -966,8 +974,47 @@ export const eventsPlugin: GamePlugin = {
         speakerName: 'Tenant',
         choices: [
           { id: 'plan', label: 'Work Out a Plan', preview: '+$45 · -6 stress', risk: 'low' },
-          { id: 'crew', label: 'Send Crew to Collect', preview: '+$130 · +12 heat', risk: 'high' },
+          {
+            id: 'crew',
+            label: p.gangId ? 'Send Crew to Collect' : 'Hire Debt Collector',
+            preview: '+$130 · +12 heat',
+            risk: 'high',
+          },
           { id: 'evict', label: 'Serve Notice', preview: '+$80 · +10 stress', risk: 'med' },
+        ],
+      });
+    }
+
+    if (hasBusiness) {
+      const bizProp = state.properties.find((pr) => pr.isFront) ?? state.properties[0];
+      push(p.gangId ? 0.9 : 2.1, {
+        id: `biz_supplier_deal_${state.turn}`,
+        templateId: 'biz_supplier_deal',
+        title: 'Bulk Vendor Offer',
+        location: bizProp?.label ?? tileLabel,
+        category: 'money',
+        body: `A regional distributor dropped by ${bizProp?.label ?? 'your shop'} offering last-quarter stock at half price if you pay cash today.`,
+        quote: 'First come, first served—my truck leaves the loop at five.',
+        speakerName: 'Wholesale Rep',
+        choices: [
+          { id: 'buy', label: 'Lock In Bulk Stock ($120)', preview: '-$120 · +$215 bank margin', risk: 'low' },
+          { id: 'negotiate', label: 'Counter-Offer Lower', preview: 'Uses biz/clout · +$110 cash', risk: 'med' },
+          { id: 'pass', label: 'Stick to Regular Vendor', preview: '-4 stress · +4 karma', risk: 'low' },
+        ],
+      });
+      push(p.gangId ? 0.8 : 1.9, {
+        id: `biz_customer_buzz_${state.turn}`,
+        templateId: 'biz_customer_buzz',
+        title: 'Local Paper Spotlight',
+        location: bizProp?.label ?? tileLabel,
+        category: 'social',
+        body: `A neighborhood reviewer loved how clean ${bizProp?.label ?? 'your business'} ran this week and wants to run a short weekend feature.`,
+        quote: 'People around here are tired of shady spots—you earned the shoutout.',
+        speakerName: 'City Reporter',
+        choices: [
+          { id: 'feature', label: 'Host Photo Shoot', preview: '+$165 bank · +8 clout · +4 karma', risk: 'low' },
+          { id: 'discount', label: 'Run Neighbor Discount', preview: '+14 karma · +$95 cash · -6 stress', risk: 'low' },
+          { id: 'quiet', label: 'Keep It Low-Key', preview: '-10 heat · -6 stress', risk: 'low' },
         ],
       });
     }
@@ -989,71 +1036,84 @@ export const eventsPlugin: GamePlugin = {
       ],
     });
 
-    push(1.2, {
-      id: `evt_dice_${state.turn}`,
-      templateId: 'dice',
-      title: 'Late-Night Dice Game',
-      location: 'Behind the 4th St Laundromat',
-      category: 'money',
-      body: 'Four regulars crouched around a warm dryer vent shooting seven-eleven. Crisp twenties folded on concrete.',
-      quote: 'You scared money or you throwing forty in the ring?',
-      speakerNpcId: livingHomie?.id,
-      speakerName: livingHomie?.name ?? 'Local Regular',
-      choices: [
-        { id: 'play_big', label: 'Throw $80 In', preview: 'High swing · +clout', risk: 'high' },
-        { id: 'play_small', label: 'Bet $30 Light', preview: 'Balanced cash roll', risk: 'med' },
-        { id: 'walk', label: 'Watch & Leave', preview: '+2 clout · zero risk', risk: 'low' },
-      ],
-    });
+    if (isStreetInvolved || tile?.zone === 'hood' || tile?.zone === 'projects') {
+      push(1.1, {
+        id: `evt_dice_${state.turn}`,
+        templateId: 'dice',
+        title: 'Late-Night Dice Game',
+        location: 'Behind the 4th St Laundromat',
+        category: 'money',
+        body: 'Four regulars crouched around a warm dryer vent shooting seven-eleven. Crisp twenties folded on concrete.',
+        quote: 'You scared money or you throwing forty in the ring?',
+        speakerNpcId: livingHomie?.id,
+        speakerName: livingHomie?.name ?? 'Local Regular',
+        choices: [
+          { id: 'play_big', label: 'Throw $80 In', preview: 'High swing · +clout', risk: 'high' },
+          { id: 'play_small', label: 'Bet $30 Light', preview: 'Balanced cash roll', risk: 'med' },
+          { id: 'walk', label: 'Watch & Leave', preview: '+2 clout · zero risk', risk: 'low' },
+        ],
+      });
+    }
 
-    push(1.1, {
-      id: `evt_drop_${state.turn}`,
-      templateId: 'drop',
-      title: 'Unmarked Duffel Behind Warehouse',
-      location: 'Old Freight Alley',
-      category: 'conflict',
-      body: 'A black zipper bag sits tucked behind a green dumpster. No plates nearby, only buzzing streetlights.',
-      quote: 'Nobody leaves tape on a zipper by accident.',
-      speakerName: 'Street Instinct',
-      choices: [
-        { id: 'grab', label: 'Take It & Split', preview: 'Cash haul / ambush', risk: 'high' },
-        { id: 'sell_info', label: 'Sell Tip to Crew', preview: '+$95 · +clout', risk: 'med' },
-        { id: 'leave', label: 'Walk Straight Past', preview: '-heat · -stress', risk: 'low' },
-      ],
-    });
+    if (Boolean(p.gangId) || p.heat >= 12 || (p.skills?.street ?? 0) >= 14 || Boolean(p.carryWeaponId)) {
+      push(1.1, {
+        id: `evt_drop_${state.turn}`,
+        templateId: 'drop',
+        title: 'Unmarked Duffel Behind Warehouse',
+        location: 'Old Freight Alley',
+        category: 'conflict',
+        body: 'A black zipper bag sits tucked behind a green dumpster. No plates nearby, only buzzing streetlights.',
+        quote: 'Nobody leaves tape on a zipper by accident.',
+        speakerName: 'Street Instinct',
+        choices: [
+          { id: 'grab', label: 'Take It & Split', preview: 'Cash haul / ambush', risk: 'high' },
+          {
+            id: 'sell_info',
+            label: p.gangId ? 'Sell Tip to Crew' : 'Pass Tip to Contact',
+            preview: '+$95 · +clout',
+            risk: 'med',
+          },
+          { id: 'leave', label: 'Walk Straight Past', preview: '-heat · -stress', risk: 'low' },
+        ],
+      });
+    }
 
-    push(1.1, {
-      id: `evt_sweep_${state.turn}`,
-      templateId: 'sweep',
-      title: 'Two Units Blocking Commercial',
-      location: 'Diner Intersection',
-      category: 'law',
-      body: 'Red and blue reflections splash off laundromat glass. Officers are running IDs on everybody on the sidewalk.',
-      quote: 'Keep walking normal or duck inside before they shine the beam.',
-      speakerName: 'Street Alert',
-      choices: [
-        { id: 'diner', label: 'Duck Into Diner ($15)', preview: '-16 heat · +food', risk: 'low' },
-        { id: 'alley', label: 'Cut Through Alley', preview: 'Escape · +clout', risk: 'med' },
-        { id: 'calm', label: 'Walk Straight Through', preview: 'Safe if clean Carry & heat < 35', risk: 'high' },
-      ],
-    });
+    if (p.heat >= 15 || Boolean(p.gangId) || Boolean(p.wantedFugitive) || state.city.policeSweepActive) {
+      push(1.1, {
+        id: `evt_sweep_${state.turn}`,
+        templateId: 'sweep',
+        title: 'Two Units Blocking Commercial',
+        location: 'Diner Intersection',
+        category: 'law',
+        body: 'Red and blue reflections splash off laundromat glass. Officers are running IDs on everybody on the sidewalk.',
+        quote: 'Keep walking normal or duck inside before they shine the beam.',
+        speakerName: 'Street Alert',
+        choices: [
+          { id: 'diner', label: 'Duck Into Diner ($15)', preview: '-16 heat · +food', risk: 'low' },
+          { id: 'alley', label: 'Cut Through Alley', preview: 'Escape · +clout', risk: 'med' },
+          { id: 'calm', label: 'Walk Straight Through', preview: 'Safe if clean Carry & heat < 35', risk: 'high' },
+        ],
+      });
+    }
 
-    push(1.0, {
-      id: `evt_press_${state.turn}`,
-      templateId: 'rival_press',
-      title: 'Auto Shop Stare-Down',
-      location: 'Main St Auto Shop',
-      category: 'conflict',
-      body: `${livingRival?.name ?? 'A rival runner'} steps past the garage bay wiping grease off knuckles. Phones tilt upward.`,
-      quote: 'You really wanna test your luck while the whole strip is watching?',
-      speakerNpcId: livingRival?.id,
-      speakerName: livingRival?.name ?? 'Rival Lookout',
-      choices: [
-        { id: 'swing', label: 'Swing First', preview: '+clout · +heat · HP risk', risk: 'high' },
-        { id: 'talk', label: 'Cold Talk Down', preview: 'Defuse or lose face', risk: 'med' },
-        { id: 'dip', label: 'Back Off Clean', preview: '-clout · keep HP', risk: 'low' },
-      ],
-    });
+    if (Boolean(p.gangId) || Boolean(livingRival) || p.heat >= 18) {
+      push(1.0, {
+        id: `evt_press_${state.turn}`,
+        templateId: 'rival_press',
+        title: 'Auto Shop Stare-Down',
+        location: 'Main St Auto Shop',
+        category: 'conflict',
+        body: `${livingRival?.name ?? 'A rival runner'} steps past the garage bay wiping grease off knuckles. Phones tilt upward.`,
+        quote: 'You really wanna test your luck while the whole strip is watching?',
+        speakerNpcId: livingRival?.id,
+        speakerName: livingRival?.name ?? 'Rival Lookout',
+        choices: [
+          { id: 'swing', label: 'Swing First', preview: '+clout · +heat · HP risk', risk: 'high' },
+          { id: 'talk', label: 'Cold Talk Down', preview: 'Defuse or lose face', risk: 'med' },
+          { id: 'dip', label: 'Back Off Clean', preview: '-clout · keep HP', risk: 'low' },
+        ],
+      });
+    }
 
     if (candidates.length === 0) return null;
     const totalWeight = candidates.reduce((s, c) => s + c.weight, 0);

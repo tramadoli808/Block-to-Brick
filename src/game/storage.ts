@@ -248,6 +248,9 @@ export function loadSavedGameWithFactory(
       eventCooldowns: parsed.eventCooldowns ?? {},
       turnActions: parsed.turnActions ? { ...parsed.turnActions } : {},
       banners: [],
+      pendingAlerts: Array.isArray(parsed.pendingAlerts)
+        ? parsed.pendingAlerts.filter((a) => a && typeof a === 'object' && typeof a.id === 'string' && typeof a.title === 'string')
+        : [],
     };
     ensureLifeFields(assembled);
     const seeded = seedAllGangNpcs(assembled, createNpcFn, 3);

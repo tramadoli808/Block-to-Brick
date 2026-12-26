@@ -1,9 +1,29 @@
 import React from 'react';
-import { Gavel } from 'lucide-react';
+import { Bell, Gavel, X } from 'lucide-react';
 import { PixelPortrait } from './PixelPortrait';
 import { TypewriterText } from './TypewriterText';
 import { getKarmaPrice } from '../game/engine';
-import type { GangId, GameState, RelationshipActionId } from '../game/types';
+import { formatDate } from '../game/utils';
+import type { GangId, GameState, MilestoneBanner, RelationshipActionId, StatDelta } from '../game/types';
+
+const ALERT_TONE_STYLE: Record<MilestoneBanner['tone'], { border: string; accent: string; dot: string; bg: string }> = {
+  brick: { border: 'border-[#b23a3a]', accent: 'text-[#e08282]', dot: 'bg-[#d96363]', bg: 'bg-[#1a1113]' },
+  emerald: { border: 'border-[#2e8b57]', accent: 'text-[#4fb477]', dot: 'bg-[#4fb477]', bg: 'bg-[#101914]' },
+  gold: { border: 'border-[#c8963e]', accent: 'text-[#d6a754]', dot: 'bg-[#d6a754]', bg: 'bg-[#1a160f]' },
+  purple: { border: 'border-[#7c5cbf]', accent: 'text-[#b79ee6]', dot: 'bg-[#9b7ede]', bg: 'bg-[#16121e]' },
+  blue: { border: 'border-[#4a7ba7]', accent: 'text-[#6fa2d4]', dot: 'bg-[#6fa2d4]', bg: 'bg-[#111820]' },
+  bone: { border: 'border-[#d8d4c8]', accent: 'text-[#d8d4c8]', dot: 'bg-[#d8d4c8]', bg: 'bg-[#15151a]' },
+};
+
+function deltaToneClass(tone: StatDelta['tone']): string {
+  if (tone === 'pos') return 'border-[#2e8b57]/50 bg-[#122017] text-[#4fb477]';
+  if (tone === 'neg') return 'border-[#b23a3a]/50 bg-[#221213] text-[#e08282]';
+  if (tone === 'gold') return 'border-[#c8963e]/50 bg-[#211b10] text-[#d6a754]';
+  if (tone === 'blue') return 'border-[#4a7ba7]/50 bg-[#121c26] text-[#6fa2d4]';
+  if (tone === 'purple') return 'border-[#7c5cbf]/50 bg-[#1b1526] text-[#b79ee6]';
+  if (tone === 'heat') return 'border-[#c25b2a]/50 bg-[#231510] text-[#eb8a5a]';
+  return 'border-[#2c2c38] bg-[#18181f] text-[#9896a3]';
+}
 
 export interface ConfirmDangerState {
   npcId: string;
@@ -35,6 +55,8 @@ interface OverlaysAndModalsProps {
   onCancelDanger: () => void;
   onConfirmDefectGang: (target: ConfirmDefectGangState) => void;
   onCancelDefectGang: () => void;
+  onDismissAlert: () => void;
+  onDismissAllAlerts: () => void;
 }
 
 export const OverlaysAndModals: React.FC<OverlaysAndModalsProps> = ({
@@ -49,7 +71,31 @@ export const OverlaysAndModals: React.FC<OverlaysAndModalsProps> = ({
   onCancelDanger,
   onConfirmDefectGang,
   onCancelDefectGang,
+  onDismissAlert,
+  onDismissAllAlerts,
 }) => {
+  const alertQueue = state.pendingAlerts ?? [];
+  const activeAlert = alertQueue[0] ?? null;
+  const showEventModal = Boolean(
+    state.pendingEvent &&
+      !state.pendingTrial &&
+      (!state.prison ||
+        state.pendingEvent.templateId.startsWith('auto_prison_') ||
+        state.pendingEvent.templateId.startsWith('auto_pregnancy_')) &&
+      state.settings.eventPopupMode === 'full'
+  );
+  const showAlertModal = Boolean(
+    activeAlert &&
+      (state.settings.alertPopupMode ?? 'important') !== 'off' &&
+      !state.player.dead &&
+      !state.pendingTrial &&
+      !state.pendingAmbush &&
+      !state.pendingEncounter &&
+      !showEventModal &&
+      !confirmDanger &&
+      !confirmDefectGang
+  );
+
   return (
     <>
       {state.pendingTrial && (
@@ -328,6 +374,135 @@ export const OverlaysAndModals: React.FC<OverlaysAndModalsProps> = ({
           )}
         </div>
       )}
+
+      {showAlertModal && activeAlert && (() => {
+        const tone = ALERT_TONE_STYLE[activeAlert.tone] ?? ALERT_TONE_STYLE.bone;
+        const speaker = activeAlert.speakerId
+          ? state.npcs.find((n) => n.id === activeAlert.speakerId)
+          : undefined;
+        return (
+          <div className="safe-modal fixed inset-0 z-40 flex flex-col overflow-y-auto bg-black/68 backdrop-blur-sm">
+            <div className={`mx-auto my-auto w-full max-w-md shrink-0 space-y-3 border ${tone.border} bg-[#111115] p-4 sm:p-5`}>
+              <div className="flex items-start justify-between gap-2">
+                <div className={`flex min-w-0 items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider ${tone.accent}`}>
+                  <Bell className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">
+                    {activeAlert.location} · {formatDate(activeAlert.month, activeAlert.year)}
+                  </span>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  {alertQueue.length > 1 && (
+                    <span className="border border-[#2c2c38] bg-[#18181f] px-1.5 py-0.5 text-[10px] font-semibold text-[#d8d4c8] tabular-nums">
+                      1 / {alertQueue.length}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    aria-label="Close alert"
+                    onClick={onDismissAlert}
+                    className="flex h-6 w-6 items-center justify-center border border-[#262632] bg-[#18181f] text-[#9896a3] hover:border-[#d8d4c8] hover:text-[#ecebe4]"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-start gap-3">
+                {speaker && (
+                  <PixelPortrait
+                    skinTone={speaker.skinTone}
+                    gender={speaker.gender}
+                    hairStyle={speaker.hairStyle}
+                    hairColor={speaker.hairColor}
+                    facialHair={speaker.facialHair}
+                    earrings={speaker.earrings}
+                    goldChain={speaker.goldChain}
+                    bandanaColor={speaker.gangId ? state.gangs.find((g) => g.id === speaker.gangId)?.color ?? null : null}
+                    shirtColor={speaker.shirtColor}
+                    outfitStyle={speaker.outfitStyle}
+                    gangAccessory={speaker.gangAccessory}
+                    size={54}
+                    seed={speaker.id}
+                  />
+                )}
+                <div className="min-w-0 flex-1">
+                  <h2 className={`${headingFont} text-xl leading-tight text-[#ecebe4] sm:text-2xl`}>
+                    {activeAlert.title}
+                  </h2>
+                  {activeAlert.body && (
+                    <p className="mt-1.5 text-xs leading-relaxed text-[#b2b0bc]">
+                      {activeAlert.body}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {activeAlert.isBundle && activeAlert.bundledItems && activeAlert.bundledItems.length > 0 && (
+                <div className="max-h-56 space-y-1.5 overflow-y-auto border-y border-[#262632] py-2.5">
+                  {activeAlert.bundledItems.map((row) => {
+                    const rowTone = ALERT_TONE_STYLE[row.tone] ?? ALERT_TONE_STYLE.bone;
+                    return (
+                      <div key={row.id} className={`border border-[#22222d] ${rowTone.bg} px-2.5 py-2`}>
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span className={`h-1.5 w-1.5 shrink-0 ${rowTone.dot}`} />
+                            <span className="truncate text-[11px] font-semibold text-[#ecebe4]">{row.title}</span>
+                          </div>
+                          <span className="shrink-0 text-[10px] text-[#7e7c8a]">{row.location}</span>
+                        </div>
+                        {row.deltas && row.deltas.length > 0 && (
+                          <div className="mt-1.5 flex flex-wrap gap-1 pl-3.5">
+                            {row.deltas.slice(0, 3).map((d, idx) => (
+                              <span
+                                key={`${row.id}_d_${idx}`}
+                                className={`border px-1.5 py-0.5 text-[9px] tabular-nums ${deltaToneClass(d.tone)}`}
+                              >
+                                {d.label}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {!activeAlert.isBundle && activeAlert.deltas && activeAlert.deltas.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {activeAlert.deltas.map((d, idx) => (
+                    <span
+                      key={`${activeAlert.id}_d_${idx}`}
+                      className={`border px-2 py-0.5 text-[10px] font-semibold tabular-nums ${deltaToneClass(d.tone)}`}
+                    >
+                      {d.label}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex gap-2 pt-1">
+                {alertQueue.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={onDismissAllAlerts}
+                    className="h-10 border border-[#262632] bg-[#18181f] px-3 text-xs text-[#9896a3] hover:border-[#d8d4c8] hover:text-[#ecebe4]"
+                  >
+                    Dismiss All ({alertQueue.length})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onDismissAlert}
+                  className={`h-10 flex-1 border ${tone.border} bg-[#18181f] text-xs font-semibold text-[#ecebe4] hover:bg-[#23232e]`}
+                >
+                  {alertQueue.length > 1 ? 'Next' : 'Got It'}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </>
   );
 };

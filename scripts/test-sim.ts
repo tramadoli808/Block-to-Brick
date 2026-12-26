@@ -58,6 +58,11 @@ import {
   setPairTreaty,
 } from '../src/game/gangPolitics';
 import {
+  pickDefaultCityColorGrade,
+  resolveEffectiveColorGrade,
+} from '../src/game/pixelCityFx';
+import { eventsPlugin } from '../src/game/plugins';
+import {
   dropRacket,
   establishRacket,
   isClaimableOpenTile,
@@ -138,7 +143,8 @@ import { tickWeaponCoolingAndStashes } from '../src/game/economy';
 import { ALL_PLUGINS, policeAndPrisonPlugin } from '../src/game/plugins';
 import { tickPregnancies } from '../src/game/pregnancy';
 import { getRelationshipActionRule } from '../src/game/engine';
-import type { PendingEvent } from '../src/game/types';
+import { buildMonthlyAlertPopups, classifyFeedEntrySeverity, compactAlertQueue } from '../src/game/alerts';
+import type { FeedEntry, PendingEvent } from '../src/game/types';
 
 function test(name: string, fn: () => void): void {
   const t0 = performance.now();
@@ -2683,6 +2689,168 @@ test('parent mutual linkage, half-sib guard, hood plugins, drug decay, single-pa
   tickAgingBillsAndHealth(hState, createRng(12), () => {}, () => {});
   assert.equal(hState.player.homeTileId, ownedTile.id, '3-strike bills must NOT evict player from owned home');
   assert.ok((hState.player.loanDebt ?? 0) > 0, 'Unpaid property tax must roll onto debt');
+});
+
+// 27. BitLife-Style Alert Popups & This Month Bundling
+test('alert popups default to important, filter quiet/critical/off modes, and bundle 4+ alerts cleanly', () => {
+  const fresh = createNewGameState(7007);
+  assert.equal(fresh.settings.alertPopupMode, 'important', 'Default alertPopupMode must be important');
+  assert.deepEqual(fresh.pendingAlerts, [], 'New game starts with empty pendingAlerts queue');
+
+  const mkEntry = (id: string, category: FeedEntry['category'], title: string, location = 'City'): FeedEntry => ({
+    id,
+    turn: 5,
+    month: 3,
+    year: 2028,
+    category,
+    location,
+    title,
+    body: title,
+    deltas: [{ label: 'test', tone: 'neutral' }],
+  });
+
+  const sample: FeedEntry[] = [
+    mkEntry('e1', 'money', 'Bills Paid (-$250)', 'Monthly Bills'),
+    mkEntry('e2', 'money', 'Music Checks Cleared (+$40)', 'Streaming'),
+    mkEntry('e3', 'life', 'March 2028 — Quiet Month', 'Home Block'),
+    mkEntry('e4', 'conflict', 'Opps Trashed Your Civic', 'Curbside'),
+    mkEntry('e5', 'milestone', 'Promoted to Soldier', 'Downtown'),
+    mkEntry('e6', 'social', 'Caught Receipts (Maya)', 'Home'),
+    mkEntry('e7', 'conflict', 'Street Hit: Rico Killed', 'Oak Ct'),
+  ];
+
+  assert.equal(classifyFeedEntrySeverity(sample[0]), 'quiet');
+  assert.equal(classifyFeedEntrySeverity(sample[1]), 'quiet');
+  assert.equal(classifyFeedEntrySeverity(sample[2]), 'quiet');
+  assert.equal(classifyFeedEntrySeverity(sample[3]), 'important');
+  assert.equal(classifyFeedEntrySeverity(sample[6]), 'critical');
+
+  // 'off' emits nothing
+  assert.equal(buildMonthlyAlertPopups(sample, 'off', 3, 2028).length, 0);
+
+  // 'critical' emits only the death alert
+  const critOnly = buildMonthlyAlertPopups(sample, 'critical', 3, 2028);
+  assert.equal(critOnly.length, 1);
+  assert.equal(critOnly[0].title, 'Street Hit: Rico Killed');
+
+  // 'important' with 4 matched entries keeps the 1 critical alert standalone and bundles the remaining 3 into "This Month"
+  const imp = buildMonthlyAlertPopups(sample, 'important', 3, 2028);
+  assert.equal(imp.length, 2, 'Expected 1 lead critical card + 1 This Month bundle card');
+  assert.equal(imp[0].title, 'Street Hit: Rico Killed');
+  assert.equal(imp[1].isBundle, true);
+  assert.equal(imp[1].bundledItems?.length, 3);
+  assert.ok(imp[1].title.startsWith('This Month'));
+
+  // compactAlertQueue collapses multi-month stacks cleanly
+  const compacted = compactAlertQueue([...imp, ...imp, {
+    id: 'extra1',
+    severity: 'important',
+    tone: 'gold',
+    location: 'Court',
+    title: 'Property Tax Lien Filed',
+    body: 'Lien added.',
+    month: 4,
+    year: 2028,
+  }], 4, 2028, 'While Locked Down (6m)');
+  assert.equal(compacted.length, 2);
+  assert.equal(compacted[1].title, 'While Locked Down (6m)');
+});
+
+test('clean business owners avoid hood/rival/drive-by events and each city gets a deterministic default color grade', () => {
+  // 1. Per-city default color grade is deterministic, never 'off', varied across seeds, and cleanly overwritten
+  const seen = new Set<string>();
+  for (let seed = 1; seed <= 40; seed++) {
+    const pick1 = pickDefaultCityColorGrade(seed);
+    const pick2 = pickDefaultCityColorGrade(seed);
+    assert.equal(pick1, pick2, 'City default color grade must be deterministic per seed');
+    assert.notEqual(pick1, 'off', 'City default color grade should be an active preset');
+    seen.add(pick1);
+    assert.equal(resolveEffectiveColorGrade('auto', seed), pick1);
+    assert.equal(resolveEffectiveColorGrade(undefined, seed), pick1);
+    assert.equal(resolveEffectiveColorGrade('off', seed), 'off', 'Explicit player Off must override city default');
+    assert.equal(resolveEffectiveColorGrade('vintage', seed), 'vintage', 'Explicit player preset must override city default');
+  }
+  assert.ok(seen.size >= 4, `Expected varied city default presets across seeds, got ${[...seen].join(', ')}`);
+
+  // 2. Clean unaffiliated business owner never sees hood/gang/drive-by/rival events
+  const s = createNewGameState(1414);
+  s.player.gangId = null;
+  s.player.streetRankIndex = 0;
+  s.player.heat = 0;
+  s.player.wantedFugitive = false;
+  s.player.carryWeaponId = null;
+  s.player.clout = 10;
+  if (s.player.skills) s.player.skills.street = 0;
+  s.city.policeSweepActive = false;
+  // Clear any personal grudges
+  for (const n of s.npcs) {
+    n.grudge = 'none';
+    n.grudgeScore = 0;
+    if (n.group === 'rival') n.group = 'homie';
+  }
+  // Ensure owning a legitimate storefront business
+  const bizTile = s.tiles.find((t) => !t.isRoad && !t.isWater);
+  if (bizTile) {
+    s.properties.push({
+      id: 'prop_test_biz',
+      tileId: bizTile.id,
+      label: 'Corner Bakery',
+      zone: bizTile.zone,
+      kind: 'front',
+      isFront: true,
+      purchasePrice: 800,
+      monthlyIncome: 120,
+      monthlyTax: 20,
+      condition: 100,
+      acquiredTurn: s.turn,
+      upgradeLevel: 1,
+    } as any);
+  }
+  // Also mark one world gang NPC as 'rival' to simulate an old save — clean citizen must still ignore it!
+  const worldGangNpc = s.npcs.find((n) => n.alive && Boolean(n.gangId));
+  if (worldGangNpc) {
+    worldGangNpc.group = 'rival';
+    worldGangNpc.grudge = 'none';
+  }
+
+  const forbidden = new Set([
+    'evt_corner_squeeze',
+    'evt_witness_corner',
+    'evt_lieutenant_whisper',
+    'evt_bad_batch',
+    'evt_drop',
+    'evt_sweep',
+    'rival_press',
+    'auto_gang_war_hit',
+    'auto_rival_confront',
+    'auto_rival_setup',
+    'auto_shotcaller_summon',
+  ]);
+  const rolledIds = new Set<string>();
+  for (let i = 0; i < 90; i++) {
+    s.turn = 10 + i;
+    s.eventCooldowns = {};
+    const rng = createRng(5000 + i * 17);
+    const e1 = eventsPlugin.onEventRoll?.({
+      state: s,
+      rng,
+      addFeed: () => {},
+      addBanner: () => {},
+    });
+    if (e1) {
+      assert.equal(forbidden.has(e1.templateId), false, `Clean business owner should not roll ${e1.templateId}`);
+      rolledIds.add(e1.templateId);
+    }
+    const e2 = rollAutoProgressionEvent(s, rng);
+    if (e2) {
+      assert.equal(forbidden.has(e2.templateId), false, `Clean business owner should not roll auto event ${e2.templateId}`);
+      rolledIds.add(e2.templateId);
+    }
+  }
+  assert.ok(
+    rolledIds.has('biz_supplier_deal') || rolledIds.has('biz_customer_buzz'),
+    'Clean business owner should receive business events'
+  );
 });
 
 console.log('\nAll simulation tests passed!');

@@ -102,7 +102,10 @@ export function seedAllGangNpcs(state: GameState, createNpcFn: CreateNpcFn, minP
     const gangTiles = state.tiles.filter((t) => !t.isRoad && !t.isWater && t.gangId === g.id);
     const turfId = gangTiles[0]?.id ?? state.player.homeTileId;
     const isPlayerGang = state.player.gangId === g.id;
-    const isHostile = !isPlayerGang && (g.grudge === 'beef' || g.grudge === 'blood' || g.relation < -10);
+    const isHostile =
+      Boolean(state.player.gangId) &&
+      !isPlayerGang &&
+      (g.grudge === 'beef' || g.grudge === 'blood' || g.relation < -10);
     const defaultGroup: Npc['group'] = isPlayerGang ? 'crew' : isHostile ? 'rival' : 'homie';
     const usedNames = getUsedGangNames(state, g);
 
@@ -406,7 +409,11 @@ export function tickLivingGangWars(
         const rookie = createNpcFn(
           uid(`rook_${g.id}`),
           `${g.tag} ${getRankLabel(g, 1)}`,
-          state.player.gangId === g.id ? 'crew' : g.relation < -10 ? 'rival' : 'homie',
+          state.player.gangId === g.id
+            ? 'crew'
+            : state.player.gangId && g.relation < -10
+              ? 'rival'
+              : 'homie',
           g.id,
           pick(turfTiles, rng).id,
           rng() < 0.42 ? 15 + Math.floor(rng() * 3) : 18 + Math.floor(rng() * 4),
@@ -708,7 +715,12 @@ export function rollAutoProgressionEvent(state: GameState, rng: () => number): P
   const livingFam = state.npcs.filter((n) => n.alive && !n.inPrison && !n.cutOff && n.group === 'family' && n.age >= 15);
   const adultFam = livingFam.filter((n) => n.age >= 18);
   const livingRivals = state.npcs.filter(
-    (n) => n.alive && !n.inPrison && !n.cutOff && n.age >= 15 && (n.group === 'rival' || n.grudge === 'beef' || n.grudge === 'blood')
+    (n) =>
+      n.alive &&
+      !n.inPrison &&
+      !n.cutOff &&
+      n.age >= 15 &&
+      (n.grudge === 'beef' || n.grudge === 'blood' || (Boolean(pGang) && n.group === 'rival'))
   );
   const crewPeers = pGang
     ? state.npcs.filter((n) => n.alive && !n.inPrison && n.gangId === pGang.id && n.name !== p.name)
@@ -955,8 +967,9 @@ export function rollAutoProgressionEvent(state: GameState, rng: () => number): P
         const st = getGangTreatyStatus(pGang, g.id);
         return st === 'blood' || st === 'war';
       });
-    if (activeWar || livingRivals.some((r) => r.grudge === 'blood')) {
-      const shooter = livingRivals.find((r) => r.grudge === 'blood') ?? livingRivals[0];
+    const personalBloodRivals = livingRivals.filter((r) => r.grudge === 'blood');
+    if ((Boolean(pGang) && activeWar) || personalBloodRivals.length > 0) {
+      const shooter = personalBloodRivals[0] ?? (pGang ? livingRivals[0] : undefined);
       push(2.1, {
         id: `auto_gang_war_hit_${state.turn}`,
         templateId: 'auto_gang_war_hit',

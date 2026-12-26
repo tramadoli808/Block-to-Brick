@@ -110,11 +110,11 @@ export function getPixelLotPadSprite(key: PixelLotPadKey): HTMLCanvasElement {
   const centerBiasX = w - 1;
   const centerBiasY = h - 1;
 
-  const rimLit = shiftHex(baseColor, 13);
-  const rimShade = shiftHex(baseColor, -6);
-  const padDark = shiftHex(groundColor, -5);
-  const padLight = shiftHex(groundColor, 7);
-  const jointCol = shiftHex(groundColor, -8);
+  const rimLit = shiftHex(baseColor, 20);
+  const rimShade = shiftHex(baseColor, -10);
+  const padDark = shiftHex(groundColor, -6);
+  const padLight = shiftHex(groundColor, 9);
+  const jointCol = shiftHex(groundColor, -9);
 
   const perimeterBand = 27 * scale;
   const innerLawnBand = 21 * scale;
@@ -158,14 +158,20 @@ export function getPixelLotPadSprite(key: PixelLotPadKey): HTMLCanvasElement {
         if (walkway) {
           setPx(data, w, h, px, py, padLight);
         } else {
-          setPx(data, w, h, px, py, (hval & 3) === 0 ? '#1b2b1f' : '#16241a');
+          setPx(data, w, h, px, py, (hval & 3) === 0 ? '#1f3324' : '#18281c');
         }
         continue;
       }
 
       // Main pad interior texture by district character
       let col = groundColor;
-      if (isNear) {
+      const innerCurbAo =
+        isNear &&
+        ((!sameLot.left && du >= -perimeterBand && du < -perimeterBand + 3) ||
+          (!sameLot.up && dv >= -perimeterBand && dv < -perimeterBand + 3));
+      if (innerCurbAo && ((px + py) & 1) === 0) {
+        col = padDark;
+      } else if (isNear) {
         if (zoneType === 'downtown' || zoneType === 'commercial' || zoneType === 'projects') {
           // Clean architectural concrete paver grid
           const paver = ((du + maxSpan) % 16 < 2) || ((dv + maxSpan) % 16 < 2);

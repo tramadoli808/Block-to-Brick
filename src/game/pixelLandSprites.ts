@@ -214,8 +214,8 @@ export function getPixelHillSprite(key: PixelPropSpriteKey): HTMLCanvasElement {
   const data = img.data;
   const s = isNear ? 2 : 1;
 
-  // Base isometric shadow lip
-  paintDisc(data, w, h, 16 * s, 14 * s, 12.5 * s, 6 * s, () => '#101d15');
+  // Base isometric shadow lip (shifted slightly SE for upper-left sun)
+  paintDisc(data, w, h, 16.8 * s, 14.4 * s, 12.6 * s, 6 * s, () => '#0c1710');
 
   // Lower rocky-earth terrace mound
   for (let layer = 0; layer < 5 * s; layer++) {
@@ -225,13 +225,13 @@ export function getPixelHillSprite(key: PixelPropSpriteKey): HTMLCanvasElement {
       const hval = hash2(px, py, v * 17 + layer);
       if (dy > 0.45) {
         // Front exposed cliff faces (NW left lit vs SE right shaded)
-        if (dx < 0) return (hval & 3) === 0 ? '#2e382e' : '#263327';
-        return (hval & 3) === 0 ? '#18211b' : '#131b16';
+        if (dx < 0) return (hval & 3) === 0 ? '#3a4638' : '#2c3d2d';
+        return (hval & 3) === 0 ? '#16201a' : '#101813';
       }
       if (layer >= 4 * s - 1) {
-        return dx < -0.15 ? '#2d573b' : '#23452e';
+        return dx < -0.15 ? '#366847' : '#254730';
       }
-      return dx < 0 ? '#244730' : '#193322';
+      return dx < 0 ? '#2b5539' : '#183020';
     });
   }
 
@@ -242,9 +242,9 @@ export function getPixelHillSprite(key: PixelPropSpriteKey): HTMLCanvasElement {
     const radScale = 1 - layer * (0.09 / s);
     paintDisc(data, w, h, crestX, yOff, 6.2 * s * radScale, 3.1 * s * radScale, (dx, dy, _d, px, py) => {
       const hval = hash2(px, py, v * 31 + layer);
-      if (layer >= 2 * s) return dx < 0.1 ? '#366846' : '#284f35';
-      if (dy > 0.35 && dx >= 0) return '#16281c';
-      return (hval & 3) === 0 ? '#2f5b3e' : '#254a31';
+      if (layer >= 2 * s) return dx < 0.1 ? '#417c54' : '#2a5337';
+      if (dy > 0.35 && dx >= 0) return '#132319';
+      return (hval & 3) === 0 ? '#376a48' : '#2a5237';
     });
   }
 
@@ -252,9 +252,9 @@ export function getPixelHillSprite(key: PixelPropSpriteKey): HTMLCanvasElement {
   if (isNear) {
     const sx = crestX + (v === 1 ? -4 : 3);
     const sy = 12;
-    setPx(data, w, h, sx, sy, '#3c744e');
+    setPx(data, w, h, sx, sy, '#458459');
     setPx(data, w, h, sx + 1, sy, '#2b5539');
-    setPx(data, w, h, sx, sy - 1, '#47865b');
+    setPx(data, w, h, sx, sy - 1, '#529a68');
   }
 
   ctx.putImageData(img, 0, 0);

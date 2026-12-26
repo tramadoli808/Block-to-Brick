@@ -16,6 +16,11 @@ import {
 } from 'lucide-react';
 import { exportAssetManifest, logAssetManifestToConsole } from '../game/assetRegistry';
 import {
+  PIXEL_COLOR_GRADE_LIST,
+  PIXEL_COLOR_GRADE_PRESETS,
+  pickDefaultCityColorGrade,
+} from '../game/pixelCityFx';
+import {
   type CustomCityPools,
   type CustomGangPools,
   type CustomNamePools,
@@ -457,6 +462,36 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
 
                   <div className="space-y-1.5">
+                    <span className="text-[11px] text-[#9896a3]">Life alert popups</span>
+                    <div className="grid grid-cols-3 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => onUpdateSettings({ alertPopupMode: 'important' })}
+                        className={btnCls((s.alertPopupMode ?? 'important') === 'important')}
+                      >
+                        Important
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateSettings({ alertPopupMode: 'critical' })}
+                        className={btnCls(s.alertPopupMode === 'critical')}
+                      >
+                        Critical
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateSettings({ alertPopupMode: 'off' })}
+                        className={btnCls(s.alertPopupMode === 'off')}
+                      >
+                        Off
+                      </button>
+                    </div>
+                    <p className="text-[10px] text-[#7e7c8a]">
+                      Dismissible popups for major turns (4+ bundle into a &ldquo;This Month&rdquo; card). Everything stays in Life Feed.
+                    </p>
+                  </div>
+
+                  <div className="space-y-1.5">
                     <span className="text-[11px] text-[#9896a3]">Auto-follow camera on transit</span>
                     <div className="grid grid-cols-2 gap-1">
                       <button
@@ -496,24 +531,170 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   </div>
 
-                  <div className="space-y-1.5">
-                    <span className="text-[11px] text-[#9896a3]">Pixel art city (Beta)</span>
-                    <div className="grid grid-cols-2 gap-1">
-                      <button
-                        type="button"
-                        onClick={() => onUpdateSettings({ pixelArtRoads: false })}
-                        className={btnCls(!s.pixelArtRoads)}
-                      >
-                        Off
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onUpdateSettings({ pixelArtRoads: true })}
-                        className={btnCls(Boolean(s.pixelArtRoads))}
-                      >
-                        On
-                      </button>
+                  <div className="space-y-2 sm:col-span-2">
+                    <div className="space-y-1.5">
+                      <span className="text-[11px] text-[#9896a3]">Pixel art city (Beta)</span>
+                      <div className="grid grid-cols-2 gap-1 sm:w-60">
+                        <button
+                          type="button"
+                          onClick={() => onUpdateSettings({ pixelArtRoads: false })}
+                          className={btnCls(!s.pixelArtRoads)}
+                        >
+                          Off
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onUpdateSettings({ pixelArtRoads: true })}
+                          className={btnCls(Boolean(s.pixelArtRoads))}
+                        >
+                          On
+                        </button>
+                      </div>
                     </div>
+
+                    {/* Nested Beta Pixel City visual controls — gated by the master switch above */}
+                    {(() => {
+                      const betaOn = Boolean(s.pixelArtRoads);
+                      const lightingAoOn = s.pixelLightingAo !== false;
+                      const windowGlowOn = s.pixelWindowGlow !== false;
+                      const isAutoGrade = !s.pixelColorGradePreset || s.pixelColorGradePreset === 'auto';
+                      const cityDefaultGrade = pickDefaultCityColorGrade(state.city.seed);
+                      const gradePreset = isAutoGrade ? cityDefaultGrade : s.pixelColorGradePreset!;
+                      const gradeStrength = Math.max(0, Math.min(100, s.pixelColorGradeStrength ?? 35));
+                      return (
+                        <div
+                          aria-disabled={!betaOn}
+                          className={`ml-2 space-y-3 border-l-2 pl-3 py-1 transition-opacity ${
+                            betaOn
+                              ? 'border-[#4fb477]/50 opacity-100'
+                              : 'border-[#2d2d37] opacity-45 pointer-events-none select-none'
+                          }`}
+                        >
+                          {!betaOn && (
+                            <p className="text-[10px] text-[#7c7b88]">
+                              Turn Pixel art city (Beta) on to enable these visual controls.
+                            </p>
+                          )}
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <div className="space-y-1">
+                              <span className="text-[11px] text-[#9896a3]">
+                                Lighting &amp; AO
+                              </span>
+                              <div className="grid grid-cols-2 gap-1">
+                                <button
+                                  type="button"
+                                  disabled={!betaOn}
+                                  onClick={() => onUpdateSettings({ pixelLightingAo: false })}
+                                  className={btnCls(betaOn && !lightingAoOn)}
+                                >
+                                  Off
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={!betaOn}
+                                  onClick={() => onUpdateSettings({ pixelLightingAo: true })}
+                                  className={btnCls(betaOn && lightingAoOn)}
+                                >
+                                  On
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="space-y-1">
+                              <span className="text-[11px] text-[#9896a3]">
+                                Window glow
+                              </span>
+                              <div className="grid grid-cols-2 gap-1">
+                                <button
+                                  type="button"
+                                  disabled={!betaOn}
+                                  onClick={() => onUpdateSettings({ pixelWindowGlow: false })}
+                                  className={btnCls(betaOn && !windowGlowOn)}
+                                >
+                                  Off
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={!betaOn}
+                                  onClick={() => onUpdateSettings({ pixelWindowGlow: true })}
+                                  className={btnCls(betaOn && windowGlowOn)}
+                                >
+                                  On
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2">
+                                <span className="text-[11px] text-[#9896a3]">Color grade</span>
+                                {isAutoGrade ? (
+                                  <span className="text-[10px] text-[#6fa2d4]">
+                                    City default: {PIXEL_COLOR_GRADE_PRESETS[cityDefaultGrade].label}
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={!betaOn}
+                                    onClick={() => onUpdateSettings({ pixelColorGradePreset: 'auto' })}
+                                    className="text-[10px] text-[#8f96a8] hover:text-[#ecebe4] underline underline-offset-2"
+                                  >
+                                    Reset to {PIXEL_COLOR_GRADE_PRESETS[cityDefaultGrade].label}
+                                  </button>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                disabled
+                                title="Custom color grade editor coming later"
+                                className="px-2 py-0.5 text-[10px] border border-[#2d2d37] bg-[#141419] text-[#6d6c78] cursor-not-allowed"
+                              >
+                                Advanced (Soon)
+                              </button>
+                            </div>
+
+                            <div className="grid grid-cols-3 sm:grid-cols-6 gap-1">
+                              {PIXEL_COLOR_GRADE_LIST.map((preset) => (
+                                <button
+                                  key={preset.id}
+                                  type="button"
+                                  disabled={!betaOn}
+                                  onClick={() =>
+                                    onUpdateSettings({ pixelColorGradePreset: preset.id })
+                                  }
+                                  className={btnCls(betaOn && gradePreset === preset.id)}
+                                >
+                                  {preset.label}
+                                </button>
+                              ))}
+                            </div>
+
+                            <div className="flex items-center gap-2.5 pt-0.5">
+                              <span className="text-[10px] text-[#858492] shrink-0">Strength</span>
+                              <input
+                                type="range"
+                                min={0}
+                                max={100}
+                                step={5}
+                                disabled={!betaOn || gradePreset === 'off'}
+                                value={gradeStrength}
+                                onChange={(e) =>
+                                  onUpdateSettings({
+                                    pixelColorGradeStrength: Number(e.target.value),
+                                  })
+                                }
+                                className="w-full accent-[#4fb477] h-1.5 bg-[#202028] cursor-pointer disabled:cursor-not-allowed"
+                              />
+                              <span className="text-[10px] font-mono text-[#c9c8d1] w-8 text-right shrink-0">
+                                {gradePreset === 'off' ? '0%' : `${gradeStrength}%`}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   <div className="space-y-1.5 sm:col-span-2">
