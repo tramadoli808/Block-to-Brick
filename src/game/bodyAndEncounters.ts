@@ -16,6 +16,7 @@ import type {
   Tile,
 } from './types';
 
+import { recordDeath } from './legacy';
 import { canUseTurnAction, clamp, cloneGameState, pick, recordTurnAction, uid } from './utils';
 
 export function defaultBodyState(): BodyState {
@@ -29,8 +30,19 @@ export function defaultBodyState(): BodyState {
     fatigue: 8,
     proteinBoost: 0,
     creatineTurns: 0,
+    gearTurns: 0,
+    gearStack: 0,
+    gearSource: null,
     lastTrainedTurn: 0,
   };
+}
+
+export function getGearRiskLevel(body?: BodyState | null): 'none' | 'low' | 'elevated' | 'danger' {
+  const stack = body?.gearStack ?? 0;
+  if (stack <= 0) return 'none';
+  if (stack === 1) return 'low';
+  if (stack === 2) return 'elevated';
+  return 'danger';
 }
 
 export function getInjuryPenalties(injuries: InjuryRecord[]): {
@@ -71,9 +83,10 @@ export function getInjuryPenalties(injuries: InjuryRecord[]): {
 
 export function computeStrength(body: BodyState, injuries: InjuryRecord[] = []): number {
   const b = body ?? defaultBodyState();
-  const raw = b.chest * 0.22 + b.lats * 0.18 + b.arms * 0.2 + b.legs * 0.22 + b.core * 0.18;
+  const base = b.chest * 0.22 + b.lats * 0.18 + b.arms * 0.2 + b.legs * 0.22 + b.core * 0.18;
+  const gearBonus = (b.gearTurns ?? 0) > 0 ? Math.min(16, 10 + Math.max(0, (b.gearStack ?? 1) - 1) * 3) : 0;
   const pen = getInjuryPenalties(injuries);
-  return Math.round(clamp(raw - pen.strengthPenalty, 5, 100));
+  return Math.round(clamp(base + gearBonus - pen.strengthPenalty, 5, 100));
 }
 
 export function computeBodyFrame(body: BodyState): BodyFrame {
@@ -215,13 +228,16 @@ export function trainMuscleState(
   if (!next.prison && cost > 0) p.cash -= cost;
 
   const foodCost = isCali ? 4 : intensity === 'form' ? 6 : intensity === 'heavy' ? 10 : 14;
-  const fatigueGain = isCali ? 7 : intensity === 'form' ? 12 : intensity === 'heavy' ? 22 : 34;
+  const gearOn = (p.body.gearTurns ?? 0) > 0;
+  const rawFatigueGain = isCali ? 7 : intensity === 'form' ? 12 : intensity === 'heavy' ? 22 : 34;
+  const fatigueGain = gearOn ? Math.max(4, Math.round(rawFatigueGain * 0.65)) : rawFatigueGain;
   const lowTank = p.food < 35;
   const depleted = p.food < 20;
 
   let stim = isCali ? 1.9 : intensity === 'form' ? 2.6 : intensity === 'heavy' ? 4.4 : 6.8;
   if (p.body.proteinBoost > 0) stim *= 1.35;
   if (p.body.creatineTurns > 0) stim *= 1.25;
+  if (gearOn) stim *= 1.65;
   if (p.body.fatigue >= 65) stim *= 0.65;
 
   const activeInjSameArea = p.injuries.some(
@@ -461,6 +477,208 @@ export function bodyActionState(
   return { state: next, ok: true, msg: `Full PT cleared your ${worst.label}.` };
 }
 
+export const STEROID_SOURCE_SPEC: Record<
+  'locker' | 'plug',
+  {
+    label: string;
+    cost: number;
+    durationMonths: number;
+    hpCost: number;
+    stressGain: number;
+    heatGain: number;
+    dirtyVialChance: number;
+    baseOdChance: number;
+    stackOdStep: number;
+  }
+> = {
+  locker: {
+    label: 'Locker Deal Vial',
+    cost: 65,
+    durationMonths: 3,
+    hpCost: 8,
+    stressGain: 10,
+    heatGain: 0,
+    dirtyVialChance: 0.22,
+    baseOdChance: 0.08,
+    stackOdStep: 0.16,
+  },
+  plug: {
+    label: 'Plug Grade Gear',
+    cost: 120,
+    durationMonths: 5,
+    hpCost: 4,
+    stressGain: 6,
+    heatGain: 5,
+    dirtyVialChance: 0.07,
+    baseOdChance: 0.03,
+    stackOdStep: 0.11,
+  },
+};
+
+export function buyAndTakeSteroids(
+  prev: GameState,
+  source: 'locker' | 'plug',
+  rng: () => number = Math.random
+): { state: GameState; ok: boolean; msg: string; outcome?: 'boost' | 'dirty' | 'er' | 'fatal' } {
+  if (prev.prison) {
+    return { state: prev, ok: false, msg: 'No vials available inside County lockdown.' };
+  }
+  const spec = STEROID_SOURCE_SPEC[source];
+  const funds = source === 'locker' ? prev.player.cash : prev.player.cash + prev.player.bank;
+  if (funds < spec.cost) {
+    return {
+      state: prev,
+      ok: false,
+      msg: source === 'locker' ? `Need $${spec.cost} cash for the locker deal.` : `Need $${spec.cost} for plug gear.`,
+    };
+  }
+  if (!canUseTurnAction(prev, 'body:gear', 2)) {
+    return { state: prev, ok: false, msg: 'Already pinned twice this month — heart is racing.' };
+  }
+
+  const next = cloneGameState(prev);
+  recordTurnAction(next, 'body:gear');
+  const p = next.player;
+  if (!p.body) p.body = defaultBodyState();
+  const b = p.body;
+
+  if (source === 'locker') {
+    p.cash -= spec.cost;
+  } else if (p.cash >= spec.cost) {
+    p.cash -= spec.cost;
+  } else {
+    p.bank -= spec.cost;
+  }
+
+  const prevStack = b.gearStack ?? 0;
+  const newStack = Math.min(5, prevStack + 1);
+  b.gearStack = newStack;
+  b.gearSource = source;
+  b.gearTurns = Math.max(b.gearTurns ?? 0, spec.durationMonths) + (prevStack > 0 ? 1 : 0);
+
+  p.hp = clamp(p.hp - spec.hpCost, 1, p.maxHp);
+  p.stress = clamp(p.stress + spec.stressGain, 0, 100);
+  if (spec.heatGain > 0) p.heat = clamp(p.heat + spec.heatGain, 0, 100);
+
+  const odChance = Math.min(0.85, spec.baseOdChance + Math.max(0, newStack - 1) * spec.stackOdStep);
+  const rolledOd = rng() < odChance;
+
+  if (rolledOd) {
+    const fatalRisk = (newStack >= 3 && rng() < 0.36) || (p.hp <= 22 && rng() < 0.45);
+    if (fatalRisk) {
+      p.causeOfDeath = `Fatal cardiac arrest after stacking ${spec.label.toLowerCase()} (stack ${newStack}).`;
+      recordDeath(next);
+      next.feed.unshift({
+        id: uid('f'),
+        turn: next.turn,
+        month: next.month,
+        year: next.timeline_year,
+        category: 'conflict',
+        location: source === 'locker' ? 'Ironhouse Locker Room' : 'Mercy Clinic ER',
+        title: 'Fatal Cardiac Arrest (Gear Overdose)',
+        body: `Your heart gave out after pushing stack ${newStack} on ${spec.label.toLowerCase()}.`,
+        deltas: [{ label: 'FATAL OD', tone: 'heat' }],
+      });
+      return {
+        state: next,
+        ok: true,
+        outcome: 'fatal',
+        msg: 'Fatal cardiac arrest from steroid overdose.',
+      };
+    }
+
+    // Emergency room scare: heavy bill + HP crash + resets boost
+    const erBill = 220;
+    const paid = Math.min(p.cash, erBill);
+    p.cash -= paid;
+    const rem = erBill - paid;
+    if (rem > 0) {
+      if (p.bank >= rem) {
+        p.bank -= rem;
+      } else {
+        const left = rem - p.bank;
+        p.bank = 0;
+        p.loanDebt = (p.loanDebt ?? 0) + left;
+      }
+    }
+    p.hp = clamp(Math.min(p.hp, 20), 10, p.maxHp);
+    p.stress = clamp(p.stress + 18, 0, 100);
+    b.gearTurns = 0;
+    b.gearStack = Math.max(1, Math.floor(newStack / 2));
+    next.feed.unshift({
+      id: uid('f'),
+      turn: next.turn,
+      month: next.month,
+      year: next.timeline_year,
+      category: 'conflict',
+      location: 'Mercy Clinic ER',
+      title: 'Overdose Scare — Rushed to ER',
+      body: `Bad spike after ${spec.label.toLowerCase()} (stack ${newStack}). Doctors stabilized your heart and flushed the cycle.`,
+      deltas: [
+        { label: `-$${erBill} ER`, tone: 'neg' },
+        { label: `HP ${p.hp}`, tone: 'heat' },
+        { label: 'boost cleared', tone: 'neg' },
+      ],
+    });
+    return {
+      state: next,
+      ok: true,
+      outcome: 'er',
+      msg: `Overdose scare! ER bill $${erBill} — boost cleared, HP down to ${p.hp}.`,
+    };
+  }
+
+  const dirtyHit = rng() < spec.dirtyVialChance;
+  if (dirtyHit) {
+    const extraHp = source === 'locker' ? 9 : 5;
+    p.hp = clamp(p.hp - extraHp, 1, p.maxHp);
+    p.stress = clamp(p.stress + 8, 0, 100);
+    next.feed.unshift({
+      id: uid('f'),
+      turn: next.turn,
+      month: next.month,
+      year: next.timeline_year,
+      category: 'life',
+      location: source === 'locker' ? 'Ironhouse Locker Room' : 'Back-Alley Pickup',
+      title: `Sketchy Batch: ${spec.label}`,
+      body: `The vial stung like battery acid — still boosted for ${b.gearTurns}m, but your chest is tight.`,
+      deltas: [
+        { label: `-$${spec.cost}`, tone: 'neg' },
+        { label: `-${spec.hpCost + extraHp} HP`, tone: 'heat' },
+        { label: `gear ${b.gearTurns}m`, tone: 'gold' },
+      ],
+    });
+    return {
+      state: next,
+      ok: true,
+      outcome: 'dirty',
+      msg: `Dirty vial! Boosted ${b.gearTurns}m, but took -${spec.hpCost + extraHp} HP & +stress.`,
+    };
+  }
+
+  next.feed.unshift({
+    id: uid('f'),
+    turn: next.turn,
+    month: next.month,
+    year: next.timeline_year,
+    category: 'life',
+    location: source === 'locker' ? 'Ironhouse Locker Room' : 'Plug Meetup',
+    title: `${spec.label} Active (${b.gearTurns}m)`,
+    body: `Picked up shady gear (${source}). Strength, gym gains, and intimidation spiked — watch your stack (${newStack}) and heart.`,
+    deltas: [
+      { label: `-$${spec.cost}`, tone: 'neg' },
+      { label: `-${spec.hpCost} HP`, tone: 'neg' },
+      { label: `+gear ${b.gearTurns}m`, tone: 'gold' },
+    ],
+  });
+  return {
+    state: next,
+    ok: true,
+    outcome: 'boost',
+    msg: `${spec.label} active (${b.gearTurns}m · stack ${newStack}). Strength & gains boosted!`,
+  };
+}
+
 export function tickBodyRecovery(
   state: GameState,
   rng: () => number,
@@ -479,7 +697,10 @@ export function tickBodyRecovery(
     const queued = b.pending[m] ?? 0;
     if (queued > 0) {
       if (wellFed) {
-        const bonus = (b.proteinBoost > 0 ? 1.2 : 1) * (b.creatineTurns > 0 ? 1.15 : 1);
+        const bonus =
+          (b.proteinBoost > 0 ? 1.2 : 1) *
+          (b.creatineTurns > 0 ? 1.15 : 1) *
+          ((b.gearTurns ?? 0) > 0 ? 1.25 : 1);
         const gain = Number(Math.min(queued, queued * 0.75 * bonus).toFixed(1));
         b[m] = clamp(Number((b[m] + gain).toFixed(1)), 0, 100);
         b.pending[m] = Math.max(0, Number((queued - gain).toFixed(1)));
@@ -506,6 +727,40 @@ export function tickBodyRecovery(
   b.fatigue = clamp(b.fatigue - 24, 0, 100);
   if (b.proteinBoost > 0) b.proteinBoost -= 1;
   if (b.creatineTurns > 0) b.creatineTurns -= 1;
+
+  // Steroid monthly strain, duration decay & irritability flavor
+  if ((b.gearTurns ?? 0) > 0) {
+    b.gearTurns = Math.max(0, (b.gearTurns ?? 0) - 1);
+    const st = b.gearStack ?? 1;
+    const hpDrain = st >= 2 ? 5 : 3;
+    p.hp = clamp(p.hp - hpDrain, 1, p.maxHp);
+    p.stress = clamp(p.stress + (st >= 2 ? 7 : 4), 0, 100);
+    if (st >= 2 && rng() < 0.22) {
+      addFeed({
+        category: 'life',
+        location: 'Body Check',
+        title: 'Gear Side Effects',
+        body: `Your temper stayed short and heart pounded late at night on stack ${st}.`,
+        deltas: [
+          { label: `-${hpDrain} HP`, tone: 'neg' },
+          { label: 'short fuse', tone: 'gold' },
+        ],
+      });
+    }
+    if (b.gearTurns === 0) {
+      addFeed({
+        category: 'life',
+        location: 'Body Check',
+        title: 'Gear Boost Wore Off',
+        body: 'The timed steroid boost ended. Your frame keeps the muscle you built, and your heart gets a breather.',
+        deltas: [{ label: 'boost ended', tone: 'neutral' }],
+      });
+    }
+  } else if ((b.gearStack ?? 0) > 0) {
+    // Cool down stack safely once off-cycle
+    b.gearStack = Math.max(0, (b.gearStack ?? 0) - 1);
+    if (b.gearStack === 0) b.gearSource = null;
+  }
 
   // Injury healing or permanent wear if ignored
   const kept: InjuryRecord[] = [];

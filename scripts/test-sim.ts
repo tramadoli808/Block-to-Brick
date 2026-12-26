@@ -62,6 +62,12 @@ import {
   resolveEffectiveColorGrade,
 } from '../src/game/pixelCityFx';
 import {
+  buyAndTakeSteroids,
+  defaultBodyState,
+  tickBodyRecovery,
+} from '../src/game/bodyAndEncounters';
+import { getDynamicStatColors } from '../src/components/PixelStatIcons';
+import {
   BANNED_SLOP_WORDS,
   GEOGRAPHY_CITY_POOLS,
   SIMPLE_COLOR_HUE_FAMILIES,
@@ -2967,6 +2973,64 @@ test('31. Geography-matched US city names and district-anchored dynamic crew nam
   const vacuum = generateDistrictAnchoredGangName('Oak Ct Flats', used, createRng(99), 'vacuum');
   assert.ok(splinter.length >= 4 && !splinter.toLowerCase().includes('cinder'));
   assert.ok(vacuum.length >= 4 && !vacuum.toLowerCase().includes('foundry'));
+});
+
+test('32. Steroids boost strength/gains with strain & OD risk, and pixel stat colors match exact rules', () => {
+  // Dynamic stat color contract
+  const hpCrit = getDynamicStatColors('hp', 20, 100);
+  assert.equal(hpCrit.critical, true);
+  const hpStrain = getDynamicStatColors('hp', 80, 100, { gearStack: 2 });
+  assert.equal(hpStrain.barColor, '#e0457b');
+  assert.equal(getDynamicStatColors('heat', 20, 100).barColor, '#3b82f6');
+  assert.equal(getDynamicStatColors('heat', 50, 100).barColor, '#e04848');
+  assert.equal(getDynamicStatColors('stress', 10, 100).barColor, '#f2f2f0');
+  assert.equal(getDynamicStatColors('stress', 90, 100).iconColor, '#f2f2f0');
+  assert.equal(getDynamicStatColors('food', 30, 100).critical, true);
+
+  // Old-save body missing optional steroid fields stays safe
+  const s = createNewGameState(7711);
+  s.player.cash = 500;
+  s.player.bank = 500;
+  s.player.hp = 100;
+  s.player.maxHp = 100;
+  const legacyBody = { ...defaultBodyState() };
+  delete legacyBody.gearTurns;
+  delete legacyBody.gearStack;
+  delete legacyBody.gearSource;
+  s.player.body = legacyBody;
+  const baseStr = computeStrength(s.player.body, []);
+
+  // Safe locker deal boost (high rng roll avoids dirty/OD)
+  const r1 = buyAndTakeSteroids(s, 'locker', () => 0.99);
+  assert.equal(r1.ok, true);
+  assert.equal(r1.outcome, 'boost');
+  assert.ok((r1.state.player.body?.gearTurns ?? 0) >= 3);
+  assert.ok(computeStrength(r1.state.player.body!, []) >= baseStr + 10);
+  assert.equal(r1.state.player.hp, 92);
+
+  // Plug deal stacks and adds heat
+  const r2 = buyAndTakeSteroids(r1.state, 'plug', () => 0.99);
+  assert.equal(r2.ok, true);
+  assert.equal(r2.state.player.body?.gearStack, 2);
+  assert.ok(r2.state.player.heat > r1.state.player.heat);
+
+  // Forced ER overdose scare on next month clears active boost and charges ER bill
+  r2.state.turn += 1;
+  r2.state.turnActions = {};
+  const rOd = buyAndTakeSteroids(r2.state, 'locker', () => 0.01);
+  assert.equal(rOd.ok, true);
+  assert.ok(rOd.outcome === 'er' || rOd.outcome === 'fatal');
+  if (rOd.outcome === 'er') {
+    assert.equal(rOd.state.player.body?.gearTurns, 0);
+    assert.ok(rOd.state.player.hp <= 20);
+  }
+
+  // Monthly recovery tick decrements gearTurns and applies HP/stress strain
+  const beforeHp = r1.state.player.hp;
+  const beforeTurns = r1.state.player.body!.gearTurns!;
+  tickBodyRecovery(r1.state, () => 0.99, () => {});
+  assert.equal(r1.state.player.body!.gearTurns, beforeTurns - 1);
+  assert.ok(r1.state.player.hp < beforeHp);
 });
 
 console.log('\nAll simulation tests passed!');

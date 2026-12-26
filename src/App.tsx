@@ -5,6 +5,8 @@ import {
   Briefcase,
   Building2,
   Car,
+  ChevronDown,
+  ChevronUp,
   Crosshair,
   Dices,
   Dna,
@@ -15,6 +17,7 @@ import {
   Heart,
   Landmark,
   Map as MapIcon,
+  MapPin,
   Newspaper,
   Plus,
   RotateCcw,
@@ -38,6 +41,7 @@ import { CityRagModal } from './components/CityRagModal';
 import { DeathScreen } from './components/DeathScreen';
 import { GangCustomizerPanel } from './components/GangCustomizerPanel';
 import { IsoCityCanvas } from './components/IsoCityCanvas';
+import { PixelStatIcon, getDynamicStatColors } from './components/PixelStatIcons';
 import { OverlaysAndModals, type ConfirmDefectGangState } from './components/OverlaysAndModals';
 import { PixelPortrait } from './components/PixelPortrait';
 import { PrisonConsole } from './components/PrisonConsole';
@@ -90,17 +94,20 @@ import {
 } from './game/data';
 import {
   bodyActionState,
+  buyAndTakeSteroids,
   computeBodyFrame,
   computeStrength,
   createInjury,
   defaultBodyState,
   frameLabel,
   generateStreetEncounter,
+  getGearRiskLevel,
   getPerceptionBonus,
   introduceThroughNpc,
   MAX_GYM_SETS_PER_TURN,
   meetPersonAtVenue,
   resolveStreetEncounterState,
+  STEROID_SOURCE_SPEC,
   trainMuscleState,
   triggerStreetEncounterState,
 } from './game/bodyAndEncounters';
@@ -288,19 +295,25 @@ const Meter: React.FC<{
   max?: number;
   color: string;
   icon: React.ReactNode;
-}> = ({ label, value, max = 100, color, icon }) => {
+  flash?: boolean;
+}> = ({ label, value, max = 100, color, icon, flash = false }) => {
   const pct = clamp((value / max) * 100, 0, 100);
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-0.5">
       <div className="flex items-center justify-between gap-1 text-[9px] leading-none sm:text-[10px]">
-        <span className="inline-flex items-center gap-0.5 text-[#9896a3] truncate">
+        <span className={`inline-flex items-center gap-1 truncate ${flash ? 'text-[#ff5967]' : 'text-[#9896a3]'}`}>
           {icon}
           <span className="hidden sm:inline">{label}</span>
         </span>
-        <span className="text-[#ecebe4] tabular-nums">{Math.round(value)}</span>
+        <span className={`tabular-nums ${flash ? 'font-semibold text-[#ff5967] animate-pulse' : 'text-[#ecebe4]'}`}>
+          {Math.round(value)}
+        </span>
       </div>
-      <div className="h-1.5 w-full bg-[#18181f]">
-        <div className="h-full transition-[width] duration-200" style={{ width: `${pct}%`, backgroundColor: color }} />
+      <div className="h-2 w-full border border-[#262632] bg-[#0e0e13]">
+        <div
+          className={`h-full transition-[width,background-color] duration-200 ${flash ? 'animate-pulse' : ''}`}
+          style={{ width: `${pct}%`, backgroundColor: color }}
+        />
       </div>
     </div>
   );
@@ -335,6 +348,8 @@ export default function App() {
   const [feedSubTab, setFeedSubTab] = useState<FeedSubTab>('life');
   const [selfSubTab, setSelfSubTab] = useState<SelfSubTab>('profile');
   const [selectedTileId, setSelectedTileId] = useState<string | null>(() => state.player.homeTileId || getFallbackHomeTileId(state));
+  const [mobileTileExpanded, setMobileTileExpanded] = useState(false);
+  const [mobileLandmarksOpen, setMobileLandmarksOpen] = useState(false);
   const [selectedNpcId, setSelectedNpcId] = useState<string | null>(null);
   const [feedFilter, setFeedFilter] = useState<'all' | FeedCategory>('all');
   const [peopleFilter, setPeopleFilter] = useState<'all' | NpcGroup | 'prison'>('all');
@@ -1134,6 +1149,13 @@ export default function App() {
     setState(res.state);
     setToast(res.msg);
     playSfx(res.ok ? 'coin' : 'click', state.settings.muted);
+  };
+
+  const handleSteroidDeal = (source: 'locker' | 'plug') => {
+    const res = buyAndTakeSteroids(state, source);
+    setState(res.state);
+    setToast(res.msg);
+    playSfx(res.outcome === 'er' || res.outcome === 'fatal' ? 'hit' : res.ok ? 'milestone' : 'click', state.settings.muted);
   };
 
   const handleTriggerEncounter = () => {
@@ -2169,15 +2191,90 @@ export default function App() {
       selectedTile.price > 0 &&
       selectedTile.owner !== 'city';
 
+    // Mobile collapsed slim bar: ~48px tall so nearly the whole map stays visible
+    if (floating && !mobileTileExpanded) {
+      const subLabel = selectedTile.bridgeOverWater
+        ? 'Bridge'
+        : selectedTile.isWater
+          ? 'Waterway'
+          : selectedTile.isRoad
+            ? `${selectedTile.roadType ?? 'street'} road`
+            : district?.name ?? ZONE_META[selectedTile.zone].label;
+      return (
+        <div className="absolute right-2 bottom-2 left-2 z-20 flex items-center gap-1.5 border border-[#262632] bg-[#111115]/95 px-2.5 py-2 backdrop-blur-sm lg:hidden">
+          <button
+            type="button"
+            onClick={() => {
+              setMobileLandmarksOpen(false);
+              setMobileTileExpanded(true);
+            }}
+            className="min-w-0 flex-1 text-left"
+          >
+            <div className="flex items-center gap-1.5">
+              <span className="truncate text-xs font-semibold text-[#ecebe4]">{selectedTile.label}</span>
+              {tGang ? (
+                <span className="shrink-0 text-[9px] font-semibold" style={{ color: tGang.color }}>
+                  {tGang.tag}
+                </span>
+              ) : isOwned ? (
+                <span className="shrink-0 text-[9px] font-semibold text-[#4fb477]">L{selectedTile.upgradeLevel}</span>
+              ) : null}
+            </div>
+            <div className="truncate text-[10px] text-[#9896a3] tabular-nums">
+              {subLabel}
+              {canBuy ? ` · $${selectedTile.price}` : ''}
+            </div>
+          </button>
+
+          {!state.prison && (
+            <button
+              type="button"
+              disabled={isHere || isMoving || !selectedTile.isWalkable || Boolean(state.pendingAmbush)}
+              onClick={() => handleTravelTo(selectedTile)}
+              className={`h-8 shrink-0 border px-2.5 text-[10px] font-semibold whitespace-nowrap ${
+                isHere || !selectedTile.isWalkable
+                  ? 'border-[#262632] bg-[#0a0a0c] text-[#6c6a76]'
+                  : 'border-[#d8d4c8] bg-[#d8d4c8] text-[#0a0a0c] active:bg-[#ecebe4] disabled:opacity-50'
+              }`}
+            >
+              {!selectedTile.isWalkable ? 'Water' : isHere ? 'Here' : isMoving ? '…' : 'Go'}
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              setMobileLandmarksOpen(false);
+              setMobileTileExpanded(true);
+            }}
+            aria-label="Expand block options"
+            className="flex h-8 shrink-0 items-center gap-0.5 border border-[#262632] bg-[#18181f] px-2 text-[10px] font-medium text-[#d8d4c8]"
+          >
+            <ChevronUp className="h-3.5 w-3.5" />
+            <span>More</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSelectedTileId(null)}
+            aria-label="Close block bar"
+            className="flex h-8 w-8 shrink-0 items-center justify-center border border-[#262632] bg-[#0a0a0c] text-[#9896a3]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      );
+    }
+
     return (
       <div
         className={
           floating
-            ? 'absolute right-2.5 bottom-2.5 left-2.5 z-20 border border-[#262632] bg-[#111115]/96 p-3 lg:hidden'
+            ? 'absolute right-2 bottom-2 left-2 z-20 max-h-[46vh] overflow-y-auto border border-[#262632] bg-[#111115]/96 px-3 pt-2.5 pb-3 backdrop-blur-sm lg:hidden'
             : 'flex flex-col gap-3 p-4'
         }
       >
-        <div className="flex items-start justify-between gap-2">
+        <div className={`flex items-start justify-between gap-2 ${floating ? 'sticky -top-2.5 z-10 -mx-3 -mt-2.5 mb-1 border-b border-[#262632] bg-[#111115]/98 px-3 py-2' : ''}`}>
           <div className="min-w-0">
             <h3 className="truncate text-sm font-semibold text-[#ecebe4]">{selectedTile.label}</h3>
             <p className="mt-0.5 text-[10px] text-[#9896a3] tabular-nums">
@@ -2196,17 +2293,44 @@ export default function App() {
                 ? ` · ${selectedTile.lotWidth}×${selectedTile.lotHeight} lot`
                 : ''}
             </p>
-            <p className="mt-0.5 truncate font-mono text-[9px] text-[#5c5a66]">{selectedTile.assetKey}</p>
+            {!floating && (
+              <p className="mt-0.5 truncate font-mono text-[9px] text-[#5c5a66]">{selectedTile.assetKey}</p>
+            )}
           </div>
-          {tGang ? (
-            <span className="shrink-0 text-[10px] font-semibold" style={{ color: tGang.color }}>
-              {tGang.name}
-            </span>
-          ) : isOwned ? (
-            <span className="shrink-0 text-[10px] font-semibold text-[#4fb477]">Owned L{selectedTile.upgradeLevel}</span>
-          ) : selectedTile.id === state.player.rentedTileId ? (
-            <span className="shrink-0 text-[10px] font-semibold text-[#6fa2d4]">Leased</span>
-          ) : null}
+          <div className="flex shrink-0 items-center gap-1.5">
+            {tGang ? (
+              <span className="text-[10px] font-semibold" style={{ color: tGang.color }}>
+                {tGang.name}
+              </span>
+            ) : isOwned ? (
+              <span className="text-[10px] font-semibold text-[#4fb477]">Owned L{selectedTile.upgradeLevel}</span>
+            ) : selectedTile.id === state.player.rentedTileId ? (
+              <span className="text-[10px] font-semibold text-[#6fa2d4]">Leased</span>
+            ) : null}
+            {floating && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setMobileTileExpanded(false)}
+                  aria-label="Collapse block options"
+                  className="flex h-7 w-7 items-center justify-center border border-[#262632] bg-[#18181f] text-[#d8d4c8]"
+                >
+                  <ChevronDown className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileTileExpanded(false);
+                    setSelectedTileId(null);
+                  }}
+                  aria-label="Close block options"
+                  className="flex h-7 w-7 items-center justify-center border border-[#262632] bg-[#0a0a0c] text-[#9896a3]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </>
+            )}
+          </div>
         </div>
 
         <div className="mt-2 grid grid-cols-2 gap-1.5">
@@ -3159,12 +3283,58 @@ export default function App() {
           </div>
 
           <div className="grid w-full grid-cols-6 gap-2 lg:max-w-xl">
-            <Meter label="HP" value={state.player.hp} max={state.player.maxHp} color="#b23a3a" icon={<Heart className="h-2.5 w-2.5 text-[#b23a3a]" />} />
-            <Meter label="Food" value={state.player.food} color="#d8d4c8" icon={<Utensils className="h-2.5 w-2.5 text-[#d8d4c8]" />} />
-            <Meter label="Clout" value={state.player.clout} max={260} color="#2e8b57" icon={<Sparkles className="h-2.5 w-2.5 text-[#4fb477]" />} />
-            <Meter label="Heat" value={state.player.heat} color="#7c5cbf" icon={<Flame className="h-2.5 w-2.5 text-[#a385e0]" />} />
-            <Meter label="Stress" value={state.player.stress} color="#c8963e" icon={<Zap className="h-2.5 w-2.5 text-[#c8963e]" />} />
-            <Meter label="Fresh" value={state.player.fresh} color="#4a7ba7" icon={<Scissors className="h-2.5 w-2.5 text-[#6fa2d4]" />} />
+            {(() => {
+              const gearStack = state.player.body?.gearStack ?? 0;
+              const hpCol = getDynamicStatColors('hp', state.player.hp, state.player.maxHp, { gearStack });
+              const foodCol = getDynamicStatColors('food', state.player.food, 100);
+              const cloutCol = getDynamicStatColors('clout', state.player.clout, 260);
+              const heatCol = getDynamicStatColors('heat', state.player.heat, 100);
+              const stressCol = getDynamicStatColors('stress', state.player.stress, 100);
+              const freshCol = getDynamicStatColors('fresh', state.player.fresh, 100);
+              return (
+                <>
+                  <Meter
+                    label="HP"
+                    value={state.player.hp}
+                    max={state.player.maxHp}
+                    color={hpCol.barColor}
+                    flash={hpCol.critical}
+                    icon={<PixelStatIcon id="hp" color={hpCol.iconColor} size={13} flash={hpCol.critical} />}
+                  />
+                  <Meter
+                    label="Food"
+                    value={state.player.food}
+                    color={foodCol.barColor}
+                    icon={<PixelStatIcon id="food" color={foodCol.iconColor} size={13} />}
+                  />
+                  <Meter
+                    label="Clout"
+                    value={state.player.clout}
+                    max={260}
+                    color={cloutCol.barColor}
+                    icon={<PixelStatIcon id="clout" color={cloutCol.iconColor} size={13} />}
+                  />
+                  <Meter
+                    label="Heat"
+                    value={state.player.heat}
+                    color={heatCol.barColor}
+                    icon={<PixelStatIcon id="heat" size={13} />}
+                  />
+                  <Meter
+                    label="Stress"
+                    value={state.player.stress}
+                    color={stressCol.barColor}
+                    icon={<PixelStatIcon id="stress" color={stressCol.iconColor} size={13} />}
+                  />
+                  <Meter
+                    label="Fresh"
+                    value={state.player.fresh}
+                    color={freshCol.barColor}
+                    icon={<PixelStatIcon id="fresh" color={freshCol.iconColor} size={13} />}
+                  />
+                </>
+              );
+            })()}
           </div>
         </div>
 
@@ -3528,7 +3698,63 @@ export default function App() {
                 </div>
               )}
 
-              {!state.pendingAmbush && renderTileInspector(true)}
+              {!state.pendingAmbush && !mobileTileExpanded && !mobileLandmarksOpen && (
+                <button
+                  type="button"
+                  onClick={() => setMobileLandmarksOpen(true)}
+                  aria-label="Open city landmarks"
+                  className={`absolute left-2 z-20 flex h-8 items-center gap-1.5 border border-[#262632] bg-[#111115]/95 px-2.5 text-[10px] font-semibold text-[#ecebe4] backdrop-blur-sm lg:hidden ${
+                    selectedTile ? 'bottom-[68px]' : 'bottom-2'
+                  }`}
+                >
+                  <MapPin className="h-3.5 w-3.5 text-[#c8963e]" />
+                  <span>Landmarks</span>
+                  <span className="text-[9px] text-[#9896a3] tabular-nums">{state.pois.length}</span>
+                </button>
+              )}
+
+              {!state.pendingAmbush && mobileLandmarksOpen && (
+                <div className="absolute right-2 bottom-2 left-2 z-30 flex max-h-[46vh] flex-col border border-[#262632] bg-[#111115]/96 backdrop-blur-sm lg:hidden">
+                  <div className="flex items-center justify-between gap-2 border-b border-[#262632] px-3 py-2">
+                    <div className="flex items-center gap-1.5">
+                      <MapPin className="h-3.5 w-3.5 text-[#c8963e]" />
+                      <span className="text-xs font-semibold text-[#ecebe4]">City Landmarks</span>
+                      <span className="text-[10px] text-[#6c6a76] tabular-nums">{state.pois.length} POIs</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setMobileLandmarksOpen(false)}
+                      aria-label="Close city landmarks"
+                      className="flex h-7 w-7 items-center justify-center border border-[#262632] bg-[#0a0a0c] text-[#9896a3]"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5 overflow-y-auto p-2.5 text-[10px]">
+                    {state.pois.map((poi) => (
+                      <button
+                        key={poi.id}
+                        type="button"
+                        onClick={() => {
+                          jumpToTile(poi.col, poi.row);
+                          setMobileLandmarksOpen(false);
+                          setMobileTileExpanded(false);
+                          playSfx('click', state.settings.muted);
+                        }}
+                        className={`h-9 truncate border px-2 text-left ${
+                          selectedTileId === poi.tileId
+                            ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]'
+                            : 'border-[#262632] bg-[#0a0a0c] text-[#d8d4c8]'
+                        }`}
+                      >
+                        {poi.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {!state.pendingAmbush && !mobileLandmarksOpen && renderTileInspector(true)}
             </div>
 
             <aside className="hidden h-full flex-col overflow-y-auto border-l border-[#262632] bg-[#111115] lg:flex">
@@ -4560,12 +4786,26 @@ export default function App() {
                               Food below 38% — hypertrophy gains are blocked until you eat or meal prep.
                             </div>
                           )}
-                          {(b.proteinBoost > 0 || b.creatineTurns > 0) && (
-                            <div className="mt-2 flex flex-wrap gap-2 text-[10px]">
-                              {b.proteinBoost > 0 && <span className="text-[#4fb477]">Protein Active ({b.proteinBoost}m)</span>}
-                              {b.creatineTurns > 0 && <span className="text-[#6fa2d4]">Creatine Loaded ({b.creatineTurns}m)</span>}
-                            </div>
-                          )}
+                          {(b.proteinBoost > 0 || b.creatineTurns > 0 || (b.gearTurns ?? 0) > 0 || (b.gearStack ?? 0) > 0) && (() => {
+                            const risk = getGearRiskLevel(b);
+                            return (
+                              <div className="mt-2 flex flex-wrap items-center gap-2 text-[10px]">
+                                {b.proteinBoost > 0 && <span className="text-[#4fb477]">Protein Active ({b.proteinBoost}m)</span>}
+                                {b.creatineTurns > 0 && <span className="text-[#6fa2d4]">Creatine Loaded ({b.creatineTurns}m)</span>}
+                                {(b.gearTurns ?? 0) > 0 && (
+                                  <span className="inline-flex items-center gap-1 font-semibold text-[#e0457b]">
+                                    <PixelStatIcon id="gear" color="#e0457b" size={12} />
+                                    Gear Boost ({b.gearTurns}m · Stack {b.gearStack ?? 1} · {risk.toUpperCase()} OD)
+                                  </span>
+                                )}
+                                {(b.gearTurns ?? 0) === 0 && (b.gearStack ?? 0) > 0 && (
+                                  <span className="text-[#c8963e]">
+                                    Heart Strain Cooling (Stack {b.gearStack})
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </section>
 
                         <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
@@ -4684,6 +4924,25 @@ export default function App() {
                                   Full Meal Prep ($45){!canMealPrep && ' · Done'}
                                 </div>
                                 <div className="text-[10px] text-[#9896a3]">100 food · 3m protein boost · -6 stress</div>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!canUseTurnAction(state, 'body:gear', 2)}
+                                onClick={() => handleSteroidDeal('locker')}
+                                className="col-span-2 border border-[#b23a3a]/70 bg-[#1d1115] p-2.5 text-left hover:border-[#e0457b] disabled:opacity-40"
+                              >
+                                <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[#f2a6ba]">
+                                  <span className="inline-flex items-center gap-1.5">
+                                    <PixelStatIcon id="gear" color="#e0457b" size={12} />
+                                    Locker Deal Vial (${STEROID_SOURCE_SPEC.locker.cost})
+                                  </span>
+                                  <span className="text-[10px] text-[#d6a754] tabular-nums">
+                                    Stack {b.gearStack ?? 0} · {getGearRiskLevel(b) === 'none' ? 'Shady' : `${getGearRiskLevel(b).toUpperCase()} OD`}
+                                  </span>
+                                </div>
+                                <div className="mt-0.5 text-[10px] text-[#c995a3]">
+                                  +STR &amp; 1.65× gains ({STEROID_SOURCE_SPEC.locker.durationMonths}m) · -8 HP, +10 stress · dirty vial / OD risk
+                                </div>
                               </button>
                             </div>
                           </section>
@@ -5054,6 +5313,25 @@ export default function App() {
                                         );
                                       })}
                                     </div>
+                                    <button
+                                      type="button"
+                                      disabled={!canUseTurnAction(state, 'body:gear', 2)}
+                                      onClick={() => handleSteroidDeal('plug')}
+                                      className="flex w-full items-center justify-between gap-2 border border-[#c8963e]/60 bg-[#1a1410] px-2.5 py-2 text-left hover:border-[#e5b84b] disabled:opacity-40"
+                                    >
+                                      <div>
+                                        <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#e5be73]">
+                                          <PixelStatIcon id="gear" color="#e5be73" size={12} />
+                                          Plug Grade Gear (${STEROID_SOURCE_SPEC.plug.cost})
+                                        </div>
+                                        <div className="text-[10px] text-[#9896a3]">
+                                          Cleaner {STEROID_SOURCE_SPEC.plug.durationMonths}m boost · -4 HP, +6 stress, +5 heat · lower OD risk
+                                        </div>
+                                      </div>
+                                      <span className="shrink-0 text-[10px] font-semibold text-[#d6a754] tabular-nums">
+                                        Stack {state.player.body?.gearStack ?? 0}
+                                      </span>
+                                    </button>
                                     <p className="text-[10px] text-[#6c6a76]">
                                       Re-up wholesale at Alley Plug &amp; Stash on the Map. Heavy flipping can pull homies or family into spirals.
                                     </p>

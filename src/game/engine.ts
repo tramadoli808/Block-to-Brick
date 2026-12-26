@@ -1254,6 +1254,11 @@ export function executeLifeActivity(prev: GameState, act: LifeActivityId): GameS
         }
         p.injuries = p.injuries.filter((i) => i.monthsLeft > 0 || i.permanent);
       }
+      if (p.body && (p.body.gearStack ?? 0) > 0) {
+        p.body.gearStack = Math.max(0, (p.body.gearStack ?? 0) - 1);
+        if (p.body.gearStack === 0) p.body.gearSource = null;
+        cleared.push('heart strain eased');
+      }
       title = 'Full Mercy Clinic Checkup';
       body =
         cleared.length > 0

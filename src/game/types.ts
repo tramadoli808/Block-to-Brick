@@ -113,6 +113,9 @@ export interface BodyState {
   fatigue: number; // 0..100
   proteinBoost: number; // remaining turns
   creatineTurns: number; // remaining turns
+  gearTurns?: number; // remaining months of steroid boost
+  gearStack?: number; // consecutive/stacked dose count for OD & strain risk
+  gearSource?: 'locker' | 'plug' | null;
   lastTrainedTurn: number;
 }
 
