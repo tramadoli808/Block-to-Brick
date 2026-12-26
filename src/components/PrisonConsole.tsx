@@ -167,6 +167,8 @@ export const PrisonConsole: React.FC<PrisonConsoleProps> = ({
             age={p.ageYears}
             inPrison
             solitary={inSolitary}
+            stress={p.stress}
+            lowHp={p.hp <= Math.max(25, p.maxHp * 0.3)}
             size={68}
             seed={p.name}
           />
@@ -300,6 +302,9 @@ export const PrisonConsole: React.FC<PrisonConsoleProps> = ({
                       scars={n.scars}
                       bruises={n.bruises}
                       inPrison
+                      traits={n.traits}
+                      grudge={n.grudge}
+                      lowHp={n.hp <= 30}
                       size={38}
                       seed={n.name}
                     />

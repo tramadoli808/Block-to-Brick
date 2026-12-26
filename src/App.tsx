@@ -3544,6 +3544,9 @@ export default function App() {
                                   outfitStyle={speaker.outfitStyle}
                                   gangAccessory={speaker.gangAccessory}
                                   scars={speaker.scars}
+                                  traits={speaker.traits}
+                                  grudge={speaker.grudge}
+                                  lowHp={speaker.hp <= 30}
                                   dead={!speaker.alive}
                                   inPrison={speaker.inPrison}
                                   size={36}
@@ -3903,6 +3906,9 @@ export default function App() {
                           inPrison={npc.inPrison}
                           suit={npc.suit}
                           glasses={npc.glasses}
+                          traits={npc.traits}
+                          grudge={npc.grudge}
+                          lowHp={npc.hp <= 30}
                           dead={!npc.alive}
                           size={48}
                           seed={npc.id}
@@ -4007,6 +4013,9 @@ export default function App() {
                           inPrison={selectedNpc.inPrison}
                           suit={selectedNpc.suit}
                           glasses={selectedNpc.glasses}
+                          traits={selectedNpc.traits}
+                          grudge={selectedNpc.grudge}
+                          lowHp={selectedNpc.hp <= 30}
                           dead={!selectedNpc.alive}
                           size={64}
                           seed={selectedNpc.id}
@@ -4325,6 +4334,8 @@ export default function App() {
                             age={state.player.ageYears}
                             suit={Boolean(playerJob?.suit)}
                             glasses={state.player.glasses || Boolean(playerJob?.glasses)}
+                            stress={state.player.stress}
+                            lowHp={state.player.hp <= Math.max(25, state.player.maxHp * 0.3)}
                             size={92}
                             seed={state.player.name}
                           />

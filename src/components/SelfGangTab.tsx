@@ -789,6 +789,9 @@ export const SelfGangTab: React.FC<SelfGangTabProps> = ({
                   bruises={m.bruises}
                   age={m.age}
                   inPrison={m.inPrison}
+                  traits={m.traits}
+                  grudge={m.grudge}
+                  lowHp={m.hp <= 30}
                   size={42}
                   seed={m.id}
                 />

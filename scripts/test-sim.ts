@@ -68,6 +68,11 @@ import {
 } from '../src/game/bodyAndEncounters';
 import { getDynamicStatColors } from '../src/components/PixelStatIcons';
 import {
+  IRIS_PALETTES,
+  deriveLipColors,
+  resolvePortraitTraits,
+} from '../src/components/PixelPortrait';
+import {
   BANNED_SLOP_WORDS,
   GEOGRAPHY_CITY_POOLS,
   SIMPLE_COLOR_HUE_FAMILIES,
@@ -3031,6 +3036,48 @@ test('32. Steroids boost strength/gains with strain & OD risk, and pixel stat co
   tickBodyRecovery(r1.state, () => 0.99, () => {});
   assert.equal(r1.state.player.body!.gearTurns, beforeTurns - 1);
   assert.ok(r1.state.player.hp < beforeHp);
+});
+
+test('33. Pixel portrait traits produce deterministic eye colors, mood cues, and skin-matched lips', () => {
+  assert.equal(IRIS_PALETTES.length, 6);
+  const a1 = resolvePortraitTraits({ seed: 'npc_alpha', gender: 'man' });
+  const a2 = resolvePortraitTraits({ seed: 'npc_alpha', gender: 'man' });
+  assert.deepEqual(a1, a2);
+
+  // Across a varied sample of seeds, multiple iris tones and expressions appear
+  const seenIris = new Set<string>();
+  const seenEyes = new Set<string>();
+  const seenBrows = new Set<string>();
+  const seenMouths = new Set<string>();
+  for (let i = 0; i < 120; i++) {
+    const r = resolvePortraitTraits({ seed: `char_${i}`, gender: i % 2 === 0 ? 'man' : 'woman' });
+    seenIris.add(r.iris.id);
+    seenEyes.add(r.eyeExpr);
+    seenBrows.add(r.browStyle);
+    seenMouths.add(r.mouthExpr);
+  }
+  assert.ok(seenIris.size >= 4);
+  assert.ok(seenEyes.size >= 4);
+  assert.ok(seenBrows.size >= 4);
+  assert.ok(seenMouths.size >= 4);
+
+  // Live mood overrides respond accurately to stress, blood grudge, and traits
+  assert.equal(resolvePortraitTraits({ seed: 'p1', stress: 80 }).eyeExpr, 'weary');
+  assert.equal(resolvePortraitTraits({ seed: 'p1', solitary: true }).eyeExpr, 'weary');
+  const bloodNpc = resolvePortraitTraits({ seed: 'p1', grudge: 'blood' });
+  assert.equal(bloodNpc.eyeExpr, 'sharp');
+  assert.equal(bloodNpc.browStyle, 'angled_stern');
+  assert.equal(bloodNpc.mouthExpr, 'tense');
+  const greedyNpc = resolvePortraitTraits({ seed: 'p1', traits: ['greedy'] });
+  assert.equal(greedyNpc.eyeExpr, 'focused');
+  assert.equal(greedyNpc.mouthExpr, 'smirk');
+
+  // Skin-matched lips adapt between light and deep skin tones
+  const lightLip = deriveLipColors('#e6c2a8', 'woman', false);
+  const deepLip = deriveLipColors('#4f3122', 'woman', false);
+  assert.notEqual(lightLip.base, deepLip.base);
+  const deadLip = deriveLipColors('#e6c2a8', 'woman', true);
+  assert.equal(deadLip.base, '#4d4b52');
 });
 
 console.log('\nAll simulation tests passed!');

@@ -179,6 +179,9 @@ export const OverlaysAndModals: React.FC<OverlaysAndModalsProps> = ({
                       shirtColor={sp.shirtColor}
                       outfitStyle={sp.outfitStyle}
                       gangAccessory={sp.gangAccessory}
+                      traits={sp.traits}
+                      grudge={sp.grudge}
+                      lowHp={sp.hp <= 30}
                       size={56}
                       seed={sp.id}
                     />
@@ -226,6 +229,7 @@ export const OverlaysAndModals: React.FC<OverlaysAndModalsProps> = ({
                 hairStyle={state.pendingEncounter.speakerHair}
                 hairColor={state.pendingEncounter.speakerHairColor}
                 bandanaColor={state.pendingEncounter.speakerBandana ?? null}
+                mood={state.pendingEncounter.speakerBandana ? 'sharp' : undefined}
                 size={60}
                 seed={state.pendingEncounter.id}
               />
@@ -421,6 +425,9 @@ export const OverlaysAndModals: React.FC<OverlaysAndModalsProps> = ({
                     shirtColor={speaker.shirtColor}
                     outfitStyle={speaker.outfitStyle}
                     gangAccessory={speaker.gangAccessory}
+                    traits={speaker.traits}
+                    grudge={speaker.grudge}
+                    lowHp={speaker.hp <= 30}
                     size={54}
                     seed={speaker.id}
                   />

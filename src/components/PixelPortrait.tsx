@@ -1,6 +1,14 @@
 import React, { useEffect, useRef } from 'react';
 import { getHairColorEntry } from '../game/data';
-import type { FacialHair, GangAccessory, Gender, HairStyle, OutfitStyle } from '../game/types';
+import type {
+  FacialHair,
+  GangAccessory,
+  Gender,
+  GrudgeTag,
+  HairStyle,
+  NpcTrait,
+  OutfitStyle,
+} from '../game/types';
 
 function hashStr(str: string): number {
   let h = 2166136261;
@@ -72,6 +80,133 @@ function lerpHex(a: string, b: string, t: number): string {
   return rgbToHex(r1 + (r2 - r1) * ct, g1 + (g2 - g1) * ct, b1 + (b2 - b1) * ct);
 }
 
+export type EyeExpression = 'steady' | 'focused' | 'sharp' | 'wide' | 'weary';
+export type BrowStyle = 'flat' | 'arched' | 'angled_stern' | 'thick_steady' | 'raised_skeptic';
+export type MouthExpression = 'calm' | 'firm_set' | 'smirk' | 'slight_smile' | 'tense';
+export type IrisToneId = 'espresso' | 'warm_brown' | 'hazel' | 'amber' | 'steel_blue' | 'moss_green';
+
+export interface IrisPalette {
+  id: IrisToneId;
+  iris: string;
+  irisHi: string;
+  pupil: string;
+}
+
+export const IRIS_PALETTES: IrisPalette[] = [
+  { id: 'espresso', iris: '#2c1d16', irisHi: '#4a3226', pupil: '#0f0c0b' },
+  { id: 'warm_brown', iris: '#523420', irisHi: '#744c30', pupil: '#120d0b' },
+  { id: 'hazel', iris: '#604e27', irisHi: '#85703b', pupil: '#12100b' },
+  { id: 'amber', iris: '#704b20', irisHi: '#96682f', pupil: '#14100b' },
+  { id: 'steel_blue', iris: '#3c5a70', irisHi: '#5e84a0', pupil: '#0f1318' },
+  { id: 'moss_green', iris: '#3d5c45', irisHi: '#5b8563', pupil: '#0f1410' },
+];
+
+const IRIS_WEIGHTS: Array<{ id: IrisToneId; threshold: number }> = [
+  { id: 'espresso', threshold: 32 },
+  { id: 'warm_brown', threshold: 60 },
+  { id: 'hazel', threshold: 76 },
+  { id: 'amber', threshold: 85 },
+  { id: 'steel_blue', threshold: 93 },
+  { id: 'moss_green', threshold: 100 },
+];
+
+const BASE_EYE_EXPRS: EyeExpression[] = ['steady', 'focused', 'sharp', 'steady', 'wide', 'focused'];
+const BASE_BROWS: BrowStyle[] = ['flat', 'arched', 'angled_stern', 'thick_steady', 'raised_skeptic'];
+const BASE_MOUTHS: MouthExpression[] = ['calm', 'firm_set', 'smirk', 'slight_smile', 'calm', 'tense'];
+
+export function resolvePortraitTraits(opts: {
+  seed: string;
+  age?: number;
+  gender?: Gender;
+  traits?: NpcTrait[];
+  grudge?: GrudgeTag;
+  stress?: number;
+  lowHp?: boolean;
+  solitary?: boolean;
+  mood?: EyeExpression;
+}): {
+  iris: IrisPalette;
+  gaze: -1 | 0 | 1;
+  eyeExpr: EyeExpression;
+  browStyle: BrowStyle;
+  mouthExpr: MouthExpression;
+} {
+  const {
+    seed,
+    age = 20,
+    gender = 'man',
+    traits,
+    grudge,
+    stress = 0,
+    lowHp = false,
+    solitary = false,
+    mood,
+  } = opts;
+
+  const hIris = hashStr(`${seed}:iris`) % 100;
+  const irisEntry = IRIS_WEIGHTS.find((w) => hIris < w.threshold) ?? IRIS_WEIGHTS[0];
+  const iris = IRIS_PALETTES.find((p) => p.id === irisEntry.id) ?? IRIS_PALETTES[0];
+
+  const hExpr = hashStr(`${seed}:expr`);
+  const gazeRoll = hExpr % 5;
+  const gaze: -1 | 0 | 1 = gazeRoll === 0 ? -1 : gazeRoll === 4 ? 1 : 0;
+
+  let eyeExpr: EyeExpression = BASE_EYE_EXPRS[(hExpr >>> 3) % BASE_EYE_EXPRS.length];
+  let browStyle: BrowStyle = BASE_BROWS[(hExpr >>> 7) % BASE_BROWS.length];
+  if (gender === 'woman' && browStyle === 'thick_steady') {
+    browStyle = 'arched';
+  }
+  let mouthExpr: MouthExpression = BASE_MOUTHS[(hExpr >>> 11) % BASE_MOUTHS.length];
+
+  // Live context and trait cues refine baseline temperament
+  if (mood) {
+    eyeExpr = mood;
+  } else if (solitary || lowHp || stress >= 68) {
+    eyeExpr = 'weary';
+    if (mouthExpr === 'slight_smile' || mouthExpr === 'smirk') mouthExpr = 'tense';
+  } else if (grudge === 'blood') {
+    eyeExpr = 'sharp';
+    browStyle = 'angled_stern';
+    mouthExpr = 'tense';
+  } else if (grudge === 'beef') {
+    eyeExpr = 'sharp';
+    if (mouthExpr === 'slight_smile') mouthExpr = 'firm_set';
+  } else if (traits?.includes('hothead')) {
+    eyeExpr = 'sharp';
+    browStyle = 'angled_stern';
+  } else if (traits?.includes('greedy')) {
+    eyeExpr = 'focused';
+    mouthExpr = 'smirk';
+  } else if (traits?.includes('paranoid')) {
+    eyeExpr = 'wide';
+    if (mouthExpr === 'slight_smile') mouthExpr = 'tense';
+  } else if (traits?.includes('straight-edge')) {
+    eyeExpr = 'focused';
+    if (mouthExpr === 'smirk') mouthExpr = 'firm_set';
+  } else if (traits?.includes('loyal')) {
+    eyeExpr = 'steady';
+  } else if (age >= 58 && (hExpr & 1) === 0 && eyeExpr === 'wide') {
+    eyeExpr = 'weary';
+  }
+
+  return { iris, gaze, eyeExpr, browStyle, mouthExpr };
+}
+
+export function deriveLipColors(
+  skinTone: string,
+  gender: Gender,
+  dead: boolean
+): { base: string; hi: string } {
+  if (dead) return { base: '#4d4b52', hi: '#5e5c64' };
+  const sDeep = shiftHex(skinTone, -44);
+  if (gender === 'woman') {
+    const base = shiftHex(lerpHex(skinTone, '#8f464c', 0.44), -12);
+    return { base, hi: shiftHex(base, 22) };
+  }
+  const base = lerpHex(sDeep, '#724442', 0.34);
+  return { base, hi: shiftHex(base, 14) };
+}
+
 interface PixelPortraitProps {
   skinTone: string;
   gender?: Gender;
@@ -93,6 +228,11 @@ interface PixelPortraitProps {
   shirtColor?: string;
   outfitStyle?: OutfitStyle;
   gangAccessory?: GangAccessory;
+  traits?: NpcTrait[];
+  grudge?: GrudgeTag;
+  stress?: number;
+  lowHp?: boolean;
+  mood?: EyeExpression;
   dead?: boolean;
   size?: number;
   seed?: string;
@@ -120,12 +260,18 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
   shirtColor = '#2d3240',
   outfitStyle,
   gangAccessory,
+  traits,
+  grudge,
+  stress = 0,
+  lowHp = false,
+  mood,
   dead = false,
   size = 64,
   seed = 'char',
   className = '',
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const traitsKey = traits?.join(',') ?? '';
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -142,7 +288,17 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
       ctx.fillRect(x, y, w, h);
     };
 
-    const hash = hashStr(seed);
+    const resolved = resolvePortraitTraits({
+      seed,
+      age,
+      gender,
+      traits,
+      grudge,
+      stress,
+      lowHp,
+      solitary,
+      mood,
+    });
     const activeGang = Boolean(bandanaColor && !inPrison);
     const effOutfit = resolveOutfitStyle(outfitStyle, seed, age, gender);
     const effGangAcc = resolveGangAccessory(gangAccessory, activeGang ? bandanaColor : null, seed);
@@ -168,7 +324,6 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
       px(2, 2, 12, 1, rim);
       px(2, 2, 1, 10, rim);
       if (setAccent && effGangAcc === 'none') {
-        // Clean corner frame stripe so affiliation reads effortlessly with zero headwear
         px(44, 2, 2, 10, setAccent);
         px(36, 2, 10, 2, setAccent);
         px(2, 44, 2, 2, shiftHex(setAccent, -18));
@@ -176,7 +331,7 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
     }
 
     const sMain = dead ? '#706e76' : skinTone;
-    const sLight = dead ? '#83818a' : shiftHex(skinTone, 20);
+    const sLight = dead ? '#83818a' : shiftHex(skinTone, 18);
     const sShade = dead ? '#525058' : shiftHex(skinTone, -24);
     const sDeep = dead ? '#3d3b42' : shiftHex(skinTone, -44);
 
@@ -207,6 +362,7 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
         ? '#1b1818'
         : baseHairSolid;
     const browCol = dead ? '#29292f' : effectiveHairDyed && isGradient ? '#1b1818' : hDark;
+    const browSoft = dead ? '#3a3a42' : lerpHex(sShade, browCol, 0.58);
 
     // Sample hair color at vertical range [yStart..yEnd] for smooth gradient & solid shading
     let gTop = 3;
@@ -310,7 +466,6 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
       px(23, 35, 2, 13, shiftHex(tieCol, 16));
       px(15, 33, 4, 10, '#2a303d');
       px(29, 33, 4, 10, '#2a303d');
-      // Subtle pocket square when repping a gang
       if (setAccent) {
         px(31, 41, 3, 1, setAccent);
         px(32, 40, 2, 1, shiftHex(setAccent, 24));
@@ -323,50 +478,40 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
       const trim = setAccent ?? shiftHex(top, 26);
 
       if (effOutfit === 'tee') {
-        // Heavyweight crewneck tee
         px(7, 36, 34, 12, top);
         px(10, 33, 28, 3, top);
         px(7, 39, 6, 9, topShade);
         px(35, 39, 6, 9, topShade);
-        // Clean rib-knit crew collar
         px(17, 33, 14, 2, topDeep);
         px(18, 35, 12, 2, topHi);
         px(19, 34, 10, 2, sShadeTop);
         px(20, 33, 8, 2, sMainTop);
-        // Small chest trim bar if repping a set
         if (setAccent) {
           px(29, 40, 4, 1, setAccent);
           px(18, 36, 12, 1, shiftHex(setAccent, -8));
         }
       } else if (effOutfit === 'tank') {
-        // Sleeveless ribbed tank / jersey
         px(7, 36, 34, 12, sMainTop);
         px(10, 33, 28, 3, sMainTop);
         px(7, 39, 4, 9, sShadeTop);
         px(37, 39, 4, 9, sShadeTop);
-        // Tank straps & chest body
         px(13, 33, 4, 6, top);
         px(31, 33, 4, 6, top);
         px(13, 38, 22, 10, top);
         px(13, 39, 2, 9, topShade);
         px(33, 39, 2, 9, topShade);
-        // Subtle vertical ribbing
         px(19, 40, 1, 8, topShade);
         px(24, 40, 1, 8, topShade);
         px(29, 40, 1, 8, topShade);
-        // Scoop collar trim (gang accent when affiliated)
         px(17, 37, 14, 1, trim);
         px(13, 33, 1, 6, trim);
         px(34, 33, 1, 6, trim);
       } else if (effOutfit === 'flannel') {
-        // Open plaid button-up flannel over bone tee
         const innerTee = dead ? '#4d4d55' : '#d8d4c8';
         px(7, 36, 34, 12, top);
         px(10, 33, 28, 3, top);
-        // Center white undershirt column
         px(19, 34, 10, 14, innerTee);
         px(19, 34, 10, 2, shiftHex(innerTee, -16));
-        // Subtle plaid grid across flannel wings
         const plaidDark = topDeep;
         const plaidCross = setAccent ? shiftHex(setAccent, -16) : shiftHex(top, 28);
         for (const pxCol of [10, 14, 33, 37]) {
@@ -376,63 +521,50 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
           px(7, pyRow, 12, 1, plaidCross);
           px(29, pyRow, 12, 1, plaidCross);
         }
-        // Folded open collar edges
         px(16, 33, 3, 4, topHi);
         px(29, 33, 3, 4, topHi);
         px(7, 39, 5, 9, topShade);
         px(36, 39, 5, 9, topShade);
       } else if (effOutfit === 'bomber') {
-        // Cropped zip varsity / bomber jacket
         const inner = dead ? '#3d3d45' : setAccent ? '#1a1c22' : '#c8c3b6';
         px(7, 36, 34, 12, top);
         px(10, 33, 28, 3, top);
         px(7, 39, 6, 9, topShade);
         px(35, 39, 6, 9, topShade);
-        // Subtle inner tee / zipper placket
         px(22, 34, 4, 14, inner);
         px(23, 34, 1, 14, '#7d808c');
         px(24, 34, 1, 14, topDeep);
-        // Rib-knit collar with tasteful gang stripe
         px(16, 33, 16, 3, topDeep);
         px(16, 34, 16, 1, trim);
-        // Clean varsity cuff/chest patch accent
         if (setAccent) {
           px(29, 39, 4, 4, topDeep);
           px(30, 40, 2, 2, setAccent);
         }
-        // Shoulder sheen
         px(11, 34, 5, 1, topHi);
         px(32, 34, 5, 1, topHi);
       } else if (effOutfit === 'track') {
-        // Retro zip track jacket / windbreaker with twin shoulder stripes
         px(7, 36, 34, 12, top);
         px(10, 33, 28, 3, top);
         px(7, 39, 6, 9, topShade);
         px(35, 39, 6, 9, topShade);
-        // Stand-up funnel collar
         px(17, 32, 14, 3, topDeep);
         px(17, 33, 14, 1, trim);
-        // Center zipper line
         px(23, 35, 2, 13, topDeep);
         px(23, 35, 1, 13, '#989ba6');
-        // Signature twin stripes down shoulders
         const stripeCol = setAccent ?? '#d8d4c8';
         px(10, 34, 2, 14, stripeCol);
         px(13, 34, 1, 14, shiftHex(stripeCol, -20));
         px(36, 34, 2, 14, stripeCol);
         px(34, 34, 1, 14, shiftHex(stripeCol, -20));
-        // Diagonal chest piping
         px(14, 41, 9, 1, topHi);
         px(25, 41, 9, 1, topHi);
       } else {
-        // Improved classic hoodie
         px(7, 36, 34, 12, top);
         px(10, 33, 28, 3, top);
         px(7, 39, 6, 9, topShade);
         px(35, 39, 6, 9, topShade);
         px(16, 33, 16, 3, topHi);
         px(18, 34, 12, 2, topDeep);
-        // Drawstrings with tasteful gang-colored aglets when affiliated
         const cordCol = dead ? '#52525c' : '#a8a6b2';
         px(19, 36, 1, 6, cordCol);
         px(28, 36, 1, 6, cordCol);
@@ -443,18 +575,18 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
       }
     }
 
-    // Neck
+    // Neck with chin shadow gradient
     px(19, 29, 10, 6, sShade);
-    px(20, 29, 8, 5, sMain);
+    px(20, 30, 8, 4, sMain);
+    px(20, 29, 8, 2, sDeep);
 
-    // Optional refined neck bandana (compact collar flag, no bulky bib)
+    // Optional refined neck bandana
     if (setAccent && effGangAcc === 'neck_bandana') {
       px(17, 32, 14, 2, setAccent);
       px(18, 32, 12, 1, shiftHex(setAccent, 18));
       px(20, 34, 8, 2, setAccent);
       px(22, 36, 4, 1, shiftHex(setAccent, -18));
       px(23, 37, 2, 1, shiftHex(setAccent, -30));
-      // Small crisp paisley fleck
       px(21, 33, 1, 1, '#ebe9e1');
       px(26, 34, 1, 1, '#ebe9e1');
     }
@@ -477,7 +609,6 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
       hpx(7, 5, 34, 15, 'dark');
       hpx(5, 9, 38, 10, 'dark');
       hpx(6, 17, 36, 4, 'deep');
-      // Coiled texture clusters
       hpx(11, 5, 5, 3, 'mid');
       hpx(20, 3, 6, 3, 'mid');
       hpx(29, 6, 5, 3, 'mid');
@@ -531,7 +662,6 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
       hpx(34, 9, 4, 23, 'mid');
       hpx(11, 14, 2, 12, 'hi');
       hpx(35, 14, 2, 12, 'hi');
-      // Layered tips
       hpx(8, 32, 3, 2, 'dark');
       hpx(37, 32, 3, 2, 'dark');
     } else if (hairStyle === 'ponytail' && !wearingCap) {
@@ -539,7 +669,6 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
       hpx(21, 1, 6, 2, 'mid');
       px(20, 5, 8, 2, cuffCol);
       px(21, 5, 6, 1, cuffHi);
-      // Curved flowing tail
       hpx(29, 4, 7, 4, 'dark');
       hpx(32, 7, 6, 12, 'dark');
       hpx(33, 18, 5, 7, 'deep');
@@ -554,7 +683,6 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
       hpx(28, 2, 5, 3, 'mid');
       hpx(14, 2, 2, 1, 'hi');
       hpx(29, 2, 2, 1, 'hi');
-      // Twin ties
       px(17, 9, 4, 1, cuffCol);
       px(27, 9, 4, 1, cuffCol);
     } else if (hairStyle === 'buns' && !wearingCap) {
@@ -572,7 +700,6 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
       hpx(9, 3, 30, 12, 'dark');
       hpx(6, 7, 36, 18, 'dark');
       hpx(7, 23, 34, 8, 'deep');
-      // Defined ringlet clusters framing sides
       const ringlets: Array<[number, number]> = [
         [7, 9], [6, 14], [7, 19], [8, 24], [10, 28],
         [37, 9], [38, 14], [37, 19], [36, 24], [34, 28],
@@ -593,7 +720,6 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
       hpx(12, 26, 3, 2, 'mid');
       hpx(33, 26, 3, 2, 'mid');
     } else if (hairStyle === 'mullet') {
-      // Shaggy back party flowing past ears & neck
       hpx(12, 14, 5, 13, 'dark');
       hpx(31, 14, 5, 13, 'dark');
       hpx(14, 24, 20, 6, 'deep');
@@ -603,11 +729,15 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
       hpx(29, 29, 4, 2, 'dark');
     }
 
-    // Ears
-    px(12, 18, 3, 6, sShade);
-    px(33, 18, 3, 6, sShade);
+    // Ears with inner fold depth
+    px(12, 19, 3, 4, sShade);
+    px(13, 18, 2, 1, sShade);
     px(13, 19, 1, 4, sMain);
+    px(14, 20, 1, 2, sDeep);
+    px(33, 19, 3, 4, sShade);
+    px(33, 18, 2, 1, sShade);
     px(34, 19, 1, 4, sMain);
+    px(33, 20, 1, 2, sDeep);
 
     // Subtle gold/silver earrings
     if (earrings && !dead) {
@@ -619,16 +749,35 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
       px(34, 23, 1, 1, eHi);
     }
 
-    // Head base
-    px(15, 10, 18, 19, sMain);
-    px(17, 29, 14, 2, sShade);
+    // Sculpted head silhouette (beveled temples, tapered jaw, rounded chin)
     px(18, 8, 12, 2, sMain);
-    px(15, 17, 2, 11, sShade);
-    px(31, 19, 2, 9, sShade);
-    px(18, 12, 12, 3, sLight);
+    px(16, 10, 16, 1, sMain);
+    px(15, 11, 18, 14, sMain);
+    px(16, 25, 16, 2, sMain);
+    px(17, 27, 14, 2, sMain);
+    px(18, 29, 12, 1, sShade);
+    px(20, 29, 8, 1, sMain);
+    px(20, 30, 8, 1, sDeep);
+
+    // Cheek, temple, & jawline contour shading
+    px(15, 17, 2, 8, sShade);
+    px(16, 25, 2, 2, sShade);
+    px(17, 27, 2, 2, sShade);
+    px(31, 18, 2, 7, sShade);
+    px(30, 25, 2, 2, sShade);
+    px(29, 27, 2, 2, sShade);
+
+    // Forehead, brow-bone, & cheekbone highlights
+    px(19, 12, 10, 2, sLight);
+    px(17, 16, 4, 1, sLight);
+    px(27, 16, 4, 1, sLight);
     px(17, 22, 3, 2, sLight);
     px(28, 22, 3, 2, sLight);
-    px(20, 28, 8, 1, sDeep);
+    if (gender === 'woman' && !dead) {
+      const cheekWarm = lerpHex(sLight, '#c96f72', 0.16);
+      px(17, 23, 2, 1, cheekWarm);
+      px(29, 23, 2, 1, cheekWarm);
+    }
 
     // ---------------- FRONT HAIR STYLES ----------------
     if (hairStyle === 'waves') {
@@ -636,36 +785,30 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
       hpx(15, 7, 18, 6, 'dark');
       hpx(15, 13, 2, 4, 'deep');
       hpx(31, 13, 2, 4, 'deep');
-      // Crisp 360 wave ridges
       hpx(17, 6, 14, 1, 'hi');
       hpx(16, 8, 16, 1, 'mid');
       hpx(15, 10, 18, 1, 'mid');
       hpx(16, 12, 16, 1, 'mid');
-      // Sharp lineup border
       px(17, 13, 14, 1, sShade);
     } else if (hairStyle === 'fade') {
       hpx(17, 4, 14, 2, 'hi');
       hpx(15, 6, 18, 5, 'dark');
       hpx(16, 7, 16, 2, 'mid');
-      // Multi-step skin fade gradient on temples
       hpx(15, 11, 2, 2, 'dark');
       hpx(31, 11, 2, 2, 'dark');
       hpx(15, 13, 2, 2, 'fade');
       hpx(31, 13, 2, 2, 'fade');
       px(15, 15, 1, 2, sShade);
       px(32, 15, 1, 2, sShade);
-      // Razor forehead lineup
       hpx(17, 11, 14, 1, 'deep');
       px(17, 12, 14, 1, sShade);
     } else if (hairStyle === 'taper') {
       hpx(17, 5, 14, 2, 'mid');
       hpx(15, 6, 18, 6, 'dark');
-      // Textured curly crown top
       hpx(17, 6, 3, 2, 'hi');
       hpx(22, 5, 4, 2, 'hi');
       hpx(27, 6, 3, 2, 'mid');
       hpx(16, 9, 16, 1, 'mid');
-      // Temple taper & clean sideburns
       hpx(15, 12, 2, 3, 'fade');
       hpx(31, 12, 2, 3, 'fade');
       hpx(15, 15, 1, 2, 'dark');
@@ -676,33 +819,26 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
       hpx(17, 3, 14, 1, 'hi');
       hpx(16, 6, 16, 1, 'mid');
       hpx(15, 10, 18, 1, 'deep');
-      // Faded box sides
       hpx(15, 11, 2, 2, 'fade');
       hpx(31, 11, 2, 2, 'fade');
       px(15, 13, 2, 2, sShade);
       px(31, 13, 2, 2, sShade);
     } else if (hairStyle === 'edgar') {
-      // Sculpted straight-across textured fringe crop (Edgar cut)
       hpx(16, 4, 16, 2, 'mid');
       hpx(14, 6, 20, 7, 'dark');
-      // Choppy crown texture
       hpx(16, 6, 3, 2, 'hi');
       hpx(21, 5, 3, 2, 'hi');
       hpx(27, 6, 4, 2, 'mid');
-      // Signature razor-straight blunt bangs
       hpx(15, 12, 18, 2, 'dark');
       hpx(16, 12, 16, 1, 'deep');
       px(15, 14, 18, 1, sShade);
-      // High skin-fade sides
       hpx(15, 14, 1, 2, 'fade');
       hpx(32, 14, 1, 2, 'fade');
     } else if (hairStyle === 'mohawk') {
-      // Faded sides with sculpted burst-hawk center strip
       hpx(15, 10, 4, 3, 'fade');
       hpx(29, 10, 4, 3, 'fade');
       px(15, 13, 2, 2, sShade);
       px(31, 13, 2, 2, sShade);
-      // Center crest spikes (skip tall spikes when wearing a cap)
       if (!wearingCap) {
         hpx(19, 4, 10, 9, 'dark');
         hpx(20, 1, 8, 4, 'dark');
@@ -713,23 +849,19 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
         hpx(19, 11, 10, 1, 'deep');
       }
     } else if (hairStyle === 'mullet') {
-      // Textured short crop on top + clean sides
       hpx(15, 6, 18, 6, 'dark');
       hpx(17, 5, 14, 2, 'mid');
       hpx(16, 8, 4, 2, 'hi');
       hpx(23, 7, 5, 2, 'hi');
-      // Tapered temples above back flow
       hpx(15, 12, 2, 2, 'fade');
       hpx(31, 12, 2, 2, 'fade');
     } else if (hairStyle === 'cornrows') {
       hpx(15, 6, 18, 7, 'dark');
-      // Sculpted parallel stitch rows
       for (let cx = 17; cx <= 29; cx += 3) {
         px(cx, 7, 1, 6, sShade);
         hpx(cx + 1, 7, 1, 6, 'mid');
         hpx(cx + 1, 8, 1, 2, 'hi');
       }
-      // Hanging back braids with cuffs
       for (const bx of [12, 14, 32, 34]) {
         hpx(bx, 13, 2, 14, bx % 4 === 0 ? 'dark' : 'mid');
         px(bx, 25, 2, 1, cuffCol);
@@ -737,7 +869,6 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
     } else if (hairStyle === 'long') {
       hpx(13, 5, 22, 6, 'dark');
       hpx(15, 6, 18, 2, 'mid');
-      // Center part highlight
       px(23, 6, 2, 4, sShade);
       hpx(16, 9, 7, 3, 'dark');
       hpx(25, 9, 7, 3, 'dark');
@@ -748,7 +879,6 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
     } else if (hairStyle === 'braids') {
       hpx(15, 6, 18, 6, 'dark');
       hpx(17, 5, 14, 2, 'mid');
-      // Box part lines
       px(19, 7, 1, 5, sShade);
       px(24, 7, 1, 5, sShade);
       px(28, 7, 1, 5, sShade);
@@ -766,7 +896,6 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
       px(19, 7, 1, 4, sShade);
       px(24, 7, 1, 4, sShade);
       px(29, 7, 1, 4, sShade);
-      // Front face-framing twist strands
       for (const tx of [14, 32]) {
         for (let ty = 12; ty < 25; ty += 2) {
           hpx(tx, ty, 2, 1, ty % 4 === 0 ? 'hi' : 'dark');
@@ -786,7 +915,6 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
       hpx(17, 9, 14, 1, 'hi');
       px(20, 7, 1, 4, sShade);
       px(27, 7, 1, 4, sShade);
-      // Two front-side locs framing cheekbones
       hpx(14, 11, 2, 15, 'mid');
       hpx(32, 11, 2, 15, 'mid');
       px(14, 24, 2, 1, cuffCol);
@@ -794,7 +922,6 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
     } else if (hairStyle === 'buzz') {
       hpx(17, 6, 14, 2, 'fade');
       hpx(15, 8, 18, 4, 'fade');
-      // Subtle stipple crown sheen
       hpx(18, 7, 12, 1, 'mid');
       hpx(16, 10, 16, 1, 'dark');
       hpx(15, 12, 1, 3, 'fade');
@@ -803,7 +930,6 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
     } else if (hairStyle === 'slick') {
       hpx(14, 6, 20, 6, 'dark');
       hpx(16, 5, 16, 2, 'hi');
-      // Sharp side part
       px(20, 6, 1, 4, sShade);
       hpx(21, 7, 12, 1, 'mid');
       hpx(15, 11, 18, 1, 'mid');
@@ -816,7 +942,6 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
       hpx(31, 10, 4, 15, 'dark');
       hpx(14, 11, 1, 10, 'hi');
       hpx(33, 11, 1, 10, 'hi');
-      // Soft side-swept bangs
       hpx(15, 10, 18, 2, 'dark');
       hpx(16, 12, 6, 1, 'mid');
       hpx(27, 12, 5, 1, 'dark');
@@ -838,11 +963,9 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
       px(23, 6, 2, 5, sShade);
       hpx(15, 11, 2, 3, 'dark');
       hpx(31, 11, 2, 3, 'dark');
-      // Glossy crown baby hairs
       hpx(18, 11, 3, 1, 'mid');
       hpx(27, 11, 3, 1, 'mid');
     } else if (hairStyle === 'pixie') {
-      // Chic short crop with swept feathered bangs
       hpx(16, 5, 16, 3, 'dark');
       hpx(14, 7, 20, 6, 'dark');
       hpx(17, 6, 14, 2, 'mid');
@@ -856,77 +979,60 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
       hpx(15, 7, 18, 2, 'mid');
       hpx(17, 6, 5, 2, 'hi');
       hpx(26, 6, 5, 2, 'hi');
-      // Curly tendrils framing forehead corners
       hpx(14, 11, 3, 5, 'mid');
       hpx(31, 11, 3, 5, 'mid');
       hpx(16, 11, 2, 2, 'dark');
       hpx(30, 11, 2, 2, 'dark');
     } else if (hairStyle === 'shag') {
-      // Wolf/shag layered bangs & feathered cheek framing
       hpx(14, 5, 20, 7, 'dark');
       hpx(16, 6, 16, 2, 'mid');
       hpx(14, 10, 3, 12, 'dark');
       hpx(31, 10, 3, 12, 'dark');
-      // Curtain bangs split in middle
       hpx(15, 11, 7, 3, 'dark');
       hpx(26, 11, 7, 3, 'dark');
       hpx(17, 12, 3, 1, 'hi');
       hpx(28, 12, 3, 1, 'hi');
     }
 
-    // Gang headwear accessory: structured baseball cap OR refined slim head bandana
+    // Gang headwear accessory: structured baseball cap, durag, or slim head bandana
     if (setAccent && effGangAcc === 'cap') {
-      // Mask any protruding top crown pixels above cap silhouette (keep left frame rim intact)
       px(13, 1, 22, 5, bg);
-      // Structured baseball cap (realistic dark crown with subtle set-color front/brim or full-set classic cap)
       const capMain = setAccent;
       const capHi = shiftHex(capMain, 24);
       const capShade = shiftHex(capMain, -24);
       const capDeep = shiftHex(capMain, -44);
-      // Crown dome
       px(17, 5, 14, 1, capShade);
       px(15, 6, 18, 2, capMain);
       px(14, 8, 20, 5, capMain);
       px(17, 6, 14, 2, capHi);
-      // Panel seam & top button
       px(23, 5, 2, 1, capDeep);
       px(20, 6, 1, 6, capShade);
       px(27, 6, 1, 6, capShade);
-      // Clean minimal embroidered front bar
       px(22, 8, 4, 2, '#e8e6de');
       px(23, 8, 2, 2, capDeep);
-      // Sweatband & curved brim shadow
       px(13, 12, 22, 2, capShade);
       px(12, 13, 24, 1, capDeep);
       px(15, 14, 18, 1, sShade);
     } else if (setAccent && effGangAcc === 'durag') {
-      // Mask any protruding top crown pixels above durag silhouette (keep left frame rim intact)
       px(13, 1, 22, 6, bg);
       const dgMain = setAccent;
       const dgSilky = shiftHex(dgMain, 32);
       const dgHi = shiftHex(dgMain, 18);
       const dgShade = shiftHex(dgMain, -22);
       const dgDeep = shiftHex(dgMain, -42);
-
-      // Silky contoured crown dome
       px(17, 6, 14, 1, dgShade);
       px(15, 7, 18, 2, dgMain);
       px(14, 9, 20, 4, dgMain);
-      // Center seam line running straight down the skull
       px(23, 6, 2, 7, dgDeep);
-      // Satin sheen highlights on both panels
       px(17, 8, 5, 1, dgSilky);
       px(16, 9, 6, 1, dgHi);
       px(26, 8, 5, 1, dgSilky);
       px(26, 9, 6, 1, dgHi);
-      // Tight side flaps tucked cleanly behind temples/ears
       px(13, 10, 2, 7, dgShade);
       px(33, 10, 2, 7, dgShade);
-      // Clean folded forehead line sitting neatly above brows
       px(14, 12, 20, 2, dgShade);
       px(15, 12, 18, 1, dgHi);
       px(15, 14, 18, 1, sShade);
-      // Rear tie knot & draping silky cape tail behind right side of head/neck
       px(34, 13, 3, 2, dgDeep);
       px(35, 15, 3, 5, dgMain);
       px(36, 15, 1, 12, dgSilky);
@@ -934,35 +1040,60 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
       px(34, 24, 5, 3, dgDeep);
       px(36, 27, 2, 2, dgDeep);
     } else if (setAccent && effGangAcc === 'head_bandana') {
-      // Refined slimmer 2px folded bandana seated neatly higher so brows & bangs stay clean
       px(14, 12, 20, 2, setAccent);
       px(15, 12, 18, 1, shiftHex(setAccent, 20));
       px(19, 13, 1, 1, '#ebe9e1');
       px(27, 13, 1, 1, '#ebe9e1');
-      // Neat tucked side knot & short tail
       px(34, 13, 2, 2, shiftHex(setAccent, -18));
       px(35, 15, 1, 2, shiftHex(setAccent, -32));
     }
 
-    // Aging forehead / eye lines
+    // Aging forehead & nasolabial lines
     if (age >= 38) {
-      px(19, 16, 10, 1, sShade);
+      px(19, 15, 10, 1, sShade);
     }
     if (age >= 50) {
-      px(18, 22, 1, 3, sDeep);
-      px(29, 22, 1, 3, sDeep);
+      px(18, 23, 1, 3, sDeep);
+      px(29, 23, 1, 3, sDeep);
     }
 
-    // Eyebrows (slightly sleeker for women)
-    if (gender === 'woman') {
-      px(17, 17, 4, 1, browCol);
-      px(27, 17, 4, 1, browCol);
-    } else {
+    // ---------------- SCULPTED EYEBROWS ----------------
+    const { iris, gaze, eyeExpr, browStyle, mouthExpr } = resolved;
+    const isWoman = gender === 'woman';
+    if (browStyle === 'arched') {
+      if (!isWoman) px(17, 17, 1, 1, browSoft);
+      px(18, 16, 3, 1, browCol);
+      px(21, 17, 1, 1, browCol);
+      px(26, 17, 1, 1, browCol);
+      px(27, 16, 3, 1, browCol);
+      if (!isWoman) px(30, 17, 1, 1, browSoft);
+    } else if (browStyle === 'angled_stern') {
+      px(17, 16, 2, 1, browCol);
+      px(19, 17, 3, 1, browCol);
+      px(26, 17, 3, 1, browCol);
+      px(29, 16, 2, 1, browCol);
+    } else if (browStyle === 'thick_steady') {
       px(17, 17, 5, 1, browCol);
+      px(18, 16, 3, 1, isWoman ? browSoft : browCol);
       px(26, 17, 5, 1, browCol);
+      px(27, 16, 3, 1, isWoman ? browSoft : browCol);
+    } else if (browStyle === 'raised_skeptic') {
+      px(17, 17, isWoman ? 4 : 5, 1, browCol);
+      px(26, 17, 1, 1, browCol);
+      px(27, 16, 3, 1, browCol);
+      if (!isWoman) px(30, 16, 1, 1, browSoft);
+    } else {
+      // flat steady
+      if (isWoman) {
+        px(17, 17, 4, 1, browCol);
+        px(27, 17, 4, 1, browCol);
+      } else {
+        px(17, 17, 5, 1, browCol);
+        px(26, 17, 5, 1, browCol);
+      }
     }
 
-    // Eyes
+    // ---------------- EXPRESSIVE EYES WITH IRIS & DEPTH ----------------
     if (dead) {
       px(18, 19, 1, 1, '#a09ea8');
       px(20, 19, 1, 1, '#a09ea8');
@@ -976,37 +1107,123 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
       px(27, 21, 1, 1, '#a09ea8');
       px(29, 21, 1, 1, '#a09ea8');
     } else {
-      px(17, 19, 5, 3, '#e8e6e0');
-      px(26, 19, 5, 3, '#e8e6e0');
-      const eyeShift = hash % 2 === 0 ? 2 : 1;
-      px(17 + eyeShift, 19, 2, 3, '#141216');
-      px(26 + eyeShift, 19, 2, 3, '#141216');
-      px(17 + eyeShift, 19, 1, 1, '#ffffff');
-      px(26 + eyeShift, 19, 1, 1, '#ffffff');
-      if (gender === 'woman') {
-        px(16, 19, 1, 1, '#171414');
-        px(31, 19, 1, 1, '#171414');
+      const lidCol = lerpHex(sDeep, '#141114', 0.5);
+      const sclera = eyeExpr === 'weary' ? '#cbc7be' : '#dcd9d0';
+      const scleraShade = eyeExpr === 'weary' ? '#b7b3aa' : '#c4c1b7';
+      const glintCol = lerpHex(iris.irisHi, '#f4f2ec', 0.68);
+
+      const drawIrisOnOpenRows = (ex: number, rows: number[], showGlint: boolean) => {
+        if (gaze === 0) {
+          const cx = ex + 2;
+          for (const ry of rows) {
+            px(cx - 1, ry, 3, 1, iris.iris);
+            px(cx, ry, 1, 1, iris.pupil);
+          }
+          const topY = rows[0];
+          const botY = rows[rows.length - 1];
+          if (showGlint) px(cx - 1, topY, 1, 1, glintCol);
+          px(cx + 1, botY, 1, 1, iris.irisHi);
+        } else {
+          const ix = gaze < 0 ? ex + 1 : ex + 2;
+          const pupilX = gaze < 0 ? ix : ix + 1;
+          const hiX = gaze < 0 ? ix + 1 : ix;
+          for (const ry of rows) {
+            px(ix, ry, 2, 1, iris.iris);
+            px(pupilX, ry, 1, 1, iris.pupil);
+          }
+          const topY = rows[0];
+          const botY = rows[rows.length - 1];
+          if (showGlint) px(ix, topY, 1, 1, glintCol);
+          px(hiX, botY, 1, 1, iris.irisHi);
+        }
+      };
+
+      const drawEye = (ex: number, isLeft: boolean) => {
+        if (eyeExpr === 'focused') {
+          px(ex, 18, 5, 1, sShade);
+          px(ex, 19, 5, 1, lidCol);
+          px(ex, 20, 5, 1, sclera);
+          drawIrisOnOpenRows(ex, [20], false);
+          px(ex + 2, 20, 1, 1, iris.pupil);
+          px(gaze === 0 ? ex + 1 : gaze < 0 ? ex + 2 : ex + 2, 20, 1, 1, iris.irisHi);
+          px(ex + 1, 21, 3, 1, sShade);
+        } else if (eyeExpr === 'sharp') {
+          px(ex, 18, 5, 1, sShade);
+          px(isLeft ? ex : ex + 3, 18, 2, 1, lidCol);
+          px(ex, 19, 5, 1, scleraShade);
+          px(isLeft ? ex + 2 : ex, 19, 3, 1, lidCol);
+          px(ex, 20, 5, 1, sclera);
+          drawIrisOnOpenRows(ex, [20], true);
+          px(ex + 1, 21, 3, 1, sShade);
+        } else if (eyeExpr === 'wide') {
+          px(ex + 1, 18, 3, 1, lidCol);
+          px(ex, 19, 5, 1, scleraShade);
+          px(ex, 20, 5, 1, sclera);
+          px(ex + 1, 21, 3, 1, sclera);
+          drawIrisOnOpenRows(ex, [19, 20], true);
+          px(ex + 2, 21, 1, 1, iris.iris);
+        } else if (eyeExpr === 'weary') {
+          px(ex, 18, 5, 1, sShade);
+          px(ex, 19, 5, 1, lidCol);
+          px(ex, 20, 5, 1, sclera);
+          drawIrisOnOpenRows(ex, [20], false);
+          px(ex + 1, 21, 4, 1, age >= 42 || stress >= 68 ? sDeep : sShade);
+        } else {
+          // steady
+          px(ex, 18, 5, 1, lidCol);
+          px(ex, 19, 5, 1, scleraShade);
+          px(ex, 20, 5, 1, sclera);
+          drawIrisOnOpenRows(ex, [19, 20], true);
+        }
+      };
+
+      drawEye(17, true);
+      drawEye(26, false);
+
+      // Subtle outer lash accent for women
+      if (isWoman) {
+        px(16, 19, 1, 1, lidCol);
+        px(31, 19, 1, 1, lidCol);
+      }
+
+      // Subtle stress / age under-eye fatigue hint if not already weary
+      if (eyeExpr !== 'weary' && (age >= 48 || stress >= 50 || lowHp)) {
+        px(18, 21, 3, 1, sShade);
+        px(27, 21, 3, 1, sShade);
       }
     }
 
-    // Glasses overlay
+    // Eye-readable slim glasses overlay (keeps upgraded iris & expression visible)
     if (glasses && !dead) {
-      px(16, 18, 7, 1, '#111115');
-      px(16, 22, 7, 1, '#111115');
-      px(16, 18, 1, 5, '#111115');
-      px(22, 18, 1, 5, '#111115');
-      px(25, 18, 7, 1, '#111115');
-      px(25, 22, 7, 1, '#111115');
-      px(25, 18, 1, 5, '#111115');
-      px(31, 18, 1, 5, '#111115');
-      px(23, 19, 2, 1, '#111115');
-      px(17, 19, 1, 1, '#79a8d6');
-      px(26, 19, 1, 1, '#79a8d6');
+      ctx.fillStyle = 'rgba(18, 24, 34, 0.22)';
+      ctx.fillRect(17, 19, 5, 2);
+      ctx.fillRect(26, 19, 5, 2);
+
+      const frameCol = '#181a22';
+      const rimHi = 'rgba(165, 205, 242, 0.42)';
+      // Left lens slim frame
+      px(16, 18, 7, 1, frameCol);
+      px(16, 21, 7, 1, frameCol);
+      px(16, 18, 1, 4, frameCol);
+      px(22, 18, 1, 4, frameCol);
+      // Right lens slim frame
+      px(25, 18, 7, 1, frameCol);
+      px(25, 21, 7, 1, frameCol);
+      px(25, 18, 1, 4, frameCol);
+      px(31, 18, 1, 4, frameCol);
+      // Bridge & subtle corner sheen (never blocks iris)
+      px(23, 19, 2, 1, frameCol);
+      px(17, 18, 1, 1, rimHi);
+      px(26, 18, 1, 1, rimHi);
     }
 
-    // Nose
-    px(23, 20, 2, 4, sShade);
-    px(22, 23, 4, 1, sDeep);
+    // Sculpted Nose (bridge highlight + contoured nostrils & tip)
+    px(23, 20, 1, 3, sLight);
+    px(24, 20, 1, 3, sShade);
+    px(23, 23, 2, 1, sShade);
+    px(22, 23, 1, 1, sDeep);
+    px(25, 23, 1, 1, sDeep);
+    px(23, 24, 2, 1, sDeep);
 
     // Optional minimal neck/cheek street tattoo
     if (tattoo && age >= 16 && !dead) {
@@ -1018,7 +1235,7 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
     // Facial Hair — strictly NEVER render on women or minors under 16
     if (gender !== 'woman' && age >= 16) {
       if (facialHair === 'stubble') {
-        px(17, 26, 14, 3, sDeep);
+        px(17, 26, 14, 2, sDeep);
         px(18, 28, 12, 1, fHairCol);
       } else if (facialHair === 'mustache') {
         px(20, 25, 8, 1, fHairCol);
@@ -1028,23 +1245,41 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
         px(20, 25, 8, 1, fHairCol);
         px(21, 28, 6, 2, fHairCol);
       } else if (facialHair === 'beard') {
-        px(16, 24, 2, 5, fHairCol);
-        px(30, 24, 2, 5, fHairCol);
-        px(17, 27, 14, 3, fHairCol);
+        px(16, 24, 2, 3, fHairCol);
+        px(30, 24, 2, 3, fHairCol);
+        px(17, 27, 14, 2, fHairCol);
+        px(18, 29, 12, 1, fHairCol);
         px(20, 25, 8, 1, fHairCol);
         px(19, 28, 10, 1, shiftHex(fHairCol, 18));
       }
     }
 
-    // Mouth
+    // ---------------- SKIN-MATCHED MOUTH & EXPRESSIONS ----------------
+    const lip = deriveLipColors(skinTone, gender, dead);
     if (dead) {
       px(21, 26, 6, 1, '#3d3b42');
-    } else if (gender === 'woman') {
-      px(21, 26, 6, 1, '#8c4b4b');
-      px(22, 27, 4, 1, '#b56e6e');
+    } else if (mouthExpr === 'smirk') {
+      px(21, 26, 5, 1, lip.base);
+      px(26, 25, 2, 1, lip.base);
+      px(22, 27, 3, 1, lip.hi);
+    } else if (mouthExpr === 'slight_smile') {
+      px(20, 25, 1, 1, sDeep);
+      px(27, 25, 1, 1, sDeep);
+      px(21, 26, 6, 1, lip.base);
+      px(22, 26, 4, 1, isWoman ? lip.hi : '#cbc3b6');
+      px(22, 27, 4, 1, isWoman ? lip.base : lip.hi);
+    } else if (mouthExpr === 'tense') {
+      px(22, 26, 4, 1, sDeep);
+      px(21, 27, 1, 1, sShade);
+      px(26, 27, 1, 1, sShade);
+    } else if (mouthExpr === 'firm_set') {
+      px(21, 26, 6, 1, lip.base);
+      px(22, 26, 4, 1, sDeep);
+      px(23, 28, 2, 1, sShade);
     } else {
-      px(20, 26, 8, 1, sDeep);
-      if (hash % 3 === 0) px(22, 26, 4, 1, '#b8ab9e');
+      // calm
+      px(21, 26, 6, 1, lip.base);
+      px(22, 27, 4, 1, isWoman ? lip.hi : sShade);
     }
 
     // Fresh bruises
@@ -1077,7 +1312,35 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
       px(1, 11, S - 2, 2, '#222630');
       px(1, 35, S - 2, 2, '#222630');
     }
-  }, [skinTone, gender, hairStyle, hairColor, hairDyed, facialHair, bandanaColor, scars, bruises, age, inPrison, suit, glasses, earrings, goldChain, tattoo, solitary, shirtColor, outfitStyle, gangAccessory, dead, seed]);
+  }, [
+    skinTone,
+    gender,
+    hairStyle,
+    hairColor,
+    hairDyed,
+    facialHair,
+    bandanaColor,
+    scars,
+    bruises,
+    age,
+    inPrison,
+    suit,
+    glasses,
+    earrings,
+    goldChain,
+    tattoo,
+    solitary,
+    shirtColor,
+    outfitStyle,
+    gangAccessory,
+    traitsKey,
+    grudge,
+    stress,
+    lowHp,
+    mood,
+    dead,
+    seed,
+  ]);
 
   return (
     <canvas
