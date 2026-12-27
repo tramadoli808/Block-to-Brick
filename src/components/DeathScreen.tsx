@@ -41,6 +41,10 @@ export const DeathScreen: React.FC<DeathScreenProps> = ({
             shirtColor={state.player.shirtColor}
             outfitStyle={state.player.outfitStyle}
             gangAccessory={state.player.gangAccessory}
+            eyeColor={state.player.eyeColor}
+            eyeExpr={state.player.eyeExpr}
+            browStyle={state.player.browStyle}
+            mouthExpr={state.player.mouthExpr}
             scars={state.player.scars}
             dead
             size={96}

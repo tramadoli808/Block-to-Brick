@@ -68,6 +68,10 @@ export type HairStyle =
 export type FacialHair = 'none' | 'stubble' | 'goatee' | 'beard' | 'mustache';
 export type OutfitStyle = 'tee' | 'tank' | 'flannel' | 'bomber' | 'track' | 'hoodie';
 export type GangAccessory = 'none' | 'cap' | 'durag' | 'head_bandana' | 'neck_bandana';
+export type EyeExpression = 'steady' | 'focused' | 'sharp' | 'wide' | 'weary';
+export type BrowStyle = 'flat' | 'arched' | 'angled_stern' | 'thick_steady' | 'raised_skeptic';
+export type MouthExpression = 'calm' | 'firm_set' | 'smirk' | 'slight_smile' | 'tense';
+export type IrisToneId = 'espresso' | 'warm_brown' | 'hazel' | 'amber' | 'steel_blue' | 'moss_green';
 
 export type OriginType =
   | 'two-parent'
@@ -883,6 +887,10 @@ export interface GraveyardEntry {
   shirtColor?: string;
   outfitStyle?: OutfitStyle;
   gangAccessory?: GangAccessory;
+  eyeColor?: IrisToneId;
+  eyeExpr?: EyeExpression;
+  browStyle?: BrowStyle;
+  mouthExpr?: MouthExpression;
   scars: number;
   heritage: HeritageMixEntry[];
   timelineGen: number;
@@ -958,6 +966,10 @@ export interface PlayerState {
   shirtColor: string;
   outfitStyle?: OutfitStyle;
   gangAccessory?: GangAccessory;
+  eyeColor?: IrisToneId;
+  eyeExpr?: EyeExpression;
+  browStyle?: BrowStyle;
+  mouthExpr?: MouthExpression;
   gangId: GangId | null;
   activeInitiation: ActiveInitiation | null;
   streetRankIndex: number;

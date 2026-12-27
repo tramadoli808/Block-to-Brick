@@ -1,14 +1,20 @@
 import React, { useEffect, useRef } from 'react';
 import { getHairColorEntry } from '../game/data';
 import type {
+  BrowStyle,
+  EyeExpression,
   FacialHair,
   GangAccessory,
   Gender,
   GrudgeTag,
   HairStyle,
+  IrisToneId,
+  MouthExpression,
   NpcTrait,
   OutfitStyle,
 } from '../game/types';
+
+export type { BrowStyle, EyeExpression, IrisToneId, MouthExpression };
 
 function hashStr(str: string): number {
   let h = 2166136261;
@@ -80,11 +86,6 @@ function lerpHex(a: string, b: string, t: number): string {
   return rgbToHex(r1 + (r2 - r1) * ct, g1 + (g2 - g1) * ct, b1 + (b2 - b1) * ct);
 }
 
-export type EyeExpression = 'steady' | 'focused' | 'sharp' | 'wide' | 'weary';
-export type BrowStyle = 'flat' | 'arched' | 'angled_stern' | 'thick_steady' | 'raised_skeptic';
-export type MouthExpression = 'calm' | 'firm_set' | 'smirk' | 'slight_smile' | 'tense';
-export type IrisToneId = 'espresso' | 'warm_brown' | 'hazel' | 'amber' | 'steel_blue' | 'moss_green';
-
 export interface IrisPalette {
   id: IrisToneId;
   iris: string;
@@ -125,6 +126,10 @@ export function resolvePortraitTraits(opts: {
   solitary?: boolean;
   mood?: EyeExpression;
   npcMood?: number;
+  eyeColor?: IrisToneId;
+  eyeExpr?: EyeExpression;
+  browStyle?: BrowStyle;
+  mouthExpr?: MouthExpression;
 }): {
   iris: IrisPalette;
   gaze: -1 | 0 | 1;
@@ -143,22 +148,29 @@ export function resolvePortraitTraits(opts: {
     solitary = false,
     mood,
     npcMood,
+    eyeColor,
+    eyeExpr: explicitEyeExpr,
+    browStyle: explicitBrowStyle,
+    mouthExpr: explicitMouthExpr,
   } = opts;
 
   const hIris = hashStr(`${seed}:iris`) % 100;
   const irisEntry = IRIS_WEIGHTS.find((w) => hIris < w.threshold) ?? IRIS_WEIGHTS[0];
-  const iris = IRIS_PALETTES.find((p) => p.id === irisEntry.id) ?? IRIS_PALETTES[0];
+  const iris =
+    (eyeColor ? IRIS_PALETTES.find((p) => p.id === eyeColor) : undefined) ??
+    IRIS_PALETTES.find((p) => p.id === irisEntry.id) ??
+    IRIS_PALETTES[0];
 
   const hExpr = hashStr(`${seed}:expr`);
   const gazeRoll = hExpr % 5;
   const gaze: -1 | 0 | 1 = gazeRoll === 0 ? -1 : gazeRoll === 4 ? 1 : 0;
 
-  let eyeExpr: EyeExpression = BASE_EYE_EXPRS[(hExpr >>> 3) % BASE_EYE_EXPRS.length];
-  let browStyle: BrowStyle = BASE_BROWS[(hExpr >>> 7) % BASE_BROWS.length];
-  if (gender === 'woman' && browStyle === 'thick_steady') {
+  let eyeExpr: EyeExpression = explicitEyeExpr ?? BASE_EYE_EXPRS[(hExpr >>> 3) % BASE_EYE_EXPRS.length];
+  let browStyle: BrowStyle = explicitBrowStyle ?? BASE_BROWS[(hExpr >>> 7) % BASE_BROWS.length];
+  if (!explicitBrowStyle && gender === 'woman' && browStyle === 'thick_steady') {
     browStyle = 'arched';
   }
-  let mouthExpr: MouthExpression = BASE_MOUTHS[(hExpr >>> 11) % BASE_MOUTHS.length];
+  let mouthExpr: MouthExpression = explicitMouthExpr ?? BASE_MOUTHS[(hExpr >>> 11) % BASE_MOUTHS.length];
 
   // Live context and trait cues refine baseline temperament
   if (mood) {
@@ -177,24 +189,31 @@ export function resolvePortraitTraits(opts: {
     eyeExpr = 'weary';
     if (mouthExpr === 'slight_smile' || mouthExpr === 'smirk') mouthExpr = 'tense';
   } else if (traits?.includes('hothead')) {
-    eyeExpr = 'sharp';
-    browStyle = 'angled_stern';
+    if (!explicitEyeExpr) eyeExpr = 'sharp';
+    if (!explicitBrowStyle) browStyle = 'angled_stern';
   } else if (traits?.includes('greedy')) {
-    eyeExpr = 'focused';
-    mouthExpr = 'smirk';
+    if (!explicitEyeExpr) eyeExpr = 'focused';
+    if (!explicitMouthExpr) mouthExpr = 'smirk';
   } else if (traits?.includes('paranoid')) {
-    eyeExpr = 'wide';
-    if (mouthExpr === 'slight_smile') mouthExpr = 'tense';
+    if (!explicitEyeExpr) eyeExpr = 'wide';
+    if (!explicitMouthExpr && mouthExpr === 'slight_smile') mouthExpr = 'tense';
   } else if (traits?.includes('straight-edge')) {
-    eyeExpr = 'focused';
-    if (mouthExpr === 'smirk') mouthExpr = 'firm_set';
+    if (!explicitEyeExpr) eyeExpr = 'focused';
+    if (!explicitMouthExpr && mouthExpr === 'smirk') mouthExpr = 'firm_set';
   } else if (traits?.includes('loyal')) {
-    eyeExpr = 'steady';
-  } else if (age >= 58 && (hExpr & 1) === 0 && eyeExpr === 'wide') {
+    if (!explicitEyeExpr) eyeExpr = 'steady';
+  } else if (!explicitEyeExpr && age >= 58 && (hExpr & 1) === 0 && eyeExpr === 'wide') {
     eyeExpr = 'weary';
   }
 
-  if (!mood && !(solitary || lowHp || stress >= 68) && grudge !== 'blood' && grudge !== 'beef') {
+  if (
+    !mood &&
+    !explicitEyeExpr &&
+    !explicitMouthExpr &&
+    !(solitary || lowHp || stress >= 68) &&
+    grudge !== 'blood' &&
+    grudge !== 'beef'
+  ) {
     if (npcMood !== undefined && npcMood >= 74 && stress < 42) {
       if (eyeExpr === 'weary') eyeExpr = 'steady';
       if (mouthExpr === 'tense') mouthExpr = 'calm';
@@ -247,6 +266,10 @@ interface PixelPortraitProps {
   lowHp?: boolean;
   mood?: EyeExpression;
   npcMood?: number;
+  eyeColor?: IrisToneId;
+  eyeExpr?: EyeExpression;
+  browStyle?: BrowStyle;
+  mouthExpr?: MouthExpression;
   dead?: boolean;
   size?: number;
   seed?: string;
@@ -280,6 +303,10 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
   lowHp = false,
   mood,
   npcMood,
+  eyeColor,
+  eyeExpr: eyeExprProp,
+  browStyle: browStyleProp,
+  mouthExpr: mouthExprProp,
   dead = false,
   size = 64,
   seed = 'char',
@@ -314,6 +341,10 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
       solitary,
       mood,
       npcMood,
+      eyeColor,
+      eyeExpr: eyeExprProp,
+      browStyle: browStyleProp,
+      mouthExpr: mouthExprProp,
     });
     const activeGang = Boolean(bandanaColor && !inPrison);
     const effOutfit = resolveOutfitStyle(outfitStyle, seed, age, gender);
@@ -1251,8 +1282,38 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
     // Facial Hair — strictly NEVER render on women or minors under 16
     if (gender !== 'woman' && age >= 16) {
       if (facialHair === 'stubble') {
-        px(17, 26, 14, 2, sDeep);
-        px(18, 28, 12, 1, fHairCol);
+        // Skin-blended 5 o'clock shadow tones (reads cleanly across light, deep, and graying palettes)
+        const stWash = dead ? '#595760' : lerpHex(sMain, fHairCol, 0.2);
+        const stDot = dead ? '#413f47' : lerpHex(sShade, fHairCol, 0.42);
+        const stSoft = dead ? '#4c4a53' : lerpHex(sShade, fHairCol, 0.26);
+
+        // Soft jaw-hugging shadow wash matching the exact lower-face silhouette
+        px(16, 24, 1, 2, stSoft);
+        px(31, 24, 1, 2, stSoft);
+        px(16, 25, 3, 2, stWash);
+        px(29, 25, 3, 2, stWash);
+        px(20, 25, 8, 1, stWash); // upper lip shadow
+        px(17, 27, 14, 2, stWash); // lower jaw & chin
+        px(20, 29, 8, 1, stWash); // chin tip
+
+        // Natural dithered stubble flecks (no solid blocks or chinstrap bars)
+        const flecks: Array<[number, number]> = [
+          // Sideburn anchor -> jaw edge
+          [16, 23], [31, 23],
+          [16, 25], [18, 25], [29, 25], [31, 25],
+          // Upper lip (subtle, leaves philtrum breathing)
+          [20, 25], [22, 25], [25, 25], [27, 25],
+          // Lower cheeks framing mouth (keeps mouth at y=26 clear)
+          [17, 26], [19, 26], [28, 26], [30, 26],
+          // Under-lip & jawline dither
+          [18, 27], [20, 27], [22, 27], [25, 27], [27, 27], [29, 27],
+          [17, 28], [19, 28], [21, 28], [23, 28], [24, 28], [26, 28], [28, 28], [30, 28],
+          // Tapered chin tip
+          [20, 29], [22, 29], [25, 29], [27, 29],
+        ];
+        for (const [fx, fy] of flecks) {
+          px(fx, fy, 1, 1, stDot);
+        }
       } else if (facialHair === 'mustache') {
         px(20, 25, 8, 1, fHairCol);
         px(19, 26, 2, 1, fHairCol);
@@ -1355,6 +1416,10 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
     lowHp,
     mood,
     npcMood,
+    eyeColor,
+    eyeExprProp,
+    browStyleProp,
+    mouthExprProp,
     dead,
     seed,
   ]);

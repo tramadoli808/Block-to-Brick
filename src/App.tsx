@@ -43,7 +43,7 @@ import { GangCustomizerPanel } from './components/GangCustomizerPanel';
 import { IsoCityCanvas } from './components/IsoCityCanvas';
 import { PixelStatIcon, getDynamicStatColors } from './components/PixelStatIcons';
 import { OverlaysAndModals, type ConfirmDefectGangState } from './components/OverlaysAndModals';
-import { PixelPortrait } from './components/PixelPortrait';
+import { PixelPortrait, resolvePortraitTraits } from './components/PixelPortrait';
 import { PrisonConsole } from './components/PrisonConsole';
 import { PWAInstallButton, OfflineIndicator } from './components/PWAControls';
 import { ensureTrackedNpcStats, getNpcStatusSummary, isTrackedNpc } from './game/npcStats';
@@ -67,11 +67,15 @@ import {
   saveCustomPacks,
 } from './game/customPacks';
 import {
+  BROW_STYLE_OPTIONS,
   CITY_NAME_PRESETS,
+  EYE_COLOR_OPTIONS,
+  EYE_EXPR_OPTIONS,
   FACIAL_HAIRS,
   FEMALE_HAIR_STYLES,
   GANG_ACCESSORIES,
   GENDERS,
+  MOUTH_EXPR_OPTIONS,
   getHairSwatchBackground,
   DRUG_TIER_CATALOG,
   HAIR_COLORS,
@@ -240,9 +244,11 @@ import {
 } from './game/hoodCulture';
 import { canUseTurnAction, getTurnActionCount, recordTurnAction } from './game/utils';
 import type {
+  BrowStyle,
   CityCrisisKind,
   DrugTierId,
   EducationLevel,
+  EyeExpression,
   FacialHair,
   FeedCategory,
   FeedSubTab,
@@ -255,6 +261,8 @@ import type {
   HairStyle,
   HealthConditionId,
   HeritageMixEntry,
+  IrisToneId,
+  MouthExpression,
   MusicReleaseFormat,
   MuscleGroup,
   Npc,
@@ -329,12 +337,17 @@ export default function App() {
   const [setupGender, setSetupGender] = useState<Gender>(state.player.gender ?? 'man');
   const [setupEarrings, setSetupEarrings] = useState<boolean>(state.player.earrings ?? false);
   const [setupGoldChain, setSetupGoldChain] = useState<boolean>(state.player.goldChain ?? false);
+  const [setupGlasses, setSetupGlasses] = useState<boolean>(Boolean(state.player.glasses));
   const [setupHairColor, setSetupHairColor] = useState<string>(state.player.hairColor ?? '#141213');
   const [setupHairDyed, setSetupHairDyed] = useState<boolean>(Boolean(state.player.hairDyed));
   const [setupTattoo, setSetupTattoo] = useState<boolean>(Boolean(state.player.tattoo));
   const [setupOutfit, setSetupOutfit] = useState<OutfitStyle>(state.player.outfitStyle ?? 'tee');
   const [setupShirtColor, setSetupShirtColor] = useState<string>(state.player.shirtColor || '#2a2d34');
   const [setupGangAccessory, setSetupGangAccessory] = useState<GangAccessory>(state.player.gangAccessory ?? 'none');
+  const [setupEyeColor, setSetupEyeColor] = useState<IrisToneId | undefined>(state.player.eyeColor);
+  const [setupEyeExpr, setSetupEyeExpr] = useState<EyeExpression | undefined>(state.player.eyeExpr);
+  const [setupBrowStyle, setSetupBrowStyle] = useState<BrowStyle | undefined>(state.player.browStyle);
+  const [setupMouthExpr, setSetupMouthExpr] = useState<MouthExpression | undefined>(state.player.mouthExpr);
   const [setupOrigin, setSetupOrigin] = useState<OriginType>(state.player.origin);
   const [setupStartGang, setSetupStartGang] = useState<GangId | null>(null);
   const [setupHair, setSetupHair] = useState<HairStyle>(state.player.hairStyle);
@@ -579,10 +592,15 @@ export default function App() {
     facialHair: FacialHair;
     earrings: boolean;
     goldChain: boolean;
+    glasses: boolean;
     tattoo: boolean;
     outfitStyle: OutfitStyle;
     shirtColor: string;
     gangAccessory: GangAccessory;
+    eyeColor?: IrisToneId;
+    eyeExpr?: EyeExpression;
+    browStyle?: BrowStyle;
+    mouthExpr?: MouthExpression;
     startGang: GangId | null;
     gangs: Gang[];
     rng: () => number;
@@ -614,6 +632,7 @@ export default function App() {
         gender: cfg.gender,
         earrings: cfg.earrings,
         goldChain: cfg.goldChain,
+        glasses: cfg.glasses,
         origin: cfg.origin,
         heritage: cfg.heritage,
         heritageRevealed: cfg.origin !== 'adopted/foster',
@@ -626,6 +645,10 @@ export default function App() {
         outfitStyle: cfg.outfitStyle,
         shirtColor: cfg.shirtColor,
         gangAccessory: cfg.gangAccessory,
+        eyeColor: cfg.eyeColor,
+        eyeExpr: cfg.eyeExpr,
+        browStyle: cfg.browStyle,
+        mouthExpr: cfg.mouthExpr,
         facialHair: safeFacial,
         karma: 0,
         body: defaultBodyState(),
@@ -713,10 +736,15 @@ export default function App() {
       facialHair: setupFacial,
       earrings: setupEarrings,
       goldChain: setupGoldChain,
+      glasses: setupGlasses,
       tattoo: setupTattoo,
       outfitStyle: setupOutfit,
       shirtColor: setupShirtColor,
       gangAccessory: setupGangAccessory,
+      eyeColor: setupEyeColor,
+      eyeExpr: setupEyeExpr,
+      browStyle: setupBrowStyle,
+      mouthExpr: setupMouthExpr,
       startGang: setupStartGang,
       gangs,
       rng,
@@ -755,10 +783,15 @@ export default function App() {
 
     const earrings = rng() < (gender === 'woman' ? 0.5 : 0.24);
     const goldChain = rng() < 0.28;
+    const glasses = rng() < 0.16;
     const tattoo = rng() < 0.25;
     const outfitStyle = OUTFIT_STYLES[Math.floor(rng() * OUTFIT_STYLES.length)]?.id ?? 'tee';
     const shirtColor = OUTFIT_COLORS[Math.floor(rng() * OUTFIT_COLORS.length)]?.hex ?? '#2a2d34';
     const gangAccessory = GANG_ACCESSORIES[Math.floor(rng() * GANG_ACCESSORIES.length)]?.id ?? 'none';
+    const eyeColor = EYE_COLOR_OPTIONS[Math.floor(rng() * EYE_COLOR_OPTIONS.length)]?.id;
+    const eyeExpr = EYE_EXPR_OPTIONS[Math.floor(rng() * EYE_EXPR_OPTIONS.length)]?.id;
+    const browStyle = BROW_STYLE_OPTIONS[Math.floor(rng() * BROW_STYLE_OPTIONS.length)]?.id;
+    const mouthExpr = MOUTH_EXPR_OPTIONS[Math.floor(rng() * MOUTH_EXPR_OPTIONS.length)]?.id;
 
     const originDef = ORIGINS[Math.floor(rng() * ORIGINS.length)] ?? ORIGINS[0];
     const startGang =
@@ -777,10 +810,15 @@ export default function App() {
     setSetupFacial(facialHair);
     setSetupEarrings(earrings);
     setSetupGoldChain(goldChain);
+    setSetupGlasses(glasses);
     setSetupTattoo(tattoo);
     setSetupOutfit(outfitStyle);
     setSetupShirtColor(shirtColor);
     setSetupGangAccessory(gangAccessory);
+    setSetupEyeColor(eyeColor);
+    setSetupEyeExpr(eyeExpr);
+    setSetupBrowStyle(browStyle);
+    setSetupMouthExpr(mouthExpr);
     setSetupOrigin(originDef.id);
     setSetupStartGang(startGang);
     setSetupGangs(freshWorld.gangs.map((g) => ({ ...g })));
@@ -800,10 +838,15 @@ export default function App() {
       facialHair,
       earrings,
       goldChain,
+      glasses,
       tattoo,
       outfitStyle,
       shirtColor,
       gangAccessory,
+      eyeColor,
+      eyeExpr,
+      browStyle,
+      mouthExpr,
       startGang,
       gangs: freshWorld.gangs,
       rng,
@@ -822,12 +865,17 @@ export default function App() {
     setSetupGender(fresh.player.gender);
     setSetupEarrings(fresh.player.earrings);
     setSetupGoldChain(Boolean(fresh.player.goldChain));
+    setSetupGlasses(Boolean(fresh.player.glasses));
     setSetupHairColor(fresh.player.hairColor ?? '#141213');
     setSetupHairDyed(Boolean(fresh.player.hairDyed));
     setSetupTattoo(Boolean(fresh.player.tattoo));
     setSetupOutfit(fresh.player.outfitStyle ?? 'tee');
     setSetupShirtColor(fresh.player.shirtColor || '#2a2d34');
     setSetupGangAccessory(fresh.player.gangAccessory ?? 'none');
+    setSetupEyeColor(fresh.player.eyeColor);
+    setSetupEyeExpr(fresh.player.eyeExpr);
+    setSetupBrowStyle(fresh.player.browStyle);
+    setSetupMouthExpr(fresh.player.mouthExpr);
     setSetupOrigin(fresh.player.origin);
     setSetupStartGang(null);
     setSetupHair(fresh.player.hairStyle);
@@ -1634,6 +1682,14 @@ export default function App() {
 
   if (!state.player.hasStarted) {
     const selectedOriginDef = ORIGINS.find((o) => o.id === setupOrigin) ?? ORIGINS[0];
+    const resolvedFace = resolvePortraitTraits({
+      seed: setupName || 'setup',
+      gender: setupGender,
+      eyeColor: setupEyeColor,
+      eyeExpr: setupEyeExpr,
+      browStyle: setupBrowStyle,
+      mouthExpr: setupMouthExpr,
+    });
     return (
       <div className="safe-screen flex h-full w-full flex-col overflow-y-auto bg-[#0a0a0c]">
         <div className="mx-auto my-auto w-full max-w-3xl shrink-0 border border-[#262632] bg-[#111115] p-4 sm:p-7">
@@ -1655,6 +1711,7 @@ export default function App() {
                 hairColor={setupHairColor}
                 hairDyed={setupHairDyed}
                 tattoo={setupTattoo}
+                glasses={setupGlasses}
                 facialHair={setupGender === 'man' ? setupFacial : 'none'}
                 earrings={setupEarrings}
                 goldChain={setupGoldChain}
@@ -1666,6 +1723,10 @@ export default function App() {
                 shirtColor={setupShirtColor}
                 outfitStyle={setupOutfit}
                 gangAccessory={setupGangAccessory}
+                eyeColor={setupEyeColor}
+                eyeExpr={setupEyeExpr}
+                browStyle={setupBrowStyle}
+                mouthExpr={setupMouthExpr}
                 size={76}
                 seed={setupName || 'setup'}
               />
@@ -1772,7 +1833,7 @@ export default function App() {
 
             <div className="space-y-1.5">
               <span className="text-[11px] text-[#9896a3]">Accessories &amp; Ink</span>
-              <div className="grid grid-cols-3 gap-1.5">
+              <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
                 <button
                   type="button"
                   onClick={() => setSetupEarrings((v) => !v)}
@@ -1790,6 +1851,15 @@ export default function App() {
                   }`}
                 >
                   Chain: {setupGoldChain ? 'On' : 'Off'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSetupGlasses((v) => !v)}
+                  className={`h-9 border text-[10px] ${
+                    setupGlasses ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
+                  }`}
+                >
+                  Glasses: {setupGlasses ? 'On' : 'Off'}
                 </button>
                 <button
                   type="button"
@@ -1900,6 +1970,27 @@ export default function App() {
               </div>
             </div>
 
+            <div className={`space-y-1.5 ${setupGender === 'man' ? '' : 'sm:col-span-2'}`}>
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="text-[#9896a3]">Eye color</span>
+                <span className="text-[10px] text-[#d8d4c8]">
+                  {EYE_COLOR_OPTIONS.find((ec) => ec.id === resolvedFace.iris.id)?.label ?? 'Espresso'}
+                </span>
+              </div>
+              <div className="grid grid-cols-6 gap-1.5">
+                {EYE_COLOR_OPTIONS.map((ec) => (
+                  <button
+                    key={ec.id}
+                    type="button"
+                    title={ec.label}
+                    onClick={() => setSetupEyeColor(ec.id)}
+                    style={{ backgroundColor: ec.hex }}
+                    className={`h-8 border ${resolvedFace.iris.id === ec.id ? 'border-[#ecebe4] ring-1 ring-[#ecebe4]' : 'border-[#262632] opacity-85 hover:opacity-100'}`}
+                  />
+                ))}
+              </div>
+            </div>
+
             {setupGender === 'man' && (
               <div className="space-y-1.5">
                 <span className="text-[11px] text-[#9896a3]">Facial hair</span>
@@ -1909,7 +2000,7 @@ export default function App() {
                       key={f}
                       type="button"
                       onClick={() => setSetupFacial(f)}
-                      className={`h-9 border text-[10px] capitalize ${setupFacial === f ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'}`}
+                      className={`h-8 border text-[10px] capitalize ${setupFacial === f ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'}`}
                     >
                       {f}
                     </button>
@@ -1917,6 +2008,63 @@ export default function App() {
                 </div>
               </div>
             )}
+
+            <div className="space-y-1.5 sm:col-span-2">
+              <span className="text-[11px] text-[#9896a3]">Face &amp; expression</span>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <div className="space-y-1">
+                  <div className="text-[9px] uppercase tracking-wider text-[#6c6a76]">Eyes</div>
+                  <div className="grid grid-cols-5 gap-1">
+                    {EYE_EXPR_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setSetupEyeExpr(opt.id)}
+                        className={`h-8 border text-[9px] ${
+                          resolvedFace.eyeExpr === opt.id ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <div className="text-[9px] uppercase tracking-wider text-[#6c6a76]">Brows</div>
+                  <div className="grid grid-cols-5 gap-1">
+                    {BROW_STYLE_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setSetupBrowStyle(opt.id)}
+                        className={`h-8 border text-[9px] ${
+                          resolvedFace.browStyle === opt.id ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <div className="text-[9px] uppercase tracking-wider text-[#6c6a76]">Mouth</div>
+                  <div className="grid grid-cols-5 gap-1">
+                    {MOUTH_EXPR_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setSetupMouthExpr(opt.id)}
+                        className={`h-8 border text-[9px] ${
+                          resolvedFace.mouthExpr === opt.id ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
 
             <div className="space-y-2 sm:col-span-2">
               <span className="text-[11px] text-[#9896a3]">Hair style</span>
@@ -4434,6 +4582,10 @@ export default function App() {
                             age={state.player.ageYears}
                             suit={Boolean(playerJob?.suit)}
                             glasses={state.player.glasses || Boolean(playerJob?.glasses)}
+                            eyeColor={state.player.eyeColor}
+                            eyeExpr={state.player.eyeExpr}
+                            browStyle={state.player.browStyle}
+                            mouthExpr={state.player.mouthExpr}
                             stress={state.player.stress}
                             lowHp={state.player.hp <= Math.max(25, state.player.maxHp * 0.3)}
                             size={92}

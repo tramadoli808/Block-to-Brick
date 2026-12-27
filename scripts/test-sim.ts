@@ -3079,6 +3079,30 @@ test('33. Pixel portrait traits produce deterministic eye colors, mood cues, and
   assert.equal(greedyNpc.eyeExpr, 'focused');
   assert.equal(greedyNpc.mouthExpr, 'smirk');
 
+  // Explicit creator overrides win in calm state while preserving live fatigue response
+  const custom = resolvePortraitTraits({
+    seed: 'p_custom',
+    gender: 'woman',
+    eyeColor: 'steel_blue',
+    eyeExpr: 'sharp',
+    browStyle: 'thick_steady',
+    mouthExpr: 'smirk',
+  });
+  assert.equal(custom.iris.id, 'steel_blue');
+  assert.equal(custom.eyeExpr, 'sharp');
+  assert.equal(custom.browStyle, 'thick_steady');
+  assert.equal(custom.mouthExpr, 'smirk');
+  const stressedCustom = resolvePortraitTraits({
+    seed: 'p_custom',
+    eyeColor: 'moss_green',
+    eyeExpr: 'sharp',
+    mouthExpr: 'smirk',
+    stress: 85,
+  });
+  assert.equal(stressedCustom.iris.id, 'moss_green');
+  assert.equal(stressedCustom.eyeExpr, 'weary');
+  assert.equal(stressedCustom.mouthExpr, 'tense');
+
   // Skin-matched lips adapt between light and deep skin tones
   const lightLip = deriveLipColors('#e6c2a8', 'woman', false);
   const deepLip = deriveLipColors('#4f3122', 'woman', false);

@@ -1,4 +1,6 @@
 import type {
+  BrowStyle,
+  EyeExpression,
   FacialHair,
   Gang,
   GangAccessory,
@@ -7,7 +9,9 @@ import type {
   GrudgeTag,
   HairStyle,
   HeritageCode,
+  IrisToneId,
   JobDef,
+  MouthExpression,
   NpcTrait,
   OriginType,
   OutfitStyle,
@@ -89,6 +93,39 @@ export const GANG_ACCESSORIES: Array<{ id: GangAccessory; label: string }> = [
   { id: 'durag', label: 'Durag' },
   { id: 'head_bandana', label: 'Head Band' },
   { id: 'neck_bandana', label: 'Neck Band' },
+];
+
+export const EYE_COLOR_OPTIONS: Array<{ id: IrisToneId; label: string; hex: string }> = [
+  { id: 'espresso', label: 'Espresso', hex: '#2c1d16' },
+  { id: 'warm_brown', label: 'Warm Brown', hex: '#523420' },
+  { id: 'hazel', label: 'Hazel', hex: '#604e27' },
+  { id: 'amber', label: 'Amber', hex: '#704b20' },
+  { id: 'steel_blue', label: 'Steel Blue', hex: '#3c5a70' },
+  { id: 'moss_green', label: 'Moss Green', hex: '#3d5c45' },
+];
+
+export const EYE_EXPR_OPTIONS: Array<{ id: EyeExpression; label: string }> = [
+  { id: 'steady', label: 'Steady' },
+  { id: 'focused', label: 'Focused' },
+  { id: 'sharp', label: 'Sharp' },
+  { id: 'wide', label: 'Wide' },
+  { id: 'weary', label: 'Weary' },
+];
+
+export const BROW_STYLE_OPTIONS: Array<{ id: BrowStyle; label: string }> = [
+  { id: 'flat', label: 'Flat' },
+  { id: 'arched', label: 'Arched' },
+  { id: 'angled_stern', label: 'Stern' },
+  { id: 'thick_steady', label: 'Thick' },
+  { id: 'raised_skeptic', label: 'Skeptic' },
+];
+
+export const MOUTH_EXPR_OPTIONS: Array<{ id: MouthExpression; label: string }> = [
+  { id: 'calm', label: 'Calm' },
+  { id: 'firm_set', label: 'Firm' },
+  { id: 'smirk', label: 'Smirk' },
+  { id: 'slight_smile', label: 'Smile' },
+  { id: 'tense', label: 'Tense' },
 ];
 
 export const OUTFIT_COLORS: Array<{ id: string; label: string; hex: string }> = [

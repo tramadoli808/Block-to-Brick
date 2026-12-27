@@ -165,6 +165,11 @@ export const PrisonConsole: React.FC<PrisonConsoleProps> = ({
             scars={p.scars}
             bruises={p.bruises}
             age={p.ageYears}
+            glasses={p.glasses}
+            eyeColor={p.eyeColor}
+            eyeExpr={p.eyeExpr}
+            browStyle={p.browStyle}
+            mouthExpr={p.mouthExpr}
             inPrison
             solitary={inSolitary}
             stress={p.stress}
