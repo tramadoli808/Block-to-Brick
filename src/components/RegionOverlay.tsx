@@ -1,21 +1,170 @@
-import React from 'react';
-import { Anchor, Compass, Navigation, ShieldAlert, Ship, Waves, X } from 'lucide-react';
+import React, { useState } from 'react';
+import { Anchor, Compass, Navigation, Package, ShieldAlert, Ship, Waves, X } from 'lucide-react';
 import {
   connectorLabel,
   findConnector,
+  getActiveBoat,
   getActiveSector,
+  getActiveSectorKey,
   getCoastalLandSectors,
   getCrossingOptions,
+  getNpcSectorKey,
+  getPlayerCargoCapacity,
+  getPlayerCargoUsed,
+  getSectorCommodityQuote,
+  getSectorCommodityQuotes,
   getSectorSummaryLine,
   isWaterSector,
+  REGION_BOAT_CATALOG,
   REGION_KEY_GRID,
+  type CheckpointChoice,
 } from '../game/region';
 import type {
   GameState,
+  PendingCheckpoint,
+  RegionCommodityId,
   RegionCrossingMethod,
   RegionSeaAction,
   RegionSectorKey,
 } from '../game/types';
+
+interface BorderCheckpointSheetProps {
+  state: GameState;
+  checkpoint: PendingCheckpoint;
+  onResolve: (choice: CheckpointChoice) => void;
+}
+
+export const BorderCheckpointSheet: React.FC<BorderCheckpointSheetProps> = ({
+  state,
+  checkpoint,
+  onResolve,
+}) => {
+  const canBribe = state.player.cash >= checkpoint.bribeCost;
+  const hasUnloadable = checkpoint.hasContraband || checkpoint.hasHotWeapon;
+  const severityLabel =
+    checkpoint.severity === 'dragnet'
+      ? 'Dragnet'
+      : checkpoint.severity === 'targeted'
+        ? 'Targeted Stop'
+        : 'Routine Check';
+
+  return (
+    <div className="absolute inset-x-3 bottom-3 z-30 border border-[#b23a3a]/70 bg-[#111115]/98 p-3.5 shadow-2xl backdrop-blur-sm lg:inset-x-auto lg:bottom-4 lg:left-4 lg:w-[430px]">
+      <div className="flex items-start justify-between gap-2 border-b border-[#262632] pb-2">
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-[#ecebe4]">
+            <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-[#d96363]" />
+            <span className="truncate">{checkpoint.location}</span>
+          </div>
+          <p className="mt-0.5 text-[10px] text-[#9896a3] tabular-nums">
+            {severityLabel} · Crossing: {checkpoint.method.replace('_', ' ')}
+          </p>
+        </div>
+        <span className="shrink-0 text-[10px] font-semibold text-[#d96363] uppercase tracking-wider">
+          Stopped
+        </span>
+      </div>
+
+      <p className="mt-2 text-[11px] leading-snug text-[#d8d4c8]">{checkpoint.reason}</p>
+
+      {(checkpoint.hasContraband || checkpoint.hasHotWeapon || checkpoint.wantedFugitive) && (
+        <p className="mt-1 text-[10px] text-[#f0a3a3]">
+          Risk items:{' '}
+          {[
+            checkpoint.wantedFugitive ? 'Active Warrant' : '',
+            checkpoint.hasHotWeapon ? 'Hot Weapon' : '',
+            checkpoint.hasContraband ? 'Smuggled Cargo' : '',
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+        </p>
+      )}
+
+      <div className="mt-3 flex flex-col gap-1.5">
+        <button
+          type="button"
+          disabled={!canBribe}
+          onClick={() => onResolve('bribe')}
+          className="flex items-center justify-between gap-2 border border-[#262632] bg-[#0a0a0c] px-2.5 py-1.5 text-left hover:border-[#d6a754] disabled:opacity-40"
+        >
+          <div className="min-w-0">
+            <div className="text-[11px] font-semibold text-[#ecebe4]">Slide Bribe</div>
+            <div className="truncate text-[10px] text-[#9896a3]">
+              {canBribe ? 'Clear barrier quietly with cash in pocket' : `Need $${checkpoint.bribeCost} cash`}
+            </div>
+          </div>
+          <span className="shrink-0 text-[11px] font-semibold text-[#d6a754] tabular-nums whitespace-nowrap">
+            -${checkpoint.bribeCost}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onResolve('bluff')}
+          className="flex items-center justify-between gap-2 border border-[#262632] bg-[#0a0a0c] px-2.5 py-1.5 text-left hover:border-[#d8d4c8]"
+        >
+          <div className="min-w-0">
+            <div className="text-[11px] font-semibold text-[#ecebe4]">Bluff &amp; Paperwork</div>
+            <div className="truncate text-[10px] text-[#9896a3]">
+              {state.properties.some((p) => p.isFront)
+                ? 'Front business receipts boost odds'
+                : 'Business skill & clean karma help odds'}
+            </div>
+          </div>
+          <span className="shrink-0 text-[10px] text-[#6fa2d4] whitespace-nowrap">Talk Past</span>
+        </button>
+
+        {hasUnloadable && (
+          <button
+            type="button"
+            onClick={() => onResolve('ditch_cargo')}
+            className="flex items-center justify-between gap-2 border border-[#262632] bg-[#0a0a0c] px-2.5 py-1.5 text-left hover:border-[#d6a754]"
+          >
+            <div className="min-w-0">
+              <div className="text-[11px] font-semibold text-[#ecebe4]">Ditch Cargo &amp; Hot Gear</div>
+              <div className="truncate text-[10px] text-[#9896a3]">
+                Toss contraband off shoulder so inspection clears clean
+              </div>
+            </div>
+            <span className="shrink-0 text-[10px] text-[#d96363] whitespace-nowrap">Dump All</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={() => onResolve('outrun')}
+          className="flex items-center justify-between gap-2 border border-[#262632] bg-[#0a0a0c] px-2.5 py-1.5 text-left hover:border-[#b23a3a]"
+        >
+          <div className="min-w-0">
+            <div className="text-[11px] font-semibold text-[#ecebe4]">Punch It &amp; Outrun</div>
+            <div className="truncate text-[10px] text-[#9896a3]">
+              Speed-based escape · High heat or arrest if boxed
+            </div>
+          </div>
+          <span className="shrink-0 text-[10px] text-[#d96363] whitespace-nowrap">Run Line</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onResolve('submit')}
+          className="flex items-center justify-between gap-2 border border-[#262632] bg-[#0a0a0c] px-2.5 py-1.5 text-left hover:border-[#d8d4c8]"
+        >
+          <div className="min-w-0">
+            <div className="text-[11px] font-semibold text-[#ecebe4]">Submit to Search</div>
+            <div className="truncate text-[10px] text-[#9896a3]">
+              {checkpoint.wantedFugitive || checkpoint.hasHotWeapon
+                ? 'Warning: warrant or hot piece risks County booking'
+                : checkpoint.hasContraband
+                  ? 'Cargo seized + fine; clean otherwise'
+                  : 'Clean pockets pass straight through'}
+            </div>
+          </div>
+          <span className="shrink-0 text-[10px] text-[#9896a3] whitespace-nowrap">Comply</span>
+        </button>
+      </div>
+    </div>
+  );
+};
 
 interface RegionCrossingSheetProps {
   state: GameState;
@@ -23,6 +172,11 @@ interface RegionCrossingSheetProps {
   onClose: () => void;
   onTravel: (targetKey: RegionSectorKey, method: RegionCrossingMethod) => void;
   onSeaAction: (waterKey: RegionSectorKey, action: RegionSeaAction, targetCoastalKey?: RegionSectorKey) => void;
+  onBuyCargo?: (commodityId: RegionCommodityId, qty?: number) => void;
+  onSellCargo?: (commodityId: RegionCommodityId, qty?: number) => void;
+  onBuyBoat?: (boatDefId: string) => void;
+  onSetActiveBoat?: (boatId: string) => void;
+  onSellBoat?: (boatId: string) => void;
 }
 
 export const RegionCrossingSheet: React.FC<RegionCrossingSheetProps> = ({
@@ -31,7 +185,13 @@ export const RegionCrossingSheet: React.FC<RegionCrossingSheetProps> = ({
   onClose,
   onTravel,
   onSeaAction,
+  onBuyCargo,
+  onSellCargo,
+  onBuyBoat,
+  onSetActiveBoat,
+  onSellBoat,
 }) => {
+  const [tab, setTab] = useState<'cross' | 'cargo' | 'boats'>('cross');
   const region = state.region;
   if (!region) return null;
   const active = getActiveSector(region);
@@ -44,9 +204,17 @@ export const RegionCrossingSheet: React.FC<RegionCrossingSheetProps> = ({
   const options = isWater ? [] : getCrossingOptions(state, targetKey);
   const coastalTargets = isWater ? getCoastalLandSectors(region, true) : [];
   const hasHotWeapon = state.player.weapons.some((w) => w.hot);
+  const activeBoat = getActiveBoat(state);
+  const cargoUsed = getPlayerCargoUsed(state);
+  const cargoCap = getPlayerCargoCapacity(state);
+  const activeQuotes = getSectorCommodityQuotes(state, active.key);
+  const showTradeTabs = Boolean(onBuyCargo && onSellCargo && onBuyBoat);
+  const layLowCost = activeBoat ? 12 : 40;
+  const dumpCost = activeBoat ? 18 : 55;
+  const charterCost = activeBoat ? 15 : 85;
 
   return (
-    <div className="absolute inset-x-3 bottom-3 z-30 border border-[#262632] bg-[#111115]/98 p-3.5 shadow-2xl backdrop-blur-sm lg:inset-x-auto lg:bottom-4 lg:left-4 lg:w-[430px]">
+    <div className="absolute inset-x-3 bottom-3 z-30 border border-[#262632] bg-[#111115]/98 p-3.5 shadow-2xl backdrop-blur-sm lg:inset-x-auto lg:bottom-4 lg:left-4 lg:w-[440px]">
       <div className="flex items-start justify-between gap-2 border-b border-[#262632] pb-2">
         <div className="min-w-0">
           <div className="flex items-center gap-1.5 text-xs font-semibold text-[#ecebe4]">
@@ -73,103 +241,281 @@ export const RegionCrossingSheet: React.FC<RegionCrossingSheetProps> = ({
         </button>
       </div>
 
-      <p className="mt-2 text-[11px] leading-snug text-[#c4c1b8]">
-        {target.vibe}
-        {target.lastVisitedTurn ? ` · Last visited turn ${target.lastVisitedTurn}` : ''}
-      </p>
-
-      {state.player.wantedFugitive && !isWater && (
-        <div className="mt-2 flex items-center gap-1.5 border border-[#b23a3a]/60 bg-[#211313] px-2.5 py-1.5 text-[10px] text-[#f0a3a3]">
-          <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
-          Active warrant follows you across borders. Private boat cuts checkpoint risk.
+      {showTradeTabs && !isJailed && (
+        <div className="mt-2 flex items-center gap-3 border-b border-[#262632] text-[10px]">
+          <button
+            type="button"
+            onClick={() => setTab('cross')}
+            className={`pb-1.5 font-semibold whitespace-nowrap ${
+              tab === 'cross' ? 'border-b-2 border-[#d8d4c8] text-[#ecebe4]' : 'text-[#9896a3] hover:text-[#ecebe4]'
+            }`}
+          >
+            Crossing
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('cargo')}
+            className={`pb-1.5 font-semibold tabular-nums whitespace-nowrap ${
+              tab === 'cargo' ? 'border-b-2 border-[#d6a754] text-[#ecebe4]' : 'text-[#9896a3] hover:text-[#ecebe4]'
+            }`}
+          >
+            Cargo ({cargoUsed}/{cargoCap})
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('boats')}
+            className={`pb-1.5 font-semibold tabular-nums whitespace-nowrap ${
+              tab === 'boats' ? 'border-b-2 border-[#6fa2d4] text-[#ecebe4]' : 'text-[#9896a3] hover:text-[#ecebe4]'
+            }`}
+          >
+            Boats ({(state.player.boats ?? []).length})
+          </button>
         </div>
       )}
 
-      {isJailed ? (
-        <p className="mt-3 text-[11px] text-[#d96363]">
-          You are locked up in county. Regional crossings and boat charters are blocked.
-        </p>
-      ) : isWater ? (
-        <div className="mt-3 flex flex-col gap-1.5">
-          <button
-            type="button"
-            disabled={state.player.cash < 40}
-            onClick={() => onSeaAction(targetKey, 'lay_low')}
-            className="flex items-center justify-between border border-[#262632] bg-[#0a0a0c] px-2.5 py-2 text-left hover:border-[#6fa2d4] disabled:opacity-40"
-          >
-            <div>
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#ecebe4]">
-                <Anchor className="h-3 w-3 text-[#6fa2d4]" /> Lay Low at Sea
-              </div>
-              <div className="text-[10px] text-[#9896a3]">Drift past the breakwater · -14 Heat · -16 Stress</div>
-            </div>
-            <span className="text-[11px] font-semibold text-[#d6a754] tabular-nums">$40</span>
-          </button>
+      {tab === 'cross' && (
+        <>
+          <p className="mt-2 text-[11px] leading-snug text-[#c4c1b8]">
+            {target.vibe}
+            {target.lastVisitedTurn ? ` · Visited turn ${target.lastVisitedTurn}` : ''}
+          </p>
 
-          <button
-            type="button"
-            disabled={state.player.cash < 55}
-            onClick={() => onSeaAction(targetKey, 'dump_hot_evidence')}
-            className="flex items-center justify-between border border-[#262632] bg-[#0a0a0c] px-2.5 py-2 text-left hover:border-[#b23a3a] disabled:opacity-40"
-          >
-            <div>
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#ecebe4]">
-                <Waves className="h-3 w-3 text-[#d96363]" /> Dump Hot Evidence Offshore
-              </div>
-              <div className="text-[10px] text-[#9896a3]">
-                {hasHotWeapon ? 'Drops a hot weapon into deep water · -18 Heat' : 'Clears loose trace evidence · -18 Heat'}
-              </div>
-            </div>
-            <span className="text-[11px] font-semibold text-[#d6a754] tabular-nums">$55</span>
-          </button>
-
-          {coastalTargets.length > 0 && (
-            <div className="mt-1 border-t border-[#262632] pt-2">
-              <div className="mb-1.5 flex items-center gap-1 text-[10px] text-[#9896a3]">
-                <Ship className="h-3 w-3 text-[#6fa2d4]" /> Charter around to coastal neighbor ($85)
-              </div>
-              <div className="grid grid-cols-2 gap-1.5">
-                {coastalTargets.map((dest) => (
-                  <button
-                    key={dest.key}
-                    type="button"
-                    disabled={state.player.cash < 85}
-                    onClick={() => onSeaAction(targetKey, 'charter_around', dest.key)}
-                    className="truncate border border-[#262632] bg-[#0a0a0c] px-2 py-1.5 text-left text-[10px] text-[#d8d4c8] hover:border-[#6fa2d4] disabled:opacity-40"
-                  >
-                    {dest.name} · <span className="text-[#9896a3]">{dest.kind}</span>
-                  </button>
-                ))}
-              </div>
+          {state.player.wantedFugitive && !isWater && (
+            <div className="mt-2 flex items-center gap-1.5 border border-[#b23a3a]/60 bg-[#211313] px-2.5 py-1.5 text-[10px] text-[#f0a3a3]">
+              <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+              Active warrant follows you across borders. Private boat cuts checkpoint risk.
             </div>
           )}
+
+          {isJailed ? (
+            <p className="mt-3 text-[11px] text-[#d96363]">
+              You are locked up in county. Regional crossings and boat charters are blocked.
+            </p>
+          ) : isWater ? (
+            <div className="mt-3 flex flex-col gap-1.5">
+              <button
+                type="button"
+                disabled={state.player.cash < layLowCost}
+                onClick={() => onSeaAction(targetKey, 'lay_low')}
+                className="flex items-center justify-between border border-[#262632] bg-[#0a0a0c] px-2.5 py-2 text-left hover:border-[#6fa2d4] disabled:opacity-40"
+              >
+                <div>
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#ecebe4]">
+                    <Anchor className="h-3 w-3 text-[#6fa2d4]" /> Lay Low at Sea
+                  </div>
+                  <div className="text-[10px] text-[#9896a3]">
+                    {activeBoat ? `Anchor ${activeBoat.name} · -14 Heat · -16 Stress` : 'Drift past the breakwater · -14 Heat · -16 Stress'}
+                  </div>
+                </div>
+                <span className="text-[11px] font-semibold text-[#d6a754] tabular-nums whitespace-nowrap">${layLowCost}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={state.player.cash < dumpCost}
+                onClick={() => onSeaAction(targetKey, 'dump_hot_evidence')}
+                className="flex items-center justify-between border border-[#262632] bg-[#0a0a0c] px-2.5 py-2 text-left hover:border-[#b23a3a] disabled:opacity-40"
+              >
+                <div>
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#ecebe4]">
+                    <Waves className="h-3 w-3 text-[#d96363]" /> Dump Hot Evidence Offshore
+                  </div>
+                  <div className="text-[10px] text-[#9896a3]">
+                    {hasHotWeapon ? 'Drops a hot weapon into deep water · -18 Heat' : 'Clears loose trace evidence · -18 Heat'}
+                  </div>
+                </div>
+                <span className="text-[11px] font-semibold text-[#d6a754] tabular-nums whitespace-nowrap">${dumpCost}</span>
+              </button>
+
+              {coastalTargets.length > 0 && (
+                <div className="mt-1 border-t border-[#262632] pt-2">
+                  <div className="mb-1.5 flex items-center gap-1 text-[10px] text-[#9896a3]">
+                    <Ship className="h-3 w-3 text-[#6fa2d4]" /> {activeBoat ? `Run ${activeBoat.name} to coastal harbor ($${charterCost})` : `Charter around to coastal neighbor ($${charterCost})`}
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {coastalTargets.map((dest) => (
+                      <button
+                        key={dest.key}
+                        type="button"
+                        disabled={state.player.cash < charterCost}
+                        onClick={() => onSeaAction(targetKey, 'charter_around', dest.key)}
+                        className="truncate border border-[#262632] bg-[#0a0a0c] px-2 py-1.5 text-left text-[10px] text-[#d8d4c8] hover:border-[#6fa2d4] disabled:opacity-40"
+                      >
+                        {dest.name} · <span className="text-[#9896a3]">{dest.kind}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="mt-3 flex flex-col gap-1.5">
+              {options.map((opt) => (
+                <button
+                  key={opt.method}
+                  type="button"
+                  disabled={!opt.available}
+                  onClick={() => onTravel(targetKey, opt.method)}
+                  className="flex items-center justify-between gap-2 border border-[#262632] bg-[#0a0a0c] px-2.5 py-2 text-left hover:border-[#d8d4c8] disabled:opacity-40"
+                >
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-semibold text-[#ecebe4]">{opt.label}</div>
+                    <div className="truncate text-[10px] text-[#9896a3]">
+                      {opt.reason ? opt.reason : opt.note}
+                    </div>
+                  </div>
+                  <div className="shrink-0 text-right tabular-nums">
+                    <div className="text-[11px] font-semibold text-[#d6a754] whitespace-nowrap">
+                      {opt.cost > 0 ? `$${opt.cost}` : 'Free'}
+                    </div>
+                    <div className={`text-[9px] whitespace-nowrap ${opt.riskPct >= 35 ? 'text-[#d96363]' : 'text-[#6c6a76]'}`}>
+                      Risk {opt.riskPct}%
+                    </div>
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+
+      {tab === 'cargo' && onBuyCargo && onSellCargo && (
+        <div className="mt-2.5 max-h-[270px] space-y-1.5 overflow-y-auto pr-1">
+          <div className="flex items-center justify-between text-[10px] text-[#9896a3] tabular-nums">
+            <span className="flex items-center gap-1">
+              <Package className="h-3 w-3 text-[#d6a754]" /> Local Dock Market ({active.name})
+            </span>
+            <span>
+              Hold {cargoUsed}/{cargoCap}u
+            </span>
+          </div>
+          {activeQuotes.map((q) => {
+            const held = state.player.cargoManifest?.[q.def.id];
+            const heldQty = held?.qty ?? 0;
+            const destQuote = !isWater ? getSectorCommodityQuote(state, targetKey, q.def.id) : null;
+            const spread = destQuote ? destQuote.sellPrice - q.buyPrice : 0;
+            const canBuy = state.player.cash >= q.buyPrice && cargoUsed + q.def.unitWeight <= cargoCap;
+            return (
+              <div
+                key={q.def.id}
+                className="flex items-center justify-between gap-2 border border-[#262632] bg-[#0a0a0c] px-2.5 py-1.5"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#ecebe4]">
+                    <span className="truncate">{q.def.shortName}</span>
+                    <span className="text-[9px] font-normal text-[#6c6a76] tabular-nums">
+                      {q.def.unitWeight}u · {q.trend}
+                    </span>
+                  </div>
+                  <div className="text-[9px] text-[#9896a3] tabular-nums">
+                    Buy ${q.buyPrice} · Sell ${q.sellPrice}
+                    {destQuote ? (
+                      <span className={spread > 0 ? ' text-[#4fb477]' : ' text-[#6c6a76]'}>
+                        {' '}· {target.name.split(' ')[0]} ${destQuote.sellPrice} ({spread >= 0 ? `+$${spread}` : `-$${Math.abs(spread)}`})
+                      </span>
+                    ) : null}
+                    {heldQty > 0 && held ? ` · Held ${heldQty} (@$${held.avgBuyPrice})` : ''}
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={!canBuy}
+                    onClick={() => onBuyCargo(q.def.id, 1)}
+                    className="border border-[#262632] bg-[#14141a] px-2 py-1 text-[10px] text-[#ecebe4] hover:border-[#d6a754] disabled:opacity-35 whitespace-nowrap"
+                  >
+                    Buy
+                  </button>
+                  {heldQty > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onSellCargo(q.def.id, heldQty)}
+                      className="border border-[#365a44] bg-[#132018] px-2 py-1 text-[10px] text-[#8fe0ab] hover:border-[#4fb477] whitespace-nowrap"
+                    >
+                      Sell {heldQty}
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
         </div>
-      ) : (
-        <div className="mt-3 flex flex-col gap-1.5">
-          {options.map((opt) => (
-            <button
-              key={opt.method}
-              type="button"
-              disabled={!opt.available}
-              onClick={() => onTravel(targetKey, opt.method)}
-              className="flex items-center justify-between gap-2 border border-[#262632] bg-[#0a0a0c] px-2.5 py-2 text-left hover:border-[#d8d4c8] disabled:opacity-40"
-            >
-              <div className="min-w-0">
-                <div className="text-[11px] font-semibold text-[#ecebe4]">{opt.label}</div>
-                <div className="truncate text-[10px] text-[#9896a3]">
-                  {opt.reason ? opt.reason : opt.note}
+      )}
+
+      {tab === 'boats' && onBuyBoat && (
+        <div className="mt-2.5 max-h-[270px] space-y-2 overflow-y-auto pr-1">
+          {(state.player.boats ?? []).length > 0 && (
+            <div className="space-y-1">
+              <div className="text-[10px] font-semibold text-[#9896a3]">Your Slip</div>
+              {(state.player.boats ?? []).map((b) => {
+                const isEquipped = b.id === activeBoat?.id;
+                return (
+                  <div
+                    key={b.id}
+                    className="flex items-center justify-between gap-2 border border-[#2a3b4e] bg-[#0e151d] px-2.5 py-1.5"
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate text-[11px] font-semibold text-[#ecebe4]">
+                        {b.name} {isEquipped ? '· Active' : ''}
+                      </div>
+                      <div className="text-[9px] text-[#9896a3] tabular-nums">
+                        +{b.cargoBonus}u hold · -{b.riskReduction}% patrol risk · resale ~${b.value}
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      {!isEquipped && onSetActiveBoat && (
+                        <button
+                          type="button"
+                          onClick={() => onSetActiveBoat(b.id)}
+                          className="border border-[#262632] bg-[#0a0a0c] px-2 py-1 text-[10px] text-[#d8d4c8] hover:border-[#6fa2d4] whitespace-nowrap"
+                        >
+                          Use
+                        </button>
+                      )}
+                      {onSellBoat && (
+                        <button
+                          type="button"
+                          onClick={() => onSellBoat(b.id)}
+                          className="border border-[#472525] bg-[#191012] px-2 py-1 text-[10px] text-[#e09393] hover:border-[#b23a3a] whitespace-nowrap"
+                        >
+                          Sell
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          <div className="space-y-1">
+            <div className="text-[10px] font-semibold text-[#9896a3]">Harbor Slip Yard</div>
+            {REGION_BOAT_CATALOG.map((def) => {
+              const owned = (state.player.boats ?? []).some((b) => b.defId === def.id);
+              const canAfford = state.player.cash + state.player.bank >= def.price;
+              return (
+                <div
+                  key={def.id}
+                  className="flex items-center justify-between gap-2 border border-[#262632] bg-[#0a0a0c] px-2.5 py-1.5"
+                >
+                  <div className="min-w-0">
+                    <div className="truncate text-[11px] font-semibold text-[#ecebe4]">{def.name}</div>
+                    <div className="text-[9px] text-[#9896a3] tabular-nums">
+                      +${def.cargoBonus}u hold · -{def.riskReduction}% risk · ${def.price}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={owned || !canAfford}
+                    onClick={() => onBuyBoat(def.id)}
+                    className="shrink-0 border border-[#262632] bg-[#14141a] px-2.5 py-1 text-[10px] text-[#ecebe4] hover:border-[#6fa2d4] disabled:opacity-40 whitespace-nowrap"
+                  >
+                    {owned ? 'Owned' : `$${def.price}`}
+                  </button>
                 </div>
-              </div>
-              <div className="shrink-0 text-right tabular-nums">
-                <div className="text-[11px] font-semibold text-[#d6a754]">
-                  {opt.cost > 0 ? `$${opt.cost}` : 'Free'}
-                </div>
-                <div className={`text-[9px] ${opt.riskPct >= 35 ? 'text-[#d96363]' : 'text-[#6c6a76]'}`}>
-                  Risk {opt.riskPct}%
-                </div>
-              </div>
-            </button>
-          ))}
+              );
+            })}
+          </div>
         </div>
       )}
     </div>
@@ -187,6 +533,10 @@ export const RegionCompassPanel: React.FC<RegionCompassPanelProps> = ({
 }) => {
   const region = state.region;
   if (!region) return null;
+  const activeKey = getActiveSectorKey(state);
+  const activeBoat = getActiveBoat(state);
+  const cargoUsed = getPlayerCargoUsed(state);
+  const cargoCap = getPlayerCargoCapacity(state);
 
   return (
     <section className="border border-[#262632] bg-[#111115] p-4 md:col-span-2">
@@ -195,21 +545,27 @@ export const RegionCompassPanel: React.FC<RegionCompassPanelProps> = ({
           <Compass className="h-4 w-4 text-[#6fa2d4]" /> Regional Compass (3×3)
         </h2>
         <span className="text-[10px] text-[#6c6a76] tabular-nums">
-          Active: {region.sectors[region.activeSectorKey].name} · Crossings {region.travelCount ?? 0}
+          Active: {region.sectors[activeKey].name} · Crossings {region.travelCount ?? 0} · Hold {cargoUsed}/{cargoCap}u
+          {activeBoat ? ` · ${activeBoat.name}` : ''}
         </span>
       </div>
       <div className="mt-3 grid grid-cols-3 gap-2">
         {REGION_KEY_GRID.flat().map((key) => {
           const sec = region.sectors[key];
-          const isActive = key === region.activeSectorKey;
+          const isActive = key === activeKey;
           const isWater = isWaterSector(sec);
+          const propCount = state.properties.filter((pr) => (pr.sectorKey ?? 'C') === key).length;
+          const contactCount = state.npcs.filter(
+            (n) => n.alive && !n.cutOff && !n.inPrison && getNpcSectorKey(n) === key
+          ).length;
+
           return (
             <button
               key={key}
               type="button"
               disabled={isActive}
               onClick={() => onSelectNeighbor(key)}
-              className={`flex min-h-[70px] flex-col justify-between border p-2 text-left transition-colors ${
+              className={`flex min-h-[76px] flex-col justify-between border p-2 text-left transition-colors ${
                 isActive
                   ? 'border-[#d8d4c8] bg-[#1a1a22] text-[#ecebe4]'
                   : isWater
@@ -225,12 +581,21 @@ export const RegionCompassPanel: React.FC<RegionCompassPanelProps> = ({
                 <span className="truncate text-[11px] font-semibold">{sec.name}</span>
                 <span className="shrink-0 text-[9px] text-[#6c6a76]">{key}</span>
               </div>
-              <div className="text-[9px] text-[#9896a3] tabular-nums">
-                {isActive
-                  ? 'Current grid'
-                  : isWater
-                    ? `${sec.kind === 'ocean' ? 'Ocean' : 'Lake'} · Sea ops`
-                    : `${sec.kind === 'city' ? 'City' : 'Town'} · H${sec.heatLevel} · E${sec.economy}${sec.policeSweepActive ? ' · Sweep' : ''}`}
+              <div className="space-y-0.5 text-[9px] text-[#9896a3] tabular-nums">
+                <div>
+                  {isActive
+                    ? 'Current grid'
+                    : isWater
+                      ? `${sec.kind === 'ocean' ? 'Ocean' : 'Lake'} · Sea ops`
+                      : `${sec.kind === 'city' ? 'City' : 'Town'} · H${sec.heatLevel} · E${sec.economy}${sec.policeSweepActive ? ' · Sweep' : ''}`}
+                </div>
+                {!isWater && (propCount > 0 || contactCount > 0) && (
+                  <div className="text-[#c4c1b8]">
+                    {[propCount > 0 ? `${propCount} props` : '', contactCount > 0 ? `${contactCount} contacts` : '']
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </div>
+                )}
               </div>
             </button>
           );

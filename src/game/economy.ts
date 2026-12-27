@@ -3,11 +3,13 @@ import {
   VEHICLE_COLORS,
   WEAPON_CATALOG,
 } from './data';
+import { getActiveSectorKey, getSectorDisplayName, isNpcInActiveSector, isRecordInActiveSector, isRegionActive } from './region';
 import { canUseTurnAction, clamp, cloneGameState, createRng, pick, recordTurnAction, uid } from './utils';
 import type {
   AutoLotListing,
   GameState,
   Npc,
+  RegionSectorKey,
   VehicleRecord,
   WeaponInstance,
 } from './types';
@@ -685,21 +687,38 @@ export function chopVehicle(prev: GameState, vehicleId: string): { state: GameSt
 }
 
 
-export function togglePropertyFront(prev: GameState, tileId: string): { state: GameState; ok: boolean; msg: string } {
+export function togglePropertyFront(
+  prev: GameState,
+  tileId: string,
+  sectorKey?: RegionSectorKey
+): { state: GameState; ok: boolean; msg: string } {
   if (prev.prison) return { state: prev, ok: false, msg: 'Locked in county.' };
-  const pr = prev.properties.find((x) => x.tileId === tileId);
+  const targetKey = sectorKey ?? getActiveSectorKey(prev);
+  const pr =
+    prev.properties.find((x) => x.tileId === tileId && (x.sectorKey ?? 'C') === targetKey) ??
+    prev.properties.find((x) => x.tileId === tileId && isRecordInActiveSector(prev, x.sectorKey)) ??
+    prev.properties.find((x) => x.tileId === tileId);
   if (!pr) return { state: prev, ok: false, msg: 'Property not owned.' };
   if (pr.isFront) return { state: prev, ok: false, msg: 'Already operating as a Business Front.' };
   const fee = 180;
   if (prev.player.cash + prev.player.bank < fee) return { state: prev, ok: false, msg: `Need $${fee} setup filing fee.` };
-  const next = cloneGameState(prev, { tiles: true });
+  const propKey = pr.sectorKey ?? targetKey;
+  const inActive = isRecordInActiveSector(prev, propKey);
+  const next = cloneGameState(prev, inActive ? { tiles: true } : undefined);
   const fromBank = Math.min(next.player.bank, fee);
   next.player.bank -= fromBank;
   next.player.cash -= fee - fromBank;
-  const nPr = next.properties.find((x) => x.tileId === tileId)!;
-  const nTile = next.tiles.find((t) => t.id === tileId);
+  const nPr =
+    next.properties.find((x) => x.tileId === tileId && (x.sectorKey ?? 'C') === propKey) ??
+    next.properties.find((x) => x.tileId === tileId)!;
   nPr.isFront = true;
-  if (nTile) nTile.isFront = true;
+  if (inActive) {
+    const nTile = next.tiles.find((t) => t.id === tileId);
+    if (nTile) nTile.isFront = true;
+  } else if (next.region?.sectors[propKey]?.snapshot) {
+    const patch = next.region.sectors[propKey].snapshot!.tilePatches.find((pt) => pt.id === tileId);
+    if (patch) patch.isFront = true;
+  }
   next.banners.unshift({ id: uid('bn'), title: 'Business Front Live', detail: `${nPr.label}: clean bank deposits unlocked`, tone: 'blue' });
   next.feed.unshift({
     id: uid('f'),
@@ -707,6 +726,7 @@ export function togglePropertyFront(prev: GameState, tileId: string): { state: G
     month: next.month,
     year: next.timeline_year,
     category: 'money',
+    sectorKey: isRegionActive(next) ? propKey : undefined,
     location: nPr.label,
     title: `Opened Front: ${nPr.label}`,
     body: 'Registered an LLC and cash register receipts. Bank deposits waive the 12% clean fee and shave -3 heat/mo.',
@@ -733,6 +753,9 @@ export function canShareWeaponWithNpc(state: GameState, npcId: string): { ok: bo
   const npcJailed = Boolean(npc.inPrison);
   if (isJailed && !npcJailed) return { ok: false, reason: 'Cannot pass steel across the visiting glass.' };
   if (!isJailed && npcJailed) return { ok: false, reason: 'Cannot pass steel into County Pod B.' };
+  if (!isJailed && !npcJailed && !isNpcInActiveSector(state, npc)) {
+    return { ok: false, reason: `In ${getSectorDisplayName(state, npc.sectorKey)}` };
+  }
   if (isJailed && npcJailed) return { ok: true };
   if (npc.grudge === 'blood' || npc.grudge === 'beef') return { ok: false, reason: 'Bad blood — too risky.' };
   if (npc.bond < 25) return { ok: false, reason: 'Need Bond +25 to trust with iron.' };
@@ -911,6 +934,9 @@ export function retrieveWeaponFromNpc(
   if (isJailed !== Boolean(npcSrc.inPrison)) {
     return { state: prev, ok: false, msg: 'Not in the same spot to hand off iron.' };
   }
+  if (!isJailed && !isNpcInActiveSector(prev, npcSrc)) {
+    return { state: prev, ok: false, msg: `${npcSrc.name} is in ${getSectorDisplayName(prev, npcSrc.sectorKey)}.` };
+  }
   const held = (npcSrc.heldWeapons ?? []).find((w) => w.id === weaponId);
   if (!held) return { state: prev, ok: false, msg: 'Weapon not held by contact.' };
   if (held.ownerId !== 'player') return { state: prev, ok: false, msg: 'You gifted that piece — use Borrow instead.' };
@@ -1050,6 +1076,9 @@ export function returnBorrowedWeapon(prev: GameState, weaponId: string): { state
   if (next.player.carryWeaponId === weaponId) next.player.carryWeaponId = null;
 
   if (ownerSrc) {
+    if (!Boolean(prev.prison) && !Boolean(ownerSrc.inPrison) && !isNpcInActiveSector(prev, ownerSrc)) {
+      return { state: prev, ok: false, msg: `${ownerSrc.name} is in ${getSectorDisplayName(prev, ownerSrc.sectorKey)}.` };
+    }
     const owner = next.npcs.find((n) => n.id === ownerSrc.id)!;
     if (Boolean(next.prison) !== Boolean(owner.inPrison)) {
       return { state: prev, ok: false, msg: `${owner.name} isn’t in the same spot to take it back.` };

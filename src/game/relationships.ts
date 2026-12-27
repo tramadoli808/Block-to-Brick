@@ -22,6 +22,15 @@ import { maybeStartPregnancy } from './pregnancy';
 import { damageActiveVehicle, damageCarryWeapon, getCarryWeapon, markActiveVehicleHot, markCarryWeaponHot, reclaimOrDropNpcWeapons, rollConflictLethality } from './economy';
 import { eliminateGangLeader, getPairTreaty, getRankLabel, shiftPairRelation, syncGangLeadersFromNpcs } from './gangPolitics';
 import { createPrisonState, recordPlayerCrime } from './prisonAndCourt';
+import {
+  getActiveSectorKey,
+  getNpcSectorKey,
+  getSectorDisplayName,
+  isNpcInActiveSector,
+  isRegionActive,
+  isWaterSector,
+  REGION_SLOTS,
+} from './region';
 import { canUseTurnAction, clamp, cloneGameState, createRng, formatDate, pick, pronouns, recordTurnAction, uid } from './utils';
 import type { CreateNpcFn } from './gangOps';
 import type {
@@ -45,6 +54,7 @@ export const RELATIONSHIP_ACTIONS: NpcActionMeta[] = [
   { id: 'compliment', label: 'Compliment', group: 'social' },
   { id: 'intro', label: 'Ask Intro', group: 'social' },
   { id: 'gift', label: 'Gift ($35)', group: 'support' },
+  { id: 'wire_cash', label: 'Wire Cash ($75)', group: 'support' },
   { id: 'ask_cash', label: 'Ask Cash', group: 'support' },
   { id: 'crash_couch', label: 'Crash Couch', group: 'support' },
   { id: 'job_plug', label: 'Job Plug', group: 'support' },
@@ -52,6 +62,8 @@ export const RELATIONSHIP_ACTIONS: NpcActionMeta[] = [
   { id: 'lay_low', label: 'Lay Low', group: 'support' },
   { id: 'post_bail', label: 'Post Bail', group: 'support' },
   { id: 'breakout_npc', label: 'Break Out', group: 'crew', dangerous: true },
+  { id: 'invite_city', label: 'Invite Here ($60)', group: 'social' },
+  { id: 'dispatch_city', label: 'Send on Run', group: 'crew' },
   { id: 'flirt', label: 'Flirt', group: 'romance' },
   { id: 'date', label: 'Date ($45)', group: 'romance' },
   { id: 'make_love', label: 'Intimate', group: 'romance' },
@@ -82,6 +94,9 @@ const REPEATABLE_NPC_ACTIONS = new Set<RelationshipActionId>([
   'compliment',
   'intro',
   'gift',
+  'wire_cash',
+  'invite_city',
+  'dispatch_city',
   'ask_cash',
   'crash_couch',
   'job_plug',
@@ -104,6 +119,7 @@ const REPEATABLE_NPC_ACTIONS = new Set<RelationshipActionId>([
 
 const GLOBAL_NPC_CAPS: Partial<Record<RelationshipActionId, { key: string; max: number; reason: string }>> = {
   intro: { key: 'npc:intro_total', max: 2, reason: 'Monthly intro limit (2/mo)' },
+  wire_cash: { key: 'npc:wire_cash_total', max: 3, reason: 'Monthly wire limit (3/mo)' },
   ask_cash: { key: 'npc:ask_cash_total', max: 2, reason: 'Monthly cash ask limit (2/mo)' },
   rob: { key: 'npc:rob_total', max: 2, reason: 'Monthly shakedown limit (2/mo)' },
   tax_npc: { key: 'npc:tax_total', max: 2, reason: 'Monthly tax limit (2/mo)' },
@@ -241,6 +257,9 @@ function getBaseRelationshipActionRule(
 
   // NPC locked in County (player is free)
   if (npcJailed) {
+    if (action === 'wire_cash' || action === 'invite_city' || action === 'dispatch_city') {
+      return { visible: false, enabled: false };
+    }
     if (action === 'talk') return { visible: true, enabled: true, label: 'Jail Visit' };
     if (action === 'compliment') return { visible: true, enabled: true, label: 'Send Letter' };
     if (action === 'gift') return { visible: true, enabled: p.cash >= 35, label: 'Put $35 on Books', reason: p.cash < 35 ? 'Need $35 cash' : undefined };
@@ -268,6 +287,125 @@ function getBaseRelationshipActionRule(
     if (action === 'cut_off') return !(isMinor && isFamily) ? { visible: true, enabled: true } : { visible: false, enabled: false };
     return { visible: false, enabled: false, reason: 'They are in county' };
   }
+
+  // Regional mobility & distance rules (only active when neighbor_region plugin is ON)
+  const regionOn = isRegionActive(state);
+  const isHere = !regionOn || isNpcInActiveSector(state, npc);
+  if (!regionOn && (action === 'wire_cash' || action === 'invite_city' || action === 'dispatch_city')) {
+    return { visible: false, enabled: false };
+  }
+  if (regionOn) {
+    if (action === 'wire_cash') {
+      if (isHere || isBaby || isKid || isStreetTeen) return { visible: false, enabled: false };
+      return {
+        visible: true,
+        enabled: p.cash + p.bank >= 75,
+        label: 'Wire $75',
+        reason: p.cash + p.bank < 75 ? 'Need $75 funds' : undefined,
+      };
+    }
+    if (action === 'invite_city') {
+      if (isHere || npc.age < 16) return { visible: false, enabled: false };
+      return {
+        visible: true,
+        enabled: npc.grudge !== 'blood' && p.cash + p.bank >= 60,
+        label: 'Invite Here ($60)',
+        reason: npc.grudge === 'blood' ? 'Blood grudge' : p.cash + p.bank < 60 ? 'Need $60 funds' : undefined,
+      };
+    }
+    if (action === 'dispatch_city') {
+      if (!isHere || npc.age < 18 || npc.isChild) return { visible: false, enabled: false };
+      return {
+        visible: true,
+        enabled: npc.grudge !== 'blood',
+        label: 'Send on Run',
+        reason: npc.grudge === 'blood' ? 'Blood grudge' : undefined,
+      };
+    }
+  }
+
+  const normalRule = getFreeWorldRelationshipRule(state, npc, action, baseLabel);
+  if (regionOn && !isHere) {
+    const remoteCityName = getSectorDisplayName(state, npc.sectorKey);
+    if (PHYSICAL_ONLY_ACTIONS.has(action)) {
+      if (!normalRule.visible) return normalRule;
+      return { ...normalRule, enabled: false, reason: `In ${remoteCityName}` };
+    }
+    if (action === 'talk' && normalRule.visible) {
+      return { ...normalRule, label: npc.age < 15 ? 'Video Call' : 'Call / Check In' };
+    }
+    if (action === 'compliment' && normalRule.visible) {
+      return { ...normalRule, label: 'Send Note' };
+    }
+    if (action === 'gift' && normalRule.visible) {
+      return {
+        ...normalRule,
+        enabled: p.cash + p.bank >= 35,
+        label: 'Wire $35',
+        reason: p.cash + p.bank < 35 ? 'Need $35 funds' : undefined,
+      };
+    }
+    if (action === 'ask_cash' && normalRule.visible) {
+      const blood = npc.grudge === 'blood';
+      return {
+        ...normalRule,
+        enabled: !blood && npc.bond >= 20,
+        label: 'Ask Wire',
+        reason: blood ? 'Blood grudge' : npc.bond < 20 ? 'Need +20 bond' : undefined,
+      };
+    }
+    if (action === 'intro' && normalRule.visible) {
+      return { ...normalRule, label: 'Phone Intro' };
+    }
+    if (action === 'argue' && normalRule.visible) {
+      return { ...normalRule, label: 'Argue (Phone)' };
+    }
+    if (action === 'hush_money' && normalRule.visible) {
+      return { ...normalRule, label: 'Wire Hush ($95)' };
+    }
+    if (action === 'contract_hit' && normalRule.visible) {
+      const fee = p.gangId ? 140 : 320;
+      return { ...normalRule, label: `Out-of-City Hit ($${fee})` };
+    }
+  }
+  return normalRule;
+}
+
+const PHYSICAL_ONLY_ACTIONS = new Set<RelationshipActionId>([
+  'hang_out',
+  'crash_couch',
+  'job_plug',
+  'borrow_car',
+  'lay_low',
+  'flirt',
+  'date',
+  'make_love',
+  'marry',
+  'intimidate',
+  'beat_up',
+  'rob',
+  'tax_npc',
+  'set_up',
+  'kill',
+  'recruit',
+  'promote',
+  'demote',
+  'snitch',
+]);
+
+function getFreeWorldRelationshipRule(
+  state: GameState,
+  npc: Npc,
+  action: RelationshipActionId,
+  baseLabel: string
+): { visible: boolean; enabled: boolean; label?: string; reason?: string } {
+  const p = state.player;
+  const isBaby = npc.age < 6;
+  const isKid = npc.age < 15;
+  const isStreetTeen = npc.age >= 15 && npc.age < 18;
+  const isPartner = npc.group === 'partner';
+  const isFamily = npc.group === 'family';
+  const isKin = isBiologicalKin(state, npc);
 
   // Age gates for babies, toddlers & minors
   if (isBaby) {
@@ -436,6 +574,9 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
 
   const isJailed = Boolean(next.prison);
   const npcJailed = Boolean(npc.inPrison);
+  const regionOn = isRegionActive(next);
+  const isRemoteFree = !isJailed && !npcJailed && regionOn && !isNpcInActiveSector(next, npc);
+  const remoteCityName = isRemoteFree ? getSectorDisplayName(next, npc.sectorKey) : null;
   if (isJailed && npcJailed) {
     if (action === 'talk') recordTurnAction(next, `prison:talk:${npc.id}`);
     else if (action === 'flirt' || action === 'make_love') recordTurnAction(next, `prison:romance:${npc.id}`);
@@ -449,7 +590,9 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       : 'County Pod Phone'
     : npcJailed
       ? 'County Visiting Glass'
-      : next.tiles.find((t) => t.id === npc.tileId)?.label ?? '4th St Diner';
+      : remoteCityName
+        ? `Phone (${remoteCityName})`
+        : next.tiles.find((t) => t.id === npc.tileId)?.label ?? '4th St Diner';
   const gang = npc.gangId ? next.gangs.find((g) => g.id === npc.gangId) : null;
   const dStr = formatDate(next.month, next.timeline_year);
   const carry = getCarryWeapon(next);
@@ -495,8 +638,8 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
     }
   }
 
-  // Free-world grudge cointoss: beef / blood / tension makes walking up genuinely risky
-  if (!handledByGrudge && !isJailed && !npcJailed && npc.age >= 15 && grudgeFriendlyActions.includes(action)) {
+  // Free-world grudge cointoss (same-city only: phone calls/wires don't trigger in-person curb fights)
+  if (!handledByGrudge && !isJailed && !npcJailed && isNpcInActiveSector(next, npc) && npc.age >= 15 && grudgeFriendlyActions.includes(action)) {
     const perc = getPerceptionBonus(p);
     if (npc.grudge === 'blood') {
       handledByGrudge = true;
@@ -655,6 +798,12 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
         title = `Visited ${npc.name} at County`;
         body = `Sat across scratched plexiglass trading updates on the outside block.`;
         deltas.push({ label: `+${8 + comfortBonus} bond`, tone: 'pos' });
+      } else if (remoteCityName) {
+        title = `Called ${npc.name} (${remoteCityName})`;
+        body = npc.age < 6
+          ? `Video-called ${npc.name} while they ran around back in ${remoteCityName}.`
+          : `Checked in over the phone with ${npc.name} out in ${remoteCityName}: "${rum}"`;
+        deltas.push({ label: `+${8 + comfortBonus} bond`, tone: 'pos' }, { label: npcWasLowMood ? 'comforted' : 'long distance', tone: 'blue' });
       } else if (npc.age < 6) {
         title = `Played With ${npc.name}`;
         body = `Spent quiet time at home making ${npc.name} laugh.`;
@@ -698,6 +847,9 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       } else if (npcJailed) {
         title = `Sent Mail to ${npc.name}`;
         body = `Told ${pr.obj} to keep ${pr.poss} head up inside County.`;
+      } else if (remoteCityName) {
+        title = `Sent Note to ${npc.name}`;
+        body = `Sent a clean text and check-in out to ${remoteCityName}.`;
       } else if (npc.age < 18) {
         title = `Encouraged ${npc.name}`;
         body = npc.isChild
@@ -710,8 +862,15 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       deltas.push({ label: '+9 bond', tone: 'pos' });
       break;
     case 'gift': {
-      if (p.cash < 35) return prev;
-      p.cash -= 35;
+      if (remoteCityName) {
+        if (p.cash + p.bank < 35) return prev;
+        const fromBank = Math.min(p.bank, 35);
+        p.bank -= fromBank;
+        p.cash -= 35 - fromBank;
+      } else {
+        if (p.cash < 35) return prev;
+        p.cash -= 35;
+      }
       const liftBonus = npcWasLowMood ? 6 : 0;
       npc.bond = clamp(npc.bond + 22 + liftBonus, -100, 100);
       shiftNpcStats(npc, { stress: -14, mood: 18 });
@@ -719,6 +878,9 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       if (npcJailed) {
         title = `Put $35 on ${npc.name}'s Books`;
         body = `Dropped commissary credit through the county kiosk.`;
+      } else if (remoteCityName) {
+        title = `Wired $35 Gift to ${npc.name}`;
+        body = `Sent a $35 mobile transfer to ${npc.name} out in ${remoteCityName}.`;
       } else if (npc.age < 6) {
         title = `Bought Toys & Supplies for ${npc.name}`;
         body = `Picked up fresh clothes, snacks, and a new toy from the strip.`;
@@ -730,6 +892,70 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       }
       deltas.push({ label: '-$35', tone: 'neg' }, { label: `+${22 + liftBonus} bond`, tone: 'pos' });
       if (liftBonus > 0) deltas.push({ label: 'lifted spirits', tone: 'blue' });
+      break;
+    }
+    case 'wire_cash': {
+      if (p.cash + p.bank < 75) return prev;
+      const fromBank = Math.min(p.bank, 75);
+      p.bank -= fromBank;
+      p.cash -= 75 - fromBank;
+      npc.bond = clamp(npc.bond + 24, -100, 100);
+      if (npc.grudge !== 'blood') upgradeGrudge(npc, -18);
+      shiftNpcStats(npc, { stress: -16, mood: 20 });
+      title = `Wired $75 to ${npc.name}`;
+      body = `Transferred $75 directly to ${npc.name}'s card in ${remoteCityName ?? getSectorDisplayName(next, npc.sectorKey)}.`;
+      deltas.push({ label: '-$75', tone: 'neg' }, { label: '+24 bond', tone: 'pos' });
+      break;
+    }
+    case 'invite_city': {
+      if (p.cash + p.bank < 60) return prev;
+      const fromBank = Math.min(p.bank, 60);
+      p.bank -= fromBank;
+      p.cash -= 60 - fromBank;
+      const activeKey = getActiveSectorKey(next);
+      const fromCity = getSectorDisplayName(next, npc.sectorKey);
+      const permanent = npc.group === 'partner' || npc.married || npc.engaged || npc.bond >= 60;
+      const originKey = npc.homeSectorKey ?? getNpcSectorKey(npc);
+      npc.sectorKey = activeKey;
+      if (permanent) {
+        npc.homeSectorKey = activeKey;
+        npc.travelState = null;
+        title = `${npc.name} Moved to ${next.city.name}`;
+        body = `Covered $60 fare from ${fromCity}. ${npc.name} packed up and relocated to ${next.city.name} with you.`;
+        deltas.push({ label: '-$60', tone: 'neg' }, { label: `moved → ${next.city.name}`, tone: 'blue' });
+      } else {
+        npc.homeSectorKey = originKey;
+        npc.travelState = { kind: 'visiting', returnTurn: next.turn + 2, originSectorKey: originKey };
+        title = `${npc.name} Visiting ${next.city.name} (2m)`;
+        body = `Sent $60 fare from ${fromCity}. ${npc.name} arrived in ${next.city.name} for a 2-month visit.`;
+        deltas.push({ label: '-$60', tone: 'neg' }, { label: 'visiting 2m', tone: 'blue' });
+      }
+      npc.bond = clamp(npc.bond + 12, -100, 100);
+      shiftNpcStats(npc, { stress: -10, mood: 14 });
+      break;
+    }
+    case 'dispatch_city': {
+      const curKey = getActiveSectorKey(next);
+      const landChoices = REGION_SLOTS.map((sl) => next.region?.sectors[sl.key]).filter(
+        (sec): sec is NonNullable<typeof sec> => Boolean(sec && !isWaterSector(sec) && sec.key !== curKey)
+      );
+      const dest = landChoices[Math.floor(rng() * landChoices.length)];
+      if (!dest) return prev;
+      npc.homeSectorKey = npc.homeSectorKey ?? curKey;
+      npc.sectorKey = dest.key;
+      npc.travelState = { kind: 'visiting', returnTurn: next.turn + 2, originSectorKey: curKey };
+      p.clout += 6;
+      const hustleCut = npc.group === 'crew' ? 45 + Math.floor(rng() * 45) : 0;
+      if (hustleCut > 0) {
+        p.cash += hustleCut;
+        p.peakCash = Math.max(p.peakCash, p.cash + p.bank);
+      }
+      title = `Sent ${npc.name} to ${dest.name}`;
+      body = hustleCut > 0
+        ? `Dispatched ${npc.name} across county lines to ${dest.name} for 2 months to handle runs (+$${hustleCut} advance).`
+        : `Sent ${npc.name} out to ${dest.name} on a 2-month errand.`;
+      deltas.push({ label: `sent → ${dest.name}`, tone: 'blue' }, { label: '+6 clout', tone: 'gold' });
+      if (hustleCut > 0) deltas.push({ label: `+$${hustleCut}`, tone: 'pos' });
       break;
     }
     case 'ask_cash':
@@ -754,14 +980,21 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
           title = `${npc.name} Passed`;
           body = `Said ${pr.subj} is tight on cash right now.`;
         }
-      } else if (npc.bond >= 28 && !npcJailed && npc.age >= 18) {
+      } else if (npc.bond >= (remoteCityName ? 20 : 28) && !npcJailed && npc.age >= 18) {
         const give = 40 + Math.floor(rng() * 55);
-        p.cash += give;
+        if (remoteCityName) {
+          p.bank += give;
+        } else {
+          p.cash += give;
+        }
+        p.peakCash = Math.max(p.peakCash, p.cash + p.bank);
         npc.bond = clamp(npc.bond - 8, -100, 100);
         shiftNpcStats(npc, { stress: 7, mood: -5 });
-        title = `${npc.name} Fronted $${give}`;
-        body = `Slid folded bills cleanly into your hand outside ${spot}.`;
-        deltas.push({ label: `+$${give}`, tone: 'pos' }, { label: '-8 bond', tone: 'neutral' });
+        title = remoteCityName ? `${npc.name} Wired $${give}` : `${npc.name} Fronted $${give}`;
+        body = remoteCityName
+          ? `Sent $${give} to your checking account from ${remoteCityName}.`
+          : `Slid folded bills cleanly into your hand outside ${spot}.`;
+        deltas.push({ label: remoteCityName ? `+$${give} bank` : `+$${give}`, tone: 'pos' }, { label: '-8 bond', tone: 'neutral' });
       } else {
         title = `${npc.name} Passed`;
         body = `Said ${pr.subj} is tight on bills too.`;
@@ -1003,8 +1236,10 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       npc.bond = clamp(npc.bond - 22, -100, 100);
       upgradeGrudge(npc, 18);
       shiftNpcStats(npc, { stress: 14, mood: -16 });
-      title = `Heated Words With ${npc.name}`;
-      body = `Voices echoed hard across ${spot}.`;
+      title = remoteCityName ? `Heated Call With ${npc.name}` : `Heated Words With ${npc.name}`;
+      body = remoteCityName
+        ? `Arguments snapped back and forth over the phone across ${remoteCityName}.`
+        : `Voices echoed hard across ${spot}.`;
       deltas.push({ label: '-22 bond', tone: 'neg' }, { label: `grudge: ${npc.grudge}`, tone: 'heat' });
       break;
     case 'intimidate': {
@@ -1200,8 +1435,10 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       if (next.pendingTrial) {
         next.pendingTrial.evidence = clamp(next.pendingTrial.evidence - 10, 12, 98);
       }
-      title = `Paid Hush Money to ${npc.name}`;
-      body = `Slid $${fee} to keep ${npc.name}'s lips zipped when detectives roll through ${spot}.`;
+      title = remoteCityName ? `Wired Hush Money to ${npc.name}` : `Paid Hush Money to ${npc.name}`;
+      body = remoteCityName
+        ? `Wired $${fee} to ${npc.name} in ${remoteCityName} to stay quiet when detectives ask questions.`
+        : `Slid $${fee} to keep ${npc.name}'s lips zipped when detectives roll through ${spot}.`;
       quote = 'Didn’t see a thing.';
       deltas.push({ label: `-$${fee}`, tone: 'neg' }, { label: '-10 heat', tone: 'pos' }, { label: '-grudge', tone: 'pos' });
       break;
@@ -1256,10 +1493,13 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
             gangColor: gang?.color ?? null,
             gangTag: gang?.tag ?? null,
             deceasedRole: npc.crewRank >= 5 ? 'rival_boss' : npc.group === 'family' ? 'player_family' : undefined,
+            sectorKey: regionOn ? getNpcSectorKey(npc) : undefined,
           });
         }
         title = `Contract Fulfilled: ${npc.name}`;
-        body = `Paid $${fee} (${isCrewed ? 'crew runner' : 'solo broker'}) — ${npc.name} never made it home from ${spot}.`;
+        body = remoteCityName
+          ? `Paid $${fee} out-of-city (${isCrewed ? 'crew runner' : 'solo broker'}) — ${npc.name} was caught slippin' in ${remoteCityName}.`
+          : `Paid $${fee} (${isCrewed ? 'crew runner' : 'solo broker'}) — ${npc.name} never made it home from ${spot}.`;
         deltas.push({ label: `-$${fee}`, tone: 'neg' }, { label: '+22 clout', tone: 'gold' }, { label: '+20 heat', tone: 'heat' });
       } else {
         upgradeGrudge(npc, 70);
@@ -1328,6 +1568,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
             gangColor: gang?.color ?? null,
             gangTag: gang?.tag ?? null,
             deceasedRole: npc.crewRank >= 5 ? 'rival_boss' : npc.group === 'family' ? 'player_family' : undefined,
+            sectorKey: regionOn ? getNpcSectorKey(npc) : undefined,
           });
         }
       }
@@ -1453,14 +1694,30 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       deltas.push({ label: npc.role, tone: 'neg' });
       break;
     }
-    case 'call_backup':
+    case 'call_backup': {
       if (npc.bond < 18) return prev;
       p.clout += 8;
       p.stress = clamp(p.stress - 10, 0, 100);
-      title = `${npc.name} Rolled Through`;
-      body = `Stepped out beside you outside ${spot}.`;
-      deltas.push({ label: '+8 clout', tone: 'gold' });
+      if (remoteCityName && npc.bond >= 45) {
+        const activeKey = getActiveSectorKey(next);
+        const originKey = npc.homeSectorKey ?? getNpcSectorKey(npc);
+        npc.sectorKey = activeKey;
+        npc.homeSectorKey = originKey;
+        npc.travelState = { kind: 'visiting', returnTurn: next.turn + 1, originSectorKey: originKey };
+        title = `${npc.name} Rode In From ${remoteCityName}`;
+        body = `Picked up your SOS call and rolled into ${next.city.name} for the month.`;
+        deltas.push({ label: '+8 clout', tone: 'gold' }, { label: 'arrived 1m', tone: 'blue' });
+      } else if (remoteCityName) {
+        title = `${npc.name} Backed You Remotely`;
+        body = `Made calls from ${remoteCityName} to put weight behind your name.`;
+        deltas.push({ label: '+8 clout', tone: 'gold' });
+      } else {
+        title = `${npc.name} Rolled Through`;
+        body = `Stepped out beside you outside ${spot}.`;
+        deltas.push({ label: '+8 clout', tone: 'gold' });
+      }
       break;
+    }
     case 'snitch':
       if (npc.inPrison) return prev;
       category = 'law';
@@ -1513,6 +1770,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
     month: next.month,
     year: next.timeline_year,
     category,
+    sectorKey: regionOn ? getActiveSectorKey(next) : undefined,
     title,
     location: spot,
     body,

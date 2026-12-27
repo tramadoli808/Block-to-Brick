@@ -210,7 +210,10 @@ export type RelationshipActionId =
   | 'breakout_npc'
   | 'tax_npc'
   | 'contract_hit'
-  | 'hush_money';
+  | 'hush_money'
+  | 'wire_cash'
+  | 'invite_city'
+  | 'dispatch_city';
 
 export type EducationLevel = 'none' | 'ged' | 'trade' | 'college' | 'law';
 export type SkillKey = 'tech' | 'business' | 'music' | 'law' | 'street';
@@ -426,7 +429,8 @@ export interface WorldNewsItem {
   turn: number;
   month: number;
   year: number;
-  scope: 'local' | 'world';
+  scope: 'local' | 'world' | 'regional';
+  sectorKey?: RegionSectorKey;
   headline: string;
   detail: string;
   effectTag: string;
@@ -635,6 +639,9 @@ export interface Gang {
   defectedBlockedUntil?: number;
   weaponStash?: WeaponInstance[];
   stashHeat?: number;
+  originSectorKey?: RegionSectorKey;
+  isSatellite?: boolean;
+  parentRegionalGangId?: GangId | null;
 }
 
 export interface NpcHistoryEntry {
@@ -703,6 +710,13 @@ export interface Npc {
   mood?: number;
   interactionCount?: number;
   lastLossTurn?: number;
+  sectorKey?: RegionSectorKey;
+  homeSectorKey?: RegionSectorKey;
+  travelState?: {
+    kind: 'visiting';
+    returnTurn: number;
+    originSectorKey: RegionSectorKey;
+  } | null;
 }
 
 export type MusicReleaseFormat = 'single' | 'mixtape' | 'ep';
@@ -776,6 +790,7 @@ export interface WorldNpcPregnancy {
 
 export interface PropertyRecord {
   tileId: string;
+  sectorKey?: RegionSectorKey;
   label: string;
   zone: ZoneType;
   purchasePrice: number;
@@ -790,6 +805,7 @@ export interface PropertyRecord {
 
 export interface RacketRecord {
   tileId: string;
+  sectorKey?: RegionSectorKey;
   label: string;
   zone: ZoneType;
   gangId: GangId | null;
@@ -806,6 +822,7 @@ export interface FeedEntry {
   month: number;
   year: number;
   category: FeedCategory;
+  sectorKey?: RegionSectorKey;
   title: string;
   location: string;
   body: string;
@@ -860,6 +877,7 @@ export interface MemorialRecord {
   id: string;
   name: string;
   tileId: string;
+  sectorKey?: RegionSectorKey;
   col: number;
   row: number;
   yearDied: number;
@@ -903,6 +921,7 @@ export interface GraveyardEntry {
   heritage: HeritageMixEntry[];
   timelineGen: number;
   lastTileId: string;
+  sectorKey?: RegionSectorKey;
   playerEntityId?: string;
 }
 
@@ -1040,6 +1059,10 @@ export interface PlayerState {
   drugStash?: DrugStashMap;
   drugTolerance?: number;
   trapHeat?: number;
+  sectorHomes?: Partial<Record<RegionSectorKey, string>>;
+  boats?: BoatRecord[];
+  activeBoatId?: string | null;
+  cargoManifest?: Partial<Record<RegionCommodityId, RegionCargoLot>>;
 }
 
 export type RadioStationId = 'street' | 'night' | 'county' | 'custom';
@@ -1133,11 +1156,67 @@ export interface RegionTilePatch {
   rep: number;
 }
 
+export type RegionCommodityId =
+  | 'cigars'
+  | 'auto_parts'
+  | 'electronics'
+  | 'med_supplies'
+  | 'spices'
+  | 'bootleg_media';
+
+export interface RegionCargoLot {
+  commodityId: RegionCommodityId;
+  qty: number;
+  avgBuyPrice: number;
+  originSectorKey: RegionSectorKey;
+}
+
+export interface BoatDef {
+  id: string;
+  name: string;
+  price: number;
+  resale: number;
+  cargoBonus: number;
+  riskReduction: number;
+  speedBonus: number;
+  blurb: string;
+}
+
+export interface BoatRecord {
+  id: string;
+  defId: string;
+  name: string;
+  value: number;
+  condition: number;
+  cargoBonus: number;
+  riskReduction: number;
+  speedBonus: number;
+  dockedSectorKey: RegionSectorKey;
+}
+
+export interface PendingCheckpoint {
+  id: string;
+  fromKey: RegionSectorKey;
+  targetKey: RegionSectorKey;
+  method: RegionCrossingMethod;
+  fareCost: number;
+  riskPct: number;
+  reason: string;
+  severity: 'routine' | 'targeted' | 'dragnet';
+  hasContraband: boolean;
+  hasHotWeapon: boolean;
+  wantedFugitive: boolean;
+  bribeCost: number;
+  location: string;
+}
+
 export interface RegionSectorSnapshot {
   city: CityMeta;
   playerHeat: number;
   lastVisitedTurn: number;
+  homeTileId?: string;
   tilePatches: RegionTilePatch[];
+  localGangs?: Gang[];
   gangSummaries: Array<{
     id: GangId;
     name: string;
@@ -1146,6 +1225,8 @@ export interface RegionSectorSnapshot {
     strength: number;
     treasury?: number;
     turfCount: number;
+    isSatellite?: boolean;
+    originSectorKey?: RegionSectorKey;
   }>;
   visitedCount: number;
 }
@@ -1176,6 +1257,9 @@ export interface RegionSector {
     e?: string;
     w?: string;
   };
+  /** Edge road coordinates along each outer border so highway/bridge connectors snap cleanly. */
+  edgeRoadCols?: { n?: number[]; s?: number[] };
+  edgeRoadRows?: { w?: number[]; e?: number[] };
   snapshot?: RegionSectorSnapshot | null;
 }
 
@@ -1225,6 +1309,7 @@ export interface GameState {
   pendingEvent: PendingEvent | null;
   pendingAmbush: PendingAmbush | null;
   pendingEncounter: StreetEncounter | null;
+  pendingCheckpoint?: PendingCheckpoint | null;
   eventCooldowns: Record<string, number>;
   turnActions?: Record<string, number>;
   banners: MilestoneBanner[];

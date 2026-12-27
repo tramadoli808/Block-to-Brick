@@ -12,10 +12,12 @@ import type {
   SkillKey,
 } from './types';
 
+import { getActiveSectorKey, isRecordInActiveSector, isRegionActive } from './region';
 import { killNpc } from './mortality';
 import { ensureHoodCultureFields } from './hoodCulture';
 import { nieceNephewRoleLabel, repairLineageState } from './lineage';
 import { canUseTurnAction, clamp, cloneGameState, recordTurnAction, uid } from './utils';
+import type { RegionSectorKey } from './types';
 
 export function defaultSkills(): Record<SkillKey, number> {
   return { tech: 8, business: 8, music: 8, law: 5, street: 12 };
@@ -36,6 +38,9 @@ export function ensureLifeFields(state: GameState): void {
   if (p.activeMission === undefined) p.activeMission = null;
   if (p.scannerActiveTurn === undefined) p.scannerActiveTurn = 0;
   if (p.nextPropDiscountPct === undefined) p.nextPropDiscountPct = 0;
+  if (!p.sectorHomes) p.sectorHomes = {};
+  if (!Array.isArray(p.boats)) p.boats = [];
+  if (!p.cargoManifest || Array.isArray(p.cargoManifest)) p.cargoManifest = {};
   if (!Array.isArray(state.rackets)) state.rackets = [];
   if (!Array.isArray(state.pregnancies)) state.pregnancies = [];
   if (!Array.isArray(state.worldPregnancies)) state.worldPregnancies = [];
@@ -531,6 +536,7 @@ export function tickAgingBillsAndHealth(
           const fbId = getFallbackHomeTileId(state);
           p.homeTileId = fbId;
           p.rentedTileId = null;
+          p.sectorHomes = { ...(p.sectorHomes ?? {}), [getActiveSectorKey(state)]: fbId };
           for (const t of state.tiles) {
             t.isHome = t.id === fbId;
           }
@@ -809,30 +815,57 @@ export function takeOrPayLoan(
   return { state: next, ok: true, msg: `Paid $${pay} toward loan.` };
 }
 
-export function sellProperty(prev: GameState, tileId: string): { state: GameState; ok: boolean; msg: string } {
+export function sellProperty(
+  prev: GameState,
+  tileId: string,
+  sectorKey?: RegionSectorKey
+): { state: GameState; ok: boolean; msg: string } {
   if (prev.prison) return { state: prev, ok: false, msg: 'Cannot sell deeds from county.' };
-  const prop = prev.properties.find((x) => x.tileId === tileId);
+  const targetKey = sectorKey ?? getActiveSectorKey(prev);
+  const prop =
+    prev.properties.find((x) => x.tileId === tileId && (x.sectorKey ?? 'C') === targetKey) ??
+    prev.properties.find((x) => x.tileId === tileId && isRecordInActiveSector(prev, x.sectorKey)) ??
+    prev.properties.find((x) => x.tileId === tileId);
   if (!prop) return { state: prev, ok: false, msg: 'Property not owned.' };
-  const next = cloneGameState(prev, { tiles: true });
+  const propKey = prop.sectorKey ?? targetKey;
+  const inActive = isRecordInActiveSector(prev, propKey);
+  const next = cloneGameState(prev, inActive ? { tiles: true } : undefined);
   ensureLifeFields(next);
   const p = next.player;
   const bizBonus = clamp((p.skills?.business ?? 8) * 0.0015, 0, 0.14);
   const invest = prop.purchasePrice + (prop.upgradeLevel === 1 ? 180 : prop.upgradeLevel === 2 ? 540 : prop.upgradeLevel === 3 ? 1080 : 0) + (prop.isFront ? 120 : 0);
   const salePrice = Math.round(invest * (0.8 + bizBonus));
 
-  next.properties = next.properties.filter((x) => x.tileId !== tileId);
-  const tile = next.tiles.find((t) => t.id === tileId);
-  if (tile) {
-    tile.owner = null;
-    tile.isFront = false;
-    tile.upgradeLevel = 0;
-    if (tile.isHome) {
-      tile.isHome = false;
-      const fbId = getFallbackHomeTileId(next);
-      p.homeTileId = fbId;
-      p.rentedTileId = null;
-      const oak = next.tiles.find((t) => t.id === fbId);
-      if (oak) oak.isHome = true;
+  next.properties = next.properties.filter((x) => !(x.tileId === tileId && (x.sectorKey ?? 'C') === propKey));
+  if (inActive) {
+    const tile = next.tiles.find((t) => t.id === tileId);
+    if (tile) {
+      tile.owner = null;
+      tile.isFront = false;
+      tile.upgradeLevel = 0;
+      if (tile.isHome) {
+        tile.isHome = false;
+        const fbId = getFallbackHomeTileId(next);
+        p.homeTileId = fbId;
+        p.rentedTileId = null;
+        p.sectorHomes = { ...(p.sectorHomes ?? {}), [propKey]: fbId };
+        const oak = next.tiles.find((t) => t.id === fbId);
+        if (oak) oak.isHome = true;
+      }
+    }
+  } else if (next.region?.sectors[propKey]?.snapshot) {
+    const snap = next.region.sectors[propKey].snapshot!;
+    const patch = snap.tilePatches.find((pt) => pt.id === tileId);
+    if (patch) {
+      patch.owner = null;
+      patch.isFront = false;
+      patch.upgradeLevel = 0;
+    }
+    if (snap.homeTileId === tileId) {
+      delete snap.homeTileId;
+    }
+    if (p.sectorHomes?.[propKey] === tileId) {
+      delete p.sectorHomes[propKey];
     }
   }
   p.bank += salePrice;
@@ -843,6 +876,7 @@ export function sellProperty(prev: GameState, tileId: string): { state: GameStat
     month: next.month,
     year: next.timeline_year,
     category: 'money',
+    sectorKey: isRegionActive(next) ? propKey : undefined,
     location: prop.label,
     title: `Sold Property: ${prop.label} (+$${salePrice})`,
     body: `Closed escrow and wired $${salePrice} straight into First Civic Bank${bizBonus >= 0.08 ? ' (boosted by Business skill)' : ''}.`,
@@ -876,6 +910,7 @@ export function rentResidentialProperty(prev: GameState, tileId: string): { stat
   p.cash -= leaseUpfront - fromBank;
   p.rentedTileId = tile.id;
   p.homeTileId = tile.id;
+  p.sectorHomes = { ...(p.sectorHomes ?? {}), [getActiveSectorKey(next)]: tile.id };
   p.tileCol = tile.col;
   p.tileRow = tile.row;
   p.stress = clamp(p.stress - 10, 0, 100);

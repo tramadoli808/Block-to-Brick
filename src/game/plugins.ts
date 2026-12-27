@@ -17,7 +17,13 @@ import {
 } from './prisonAndCourt';
 import type { GamePlugin, GameState, PendingAmbush, PendingEvent, PluginContext, ReminderItem, Tile } from './types';
 
-import { ensureRegionState, REGION_PLUGIN_ID, tickRegionMonthly } from './region';
+import {
+  ensureRegionState,
+  isRecordInActiveSector,
+  isRegionActive,
+  REGION_PLUGIN_ID,
+  tickRegionMonthly,
+} from './region';
 import { clamp, pick } from './utils';
 
 export const worldNewsPlugin: GamePlugin = {
@@ -195,14 +201,25 @@ export const economyPlugin: GamePlugin = {
     if (Array.isArray(state.rackets) && state.rackets.length > 0 && !jailed) {
       const kept: typeof state.rackets = [];
       for (const r of state.rackets) {
-        const tile = state.tiles.find((t) => t.id === r.tileId);
-        const ownerGang = tile?.turfOwnerId ?? tile?.gangId ?? null;
-        if (!tile || (ownerGang && ownerGang !== p.gangId && !p.gangId)) {
+        const inActive = isRecordInActiveSector(state, r.sectorKey);
+        let tileExists = true;
+        let ownerGang: string | null = null;
+        if (inActive) {
+          const tile = state.tiles.find((t) => t.id === r.tileId);
+          tileExists = Boolean(tile);
+          ownerGang = tile?.turfOwnerId ?? tile?.gangId ?? null;
+        } else if (state.region) {
+          const sec = state.region.sectors[r.sectorKey ?? 'C'];
+          const patch = sec?.snapshot?.tilePatches.find((t) => t.id === r.tileId);
+          ownerGang = patch?.gangId ?? null;
+        }
+        if (!tileExists || (ownerGang && ownerGang !== p.gangId && !p.gangId)) {
           continue;
         }
         if (ownerGang && p.gangId && ownerGang !== p.gangId) {
           addFeed({
             category: 'gang',
+            sectorKey: isRegionActive(state) ? (r.sectorKey ?? 'C') : undefined,
             location: r.label,
             title: `Lost Racket: ${r.label}`,
             body: `Rival turf pushed your collectors off ${r.label}.`,
@@ -1404,6 +1421,15 @@ export function computeReminders(state: GameState): ReminderItem[] {
       });
     }
     return items;
+  }
+  if (state.pendingCheckpoint && isRegionActive(state)) {
+    items.push({
+      id: 'rem_checkpoint',
+      label: 'Border checkpoint stop',
+      detail: state.pendingCheckpoint.location,
+      severity: 'urgent',
+      targetTab: 'map',
+    });
   }
   if (state.pendingAmbush) {
     items.push({

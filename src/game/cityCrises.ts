@@ -1,5 +1,6 @@
 import { createInjury } from './bodyAndEncounters';
 import { getPairTreaty, normalizeTreatyStatus, setPairTreaty } from './gangPolitics';
+import { getActiveSectorKey, isRecordInActiveSector, isRegionActive } from './region';
 import { buildTrialFromCrimes } from './prisonAndCourt';
 import { canUseTurnAction, clamp, cloneGameState, pick, recordTurnAction, uid } from './utils';
 import type {
@@ -8,6 +9,7 @@ import type {
   FeedEntry,
   GameState,
   MilestoneBanner,
+  RegionSectorKey,
 } from './types';
 
 type FeedAddFn = (entry: Omit<FeedEntry, 'id' | 'turn' | 'month' | 'year'>) => void;
@@ -142,16 +144,24 @@ export function clearCityCrisis(prev: GameState): GameState {
 
 export function fortifySinglePropertyState(
   prev: GameState,
-  tileId: string
+  tileId: string,
+  sectorKey?: RegionSectorKey
 ): { state: GameState; ok: boolean; msg: string } {
-  const pr = prev.properties.find((x) => x.tileId === tileId);
+  const targetKey = sectorKey ?? getActiveSectorKey(prev);
+  const pr =
+    prev.properties.find((x) => x.tileId === tileId && (x.sectorKey ?? 'C') === targetKey) ??
+    prev.properties.find((x) => x.tileId === tileId && isRecordInActiveSector(prev, x.sectorKey)) ??
+    prev.properties.find((x) => x.tileId === tileId);
   if (!pr) return { state: prev, ok: false, msg: 'Property not found.' };
+  const propKey = pr.sectorKey ?? targetKey;
   const cost = 65;
   if (prev.player.cash + prev.player.bank < cost) {
     return { state: prev, ok: false, msg: `Need $${cost} to fortify ${pr.label}.` };
   }
   const next = cloneGameState(prev);
-  const target = next.properties.find((x) => x.tileId === tileId)!;
+  const target =
+    next.properties.find((x) => x.tileId === tileId && (x.sectorKey ?? 'C') === propKey) ??
+    next.properties.find((x) => x.tileId === tileId)!;
   const fromCash = Math.min(next.player.cash, cost);
   next.player.cash -= fromCash;
   next.player.bank -= cost - fromCash;
@@ -164,6 +174,7 @@ export function fortifySinglePropertyState(
     month: next.month,
     year: next.timeline_year,
     category: 'life',
+    sectorKey: isRegionActive(next) ? propKey : undefined,
     location: target.label,
     title: `Fortified ${target.label}`,
     body: 'Installed steel roll-gates and hired night lookouts for the next 3 months.',
@@ -173,13 +184,14 @@ export function fortifySinglePropertyState(
 }
 
 export function fortifyAllPropertiesState(prev: GameState): { state: GameState; ok: boolean; msg: string } {
-  if (prev.properties.length === 0) {
-    return { state: prev, ok: false, msg: 'Own at least one property block first.' };
+  const activeProps = prev.properties.filter((pr) => isRecordInActiveSector(prev, pr.sectorKey));
+  if (activeProps.length === 0) {
+    return { state: prev, ok: false, msg: 'Own at least one property block in this city first.' };
   }
   if (!canUseTurnAction(prev, 'life:fortify_block', 1)) {
     return { state: prev, ok: false, msg: 'Already fortified blocks this month.' };
   }
-  const cost = Math.min(180, prev.properties.length * 65);
+  const cost = Math.min(180, activeProps.length * 65);
   if (prev.player.cash + prev.player.bank < cost) {
     return { state: prev, ok: false, msg: `Need $${cost} to board & guard your properties.` };
   }
@@ -189,6 +201,7 @@ export function fortifyAllPropertiesState(prev: GameState): { state: GameState; 
   next.player.cash -= fromCash;
   next.player.bank -= cost - fromCash;
   for (const pr of next.properties) {
+    if (!isRecordInActiveSector(next, pr.sectorKey)) continue;
     pr.fortifiedTurns = Math.max(pr.fortifiedTurns ?? 0, 3);
     pr.damagedMonths = 0;
   }
@@ -200,12 +213,13 @@ export function fortifyAllPropertiesState(prev: GameState): { state: GameState; 
     month: next.month,
     year: next.timeline_year,
     category: 'life',
+    sectorKey: isRegionActive(next) ? getActiveSectorKey(next) : undefined,
     location: next.city.name,
     title: 'Fortified Owned Blocks & Fronts',
-    body: `Put steel shutters and night watch across all ${next.properties.length} owned properties for 3 months.`,
+    body: `Put steel shutters and night watch across all ${activeProps.length} local owned properties for 3 months.`,
     deltas: [{ label: `-$${cost}`, tone: 'neg' }, { label: '+6 clout', tone: 'gold' }, { label: '-4 chaos', tone: 'pos' }],
   });
-  return { state: next, ok: true, msg: `Fortified all ${next.properties.length} blocks for 3 months (-$${cost}).` };
+  return { state: next, ok: true, msg: `Fortified ${activeProps.length} local block${activeProps.length === 1 ? '' : 's'} for 3 months (-$${cost}).` };
 }
 
 export function tickCityCrisis(
@@ -306,7 +320,9 @@ export function tickCityCrisis(
       }
     } else if (current.kind === 'riot' || current.kind === 'armageddon') {
       const lootChance = current.kind === 'armageddon' ? 0.45 : 0.26;
-      const unguarded = state.properties.filter((pr) => (pr.fortifiedTurns ?? 0) <= 0 && (pr.damagedMonths ?? 0) <= 0);
+      const unguarded = state.properties.filter(
+        (pr) => isRecordInActiveSector(state, pr.sectorKey) && (pr.fortifiedTurns ?? 0) <= 0 && (pr.damagedMonths ?? 0) <= 0
+      );
       if (unguarded.length > 0 && rng() < lootChance) {
         const hitProp = pick(unguarded, rng);
         hitProp.damagedMonths = 1;

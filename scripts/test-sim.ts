@@ -97,17 +97,32 @@ import {
 } from '../src/game/customPacks';
 import { eventsPlugin, isPluginActive } from '../src/game/plugins';
 import {
+  buyBoat,
+  buyRegionCargo,
   ensureRegionState,
   executeSeaAction,
+  extractEdgeRoadCoords,
   extractEdgeWaterProfiles,
   generateSectorCity,
+  getActiveBoat,
+  getActiveSectorKey,
   getCoastalLandSectors,
   getIncomingEdgeWaterProfiles,
+  getNpcSectorKey,
+  getPlayerCargoCapacity,
+  getPlayerCargoUsed,
   getRegionBufferTiles,
+  getSectorCommodityQuotes,
+  isNpcInActiveSector,
+  isRecordInActiveSector,
   isWaterSector,
-  REGION_BUFFER_TILES,
+  moveNpcToSector,
+  REGION_BOAT_CATALOG,
   REGION_PLUGIN_ID,
+  REGION_BUFFER_TILES,
   REGION_SLOTS,
+  resolveRegionCheckpoint,
+  sellRegionCargo,
   tickRegionMonthly,
   travelToNeighborSector,
 } from '../src/game/region';
@@ -137,6 +152,7 @@ import {
   markActiveVehicleHot,
   markCarryWeaponHot,
   replateVehicle,
+  togglePropertyFront,
   wipeWeaponSerial,
 } from '../src/game/economy';
 import { seedAllGangNpcs } from '../src/game/worldDrama';
@@ -152,6 +168,7 @@ import {
   stashCoolHeatAction,
   stripMallAction,
   taxCornerAction,
+  upgradePropertyAction,
 } from '../src/game/uiActions';
 import {
   clearCityCrisis,
@@ -181,7 +198,7 @@ import {
 import { applyCustomCityLabelsToState } from '../src/game/cityGenerator';
 import { nameFromHeritage } from '../src/game/heritage';
 import { buildTrialFromCrimes, getCellmateNpc, hasPrisonShank, recordPlayerCrime } from '../src/game/prisonAndCourt';
-import { launderCash, practiceSkill, quashFugitiveWarrant, scrubOpenCrimes, tickAgingBillsAndHealth, treatCondition } from '../src/game/lifeSim';
+import { launderCash, practiceSkill, quashFugitiveWarrant, scrubOpenCrimes, sellProperty, tickAgingBillsAndHealth, treatCondition } from '../src/game/lifeSim';
 import { bodyActionState, computeStrength, trainMuscleState } from '../src/game/bodyAndEncounters';
 import {
   areNpcsRelated,
@@ -3608,6 +3625,182 @@ test('pixel cities beta finale: new building assets, 15 material palettes, biome
   for (const key of newKeys) {
     assert.ok(foundKeys.has(key), `Expected generated cities to place '${key}'`);
   }
+});
+
+// 38. Neighboring Region Finale: Plugin-Off Parity, Sector-Scoped Properties/Rackets/NPCs, Remote Actions, Arbitrage, Boats & Checkpoints
+test('neighboring region finale: plugin-off parity, multi-sector isolation, npc mobility, smuggling, boats & checkpoints', () => {
+  // 1) Disabled by default & 100% standalone single-city playability with plugin OFF
+  let s = createNewGameState(7101);
+  assert.equal(isPluginActive(s, REGION_PLUGIN_ID), false, 'Neighboring Region must stay disabled by default');
+  s.player.cash = 25000;
+  s.player.bank = 20000;
+  s.player.clout = 70;
+  s.npcs.forEach((n) => {
+    n.sectorKey = 'E'; // Simulate lingering sector tag when plugin is OFF
+  });
+  const npcOff = s.npcs.find((n) => n.alive && !n.inPrison)!;
+  assert.equal(isNpcInActiveSector(s, npcOff), true, 'With plugin OFF, every NPC must count as present in active city');
+  assert.equal(isRecordInActiveSector(s, 'E'), true, 'With plugin OFF, every deed/racket must count as active');
+  const talkRuleOff = getRelationshipActionRule(s, npcOff, 'talk');
+  assert.equal(talkRuleOff.enabled, true, 'With plugin OFF, physical talk must stay unlocked');
+  const wireRuleOff = getRelationshipActionRule(s, npcOff, 'wire_cash');
+  assert.equal(wireRuleOff.visible, false, 'With plugin OFF, remote-only region actions stay hidden');
+
+  // 2) Turn plugin ON -> snapshot preservation (>180 tiles), edge roads, and multi-sector isolation
+  s = createNewGameState(7102);
+  s.player.cash = 40000;
+  s.player.bank = 30000;
+  s.player.clout = 80;
+  s.settings.enabledPlugins[REGION_PLUGIN_ID] = true;
+  const reg = ensureRegionState(s);
+  assert.equal(getActiveSectorKey(s), 'C');
+
+  // Edge road extraction yields numeric edge coords along city borders
+  const edgeRoads = extractEdgeRoadCoords(s.tiles, GRID_SIZE);
+  assert.ok(
+    edgeRoads.cols.n.length + edgeRoads.cols.s.length + edgeRoads.rows.e.length + edgeRoads.rows.w.length >= 2,
+    'extractEdgeRoadCoords should locate road tiles meeting the city border'
+  );
+
+  // Pick a walkable non-water, non-road tile in C and buy it
+  const cTile = s.tiles.find((t) => !t.isWater && !t.isRoad && t.isWalkable && t.price > 0 && t.owner !== 'city')!;
+  assert.ok(cTile, 'Expected buyable tile in center city');
+  s = buyPropertyAction(s, cTile);
+  assert.equal(s.properties[0].sectorKey, 'C', 'Deed bought in C must be stamped with sectorKey C');
+
+  // Establish a racket in C if eligible
+  const cRacketTile = s.tiles.find((t) => isRacketEligibleTile(t));
+  if (cRacketTile) {
+    const rk = establishRacket(s, cRacketTile.id);
+    if (rk.ok) {
+      s = rk.state;
+      assert.equal(s.rackets?.[0]?.sectorKey, 'C', 'Racket established in C must stamp sectorKey C');
+    }
+  }
+
+  // Pick an adjacent land neighbor sector (prefer E, W, N, or S)
+  const neighborKey = (['E', 'W', 'N', 'S'] as const).find((k) => !isWaterSector(reg.sectors[k]))!;
+  assert.ok(neighborKey, 'Expected at least one adjacent land sector');
+  const homeContact = s.npcs.find((n) => n.alive && !n.inPrison && n.group === 'homie') ?? s.npcs.find((n) => n.alive && !n.inPrison)!;
+  const homeContactId = homeContact.id;
+
+  // Buy a boat before crossing and verify boat discount + increased cargo capacity
+  const baseCap = getPlayerCargoCapacity(s);
+  const boatBuy = buyBoat(s, REGION_BOAT_CATALOG[0].id);
+  assert.equal(boatBuy.ok, true, boatBuy.msg);
+  s = boatBuy.state;
+  assert.ok(getActiveBoat(s), 'Purchased boat should become active boat');
+  assert.ok(
+    getPlayerCargoCapacity(s) > baseCap,
+    `Boat ownership must increase cargo hold (${baseCap} -> ${getPlayerCargoCapacity(s)})`
+  );
+
+  // Arbitrage cargo purchase in sector C
+  const cQuotes = getSectorCommodityQuotes(s, 'C');
+  const buyCargoRes = buyRegionCargo(s, cQuotes[0].def.id, 2);
+  assert.equal(buyCargoRes.ok, true, buyCargoRes.msg);
+  s = buyCargoRes.state;
+  assert.equal(
+    getPlayerCargoUsed(s),
+    2 * cQuotes[0].def.unitWeight,
+    'Cargo hold should track weight of 2 purchased crates'
+  );
+
+  // Travel from C -> neighborKey cleanly
+  const tr = travelToNeighborSector(s, neighborKey, 'bus', () => 0.99, { createNpcFn: createNpc });
+  assert.equal(tr.ok, true, tr.msg);
+  s = tr.state;
+  assert.equal(getActiveSectorKey(s), neighborKey, `Active sector must now be ${neighborKey}`);
+  assert.ok((s.region!.sectors.C.snapshot?.tilePatches.length ?? 0) > 180, 'Snapshot must preserve >180 tile patches without truncation');
+  assert.ok((s.gangs.length ?? 0) >= 2, 'Neighbor city must generate/load local gangs');
+
+  // 3) NPC persistent location + remote vs physical rules + invite/trip/return
+  const stayedHome = s.npcs.find((n) => n.id === homeContactId)!;
+  assert.equal(getNpcSectorKey(stayedHome), 'C', 'NPC left in C must remain in C after player travels away');
+  assert.equal(isNpcInActiveSector(s, stayedHome), false);
+
+  const remoteFight = getRelationshipActionRule(s, stayedHome, 'beat_up');
+  assert.equal(remoteFight.enabled, false, 'In-person beat_up must lock when NPC is in another city');
+  assert.ok(remoteFight.reason?.includes(s.region!.sectors.C.name), 'Lock reason must name NPC city');
+
+  const remoteTalk = getRelationshipActionRule(s, stayedHome, 'talk');
+  assert.equal(remoteTalk.enabled, true, 'Phone talk must remain enabled across cities');
+  assert.equal(remoteTalk.label, 'Call / Check In');
+
+  const remoteWire = getRelationshipActionRule(s, stayedHome, 'wire_cash');
+  assert.equal(remoteWire.visible && remoteWire.enabled, true, 'Wire $75 must unlock for out-of-city NPCs');
+  const cashBeforeWire = s.player.cash;
+  s = executeRelationshipAction(s, stayedHome.id, 'wire_cash');
+  assert.equal(s.player.cash, cashBeforeWire - 75, 'Wire cash must deduct $75');
+
+  // Invite NPC to visit active sector, then verify return after 2 months
+  s = executeRelationshipAction(s, stayedHome.id, 'invite_city');
+  const invited = s.npcs.find((n) => n.id === stayedHome.id)!;
+  assert.equal(invited.sectorKey, neighborKey, 'Invited NPC should arrive in active sector');
+  assert.equal(invited.travelState?.kind, 'visiting', 'Invited NPC should have temporary visiting travelState');
+  assert.equal(invited.homeSectorKey, 'C', 'Invited NPC must remember homeSectorKey C');
+
+  const prevTurn = s.turn;
+  s.turn = invited.travelState!.returnTurn;
+  tickRegionMonthly(s, createRng(88));
+  const returned = s.npcs.find((n) => n.id === stayedHome.id)!;
+  assert.equal(returned.sectorKey, 'C', 'Visiting NPC must return to homeSectorKey after trip ends');
+  assert.equal(returned.travelState, null, 'Returned NPC travelState should clear');
+  s.turn = prevTurn;
+
+  // Permanent relocation via moveNpcToSector
+  const mv = moveNpcToSector(s, homeContactId, neighborKey, { permanent: true });
+  assert.equal(mv.ok, true, mv.msg);
+  s = mv.state;
+  assert.equal(s.npcs.find((n) => n.id === homeContactId)!.homeSectorKey, neighborKey);
+
+  // 4) Remote property management (C deed while player is in neighborKey)
+  const cProp = s.properties.find((p) => p.sectorKey === 'C')!;
+  const upC = upgradePropertyAction(s, cProp.tileId, 180, 'C');
+  assert.equal(upC.properties.find((p) => p.sectorKey === 'C')!.upgradeLevel, 1, 'Remote property upgrade must target C deed');
+  const frontC = togglePropertyFront(upC, cProp.tileId, 'C');
+  assert.equal(frontC.ok, true, frontC.msg);
+  assert.equal(frontC.state.properties.find((p) => p.sectorKey === 'C')!.isFront, true, 'Remote front filing must target C deed');
+  s = frontC.state;
+
+  // Buy same-coordinate or any tile in neighborKey without overwriting C deed
+  const nTile = s.tiles.find((t) => !t.isWater && !t.isRoad && t.isWalkable && t.price > 0 && t.owner !== 'city' && t.id !== cProp.tileId)!;
+  s = buyPropertyAction(s, nTile);
+  assert.equal(s.properties.filter((p) => p.sectorKey === 'C').length, 1);
+  assert.equal(s.properties.filter((p) => p.sectorKey === neighborKey).length, 1);
+  const soldC = sellProperty(s, cProp.tileId, 'C');
+  assert.equal(soldC.ok, true, soldC.msg);
+  assert.equal(soldC.state.properties.some((p) => p.sectorKey === 'C'), false, 'Selling C deed remotely removes only C deed');
+  assert.equal(soldC.state.properties.some((p) => p.sectorKey === neighborKey), true, 'Neighbor deed remains intact');
+  s = soldC.state;
+
+  // Sell cargo in neighbor city
+  const sellCargoRes = sellRegionCargo(s, cQuotes[0].def.id, 2);
+  assert.equal(sellCargoRes.ok, true, sellCargoRes.msg);
+  s = sellCargoRes.state;
+  assert.equal(getPlayerCargoUsed(s), 0);
+
+  // 5) Interactive checkpoint flow (stop -> resolve bribe -> arrival)
+  s.player.heat = 65;
+  const chkTravel = travelToNeighborSector(s, 'C', 'bus', () => 0.0, {
+    interactiveCheckpoint: true,
+    createNpcFn: createNpc,
+  });
+  assert.equal(chkTravel.ok, true);
+  assert.equal(chkTravel.checkpointPending, true, 'Low roll with high heat must raise interactive checkpoint stop');
+  assert.ok(chkTravel.state.pendingCheckpoint, 'pendingCheckpoint state must be populated');
+
+  const chkBribe = resolveRegionCheckpoint(chkTravel.state, 'bribe', createRng(5), createNpc);
+  assert.equal(chkBribe.ok, true, chkBribe.msg);
+  assert.equal(chkBribe.state.pendingCheckpoint, null, 'Resolving checkpoint must clear pendingCheckpoint');
+  assert.equal(getActiveSectorKey(chkBribe.state), 'C', 'Bribe must complete travel back into Center City');
+
+  // Toggle plugin OFF mid-save restores clean standalone playability
+  const offAgain = cloneGameState(chkTravel.state);
+  offAgain.settings.enabledPlugins[REGION_PLUGIN_ID] = false;
+  offAgain.pendingCheckpoint = null;
+  assert.equal(isNpcInActiveSector(offAgain, offAgain.npcs[0]), true);
+  assert.equal(isRecordInActiveSector(offAgain, neighborKey), true);
 });
 
 console.log('\nAll simulation tests passed!');

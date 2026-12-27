@@ -2,6 +2,7 @@ import { createInjury } from './bodyAndEncounters';
 import { reclaimOrDropNpcWeapons } from './economy';
 import { eliminateGangLeader, getPairTreaty, recordPoliticsEvent } from './gangPolitics';
 import { applyBereavementShock } from './npcStats';
+import { getActiveSectorKey } from './region';
 import type { FeedEntry, GameState, Gang, MilestoneBanner, Npc, Tile } from './types';
 import { clamp, pick, uid } from './utils';
 
@@ -71,6 +72,7 @@ export function killNpc(
       tileId: refTile.id,
       col: refTile.col,
       row: refTile.row,
+      sectorKey: npc.sectorKey ?? getActiveSectorKey(state),
       yearDied: state.timeline_year,
       cause: opts.cause,
       rank: npc.role,

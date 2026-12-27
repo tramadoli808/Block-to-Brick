@@ -22,8 +22,9 @@ import {
   getSetTransferRelation,
   type FoundGangOptions,
 } from '../game/gangPolitics';
+import { getSectorDisplayName, isRecordInActiveSector, isRegionActive } from '../game/engine';
 import { ensureTrackedNpcStats } from '../game/npcStats';
-import type { Gang, GangId, GameState, Npc } from '../game/types';
+import type { Gang, GangId, GameState, Npc, RegionSectorKey } from '../game/types';
 import { canUseTurnAction } from '../game/utils';
 import { ColorWheelPicker } from './ColorWheelPicker';
 import { PixelPortrait } from './PixelPortrait';
@@ -49,8 +50,8 @@ interface SelfGangTabProps {
   onStepDown: () => void;
   onMeetCrew: () => void;
   onGangOp: (op: GangOpId, targetGangId?: GangId, targetNpcId?: string, targetTileId?: string) => void;
-  onSqueezeRacket?: (tileId: string) => void;
-  onDropRacket?: (tileId: string) => void;
+  onSqueezeRacket?: (tileId: string, sectorKey?: RegionSectorKey) => void;
+  onDropRacket?: (tileId: string, sectorKey?: RegionSectorKey) => void;
   onOpenNpc: (npcId: string) => void;
   onJumpToTile: (col: number, row: number) => void;
   onSyncRoster: () => void;
@@ -647,10 +648,13 @@ export const SelfGangTab: React.FC<SelfGangTabProps> = ({
           <div className="divide-y divide-[#262632]">
             {rackets.map((r) => {
               const [c, row] = r.tileId.split(',').map(Number);
+              const inActive = isRecordInActiveSector(state, r.sectorKey);
+              const remoteCity = isRegionActive(state) && !inActive ? getSectorDisplayName(state, r.sectorKey) : null;
               return (
-                <div key={r.tileId} className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs">
+                <div key={`${r.sectorKey ?? 'C'}:${r.tileId}`} className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs">
                   <div>
                     <span className="font-semibold text-[#ecebe4]">{r.label}</span>
+                    {remoteCity && <span className="ml-1.5 text-[10px] text-[#6fa2d4]">· {remoteCity}</span>}
                     <span className="ml-2 text-[10px] text-[#4fb477] tabular-nums">+${r.monthlyCut}/mo</span>
                     <span className="ml-2 text-[10px] text-[#6c6a76]">heat {r.heat}%</span>
                   </div>
@@ -659,23 +663,25 @@ export const SelfGangTab: React.FC<SelfGangTabProps> = ({
                       <button
                         type="button"
                         disabled={!canSqueezeRacket}
-                        onClick={() => onSqueezeRacket(r.tileId)}
+                        onClick={() => onSqueezeRacket(r.tileId, r.sectorKey)}
                         className="h-7 border border-[#d6a754] bg-[#211a10] px-2 text-[10px] text-[#d6a754] disabled:opacity-40"
                       >
                         {canSqueezeRacket ? 'Squeeze Early' : 'Squeezed'}
                       </button>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => onJumpToTile(c, row)}
-                      className="h-7 border border-[#262632] bg-[#0a0a0c] px-2 text-[10px] text-[#d8d4c8]"
-                    >
-                      View Block
-                    </button>
+                    {inActive && (
+                      <button
+                        type="button"
+                        onClick={() => onJumpToTile(c, row)}
+                        className="h-7 border border-[#262632] bg-[#0a0a0c] px-2 text-[10px] text-[#d8d4c8]"
+                      >
+                        View Block
+                      </button>
+                    )}
                     {onDropRacket && (
                       <button
                         type="button"
-                        onClick={() => onDropRacket(r.tileId)}
+                        onClick={() => onDropRacket(r.tileId, r.sectorKey)}
                         className="h-7 border border-[#5a2828] bg-[#1f1313] px-2 text-[10px] text-[#e08282]"
                       >
                         Drop

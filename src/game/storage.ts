@@ -223,11 +223,21 @@ export function loadSavedGameWithFactory(
         rentedTileId: parsed.player.rentedTileId ?? null,
         cheatingCount: parsed.player.cheatingCount ?? 0,
         activeMission: parsed.player.activeMission ?? null,
+        sectorHomes: parsed.player.sectorHomes ? { ...parsed.player.sectorHomes } : {},
+        boats: Array.isArray(parsed.player.boats) ? parsed.player.boats : [],
+        activeBoatId: parsed.player.activeBoatId ?? null,
+        cargoManifest:
+          parsed.player.cargoManifest &&
+          typeof parsed.player.cargoManifest === 'object' &&
+          !Array.isArray(parsed.player.cargoManifest)
+            ? { ...parsed.player.cargoManifest }
+            : {},
       },
       npcs: (parsed.npcs ?? base.npcs).map((n, idx) => repairSavedNpc(n, seed, idx)),
       prison: repairedPrison,
       pendingTrial: parsed.pendingTrial ?? null,
       pendingEncounter: parsed.pendingEncounter ?? null,
+      pendingCheckpoint: parsed.pendingCheckpoint ?? null,
       newsWire: parsed.newsWire ?? base.newsWire,
       graveyard: parsed.graveyard ?? [],
       memorials: parsed.memorials ?? [],

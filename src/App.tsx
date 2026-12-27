@@ -38,7 +38,7 @@ import {
 import { ArmorySubTab, AssetsSubTab } from './components/ArmoryAssetsSubTabs';
 import { CityTabPanel } from './components/CityTabPanel';
 import { CityRagModal } from './components/CityRagModal';
-import { RegionCrossingSheet } from './components/RegionOverlay';
+import { BorderCheckpointSheet, RegionCrossingSheet } from './components/RegionOverlay';
 import { DeathScreen } from './components/DeathScreen';
 import { GangCustomizerPanel } from './components/GangCustomizerPanel';
 import { IsoCityCanvas } from './components/IsoCityCanvas';
@@ -213,13 +213,27 @@ import {
 } from './game/lifeSim';
 import { computeReminders, isPluginActive, runTransitPlugins } from './game/plugins';
 import {
+  buyBoat,
+  buyRegionCargo,
   ensureRegionState,
   executeSeaAction,
   getActiveRegionExits,
+  getActiveSectorKey,
   getBorderExitForTile,
+  getNpcSectorKey,
+  getSectorDisplayName,
+  isNpcInActiveSector,
+  isRecordInActiveSector,
   isWaterSector,
+  moveNpcToSector,
   REGION_PLUGIN_ID,
+  REGION_SLOTS,
+  resolveRegionCheckpoint,
+  sellBoat,
+  sellRegionCargo,
+  setActiveBoat,
   travelToNeighborSector,
+  type CheckpointChoice,
 } from './game/region';
 import {
   bankTransferAction,
@@ -258,6 +272,7 @@ import type {
   CityCrisisKind,
   DrugTierId,
   EducationLevel,
+  RegionCommodityId,
   RegionCrossingMethod,
   RegionSeaAction,
   RegionSectorKey,
@@ -379,8 +394,11 @@ export default function App() {
   const [mobileLandmarksOpen, setMobileLandmarksOpen] = useState(false);
   const [selectedNpcId, setSelectedNpcId] = useState<string | null>(null);
   const [feedFilter, setFeedFilter] = useState<'all' | FeedCategory>('all');
+  const [feedScope, setFeedScope] = useState<'all' | 'city'>('all');
   const [peopleFilter, setPeopleFilter] = useState<'all' | NpcGroup | 'prison'>('all');
   const [peopleCloseness, setPeopleCloseness] = useState<'all' | 'close' | 'not_close'>('all');
+  const [peopleLocationFilter, setPeopleLocationFilter] = useState<'all' | 'here'>('all');
+  const [dossierMoveDest, setDossierMoveDest] = useState<RegionSectorKey>('E');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsModalTab>('general');
   const [remindersOpen, setRemindersOpen] = useState(false);
@@ -1073,9 +1091,13 @@ export default function App() {
     setState((prev) => buyPropertyAction(prev, tile));
   };
 
-  const handleUpgradeProperty = (tileId: string) => {
+  const handleUpgradeProperty = (tileId: string, sectorKey?: RegionSectorKey) => {
     if (state.prison) return setToast('Locked in county.');
-    const prop = state.properties.find((p) => p.tileId === tileId);
+    const targetKey = sectorKey ?? getActiveSectorKey(state);
+    const prop =
+      state.properties.find((p) => p.tileId === tileId && (p.sectorKey ?? 'C') === targetKey) ??
+      state.properties.find((p) => p.tileId === tileId && isRecordInActiveSector(state, p.sectorKey)) ??
+      state.properties.find((p) => p.tileId === tileId);
     if (!prop || prop.upgradeLevel >= 3) return;
     const cost = (prop.upgradeLevel + 1) * 180;
     if (state.player.cash + state.player.bank < cost) {
@@ -1083,18 +1105,18 @@ export default function App() {
       return;
     }
     playSfx('milestone', state.settings.muted);
-    setState((prev) => upgradePropertyAction(prev, tileId, cost));
+    setState((prev) => upgradePropertyAction(prev, tileId, cost, prop.sectorKey ?? targetKey));
   };
 
-  const handleToggleFront = (tileId: string) => {
-    const res = togglePropertyFront(state, tileId);
+  const handleToggleFront = (tileId: string, sectorKey?: RegionSectorKey) => {
+    const res = togglePropertyFront(state, tileId, sectorKey);
     setState(res.state);
     setToast(res.msg);
     playSfx(res.ok ? 'milestone' : 'click', state.settings.muted);
   };
 
-  const handleSellProperty = (tileId: string) => {
-    const res = sellProperty(state, tileId);
+  const handleSellProperty = (tileId: string, sectorKey?: RegionSectorKey) => {
+    const res = sellProperty(state, tileId, sectorKey);
     setState(res.state);
     setToast(res.msg);
     playSfx(res.ok ? 'coin' : 'click', state.settings.muted);
@@ -1347,15 +1369,15 @@ export default function App() {
     playSfx(res.ok ? 'coin' : 'click', state.settings.muted);
   };
 
-  const handleSqueezeRacket = (tileId: string) => {
-    const res = squeezeRacket(state, tileId);
+  const handleSqueezeRacket = (tileId: string, sectorKey?: RegionSectorKey) => {
+    const res = squeezeRacket(state, tileId, sectorKey);
     setState(res.state);
     setToast(res.msg);
     playSfx(res.ok ? 'coin' : 'click', state.settings.muted);
   };
 
-  const handleDropRacket = (tileId: string) => {
-    const res = dropRacket(state, tileId);
+  const handleDropRacket = (tileId: string, sectorKey?: RegionSectorKey) => {
+    const res = dropRacket(state, tileId, sectorKey);
     setState(res.state);
     setToast(res.msg);
     playSfx('click', state.settings.muted);
@@ -1563,6 +1585,12 @@ export default function App() {
       playSfx('ambush', state.settings.muted);
       return;
     }
+    if (state.pendingCheckpoint) {
+      setActiveTab('map');
+      setToast('Resolve your border checkpoint first.');
+      playSfx('ambush', state.settings.muted);
+      return;
+    }
     const next = advanceTurnState(state);
     setState(next);
     playSfx(
@@ -1701,6 +1729,7 @@ export default function App() {
         if (nextEnabled) {
           ensureRegionState(next);
         } else {
+          next.pendingCheckpoint = null;
           setSelectedRegionKey(null);
         }
       }
@@ -1709,10 +1738,20 @@ export default function App() {
   };
 
   const handleRegionTravel = (targetKey: RegionSectorKey, method: RegionCrossingMethod) => {
-    const res = travelToNeighborSector(state, targetKey, method);
+    const res = travelToNeighborSector(state, targetKey, method, undefined, {
+      interactiveCheckpoint: true,
+      createNpcFn: createNpc,
+    });
     if (!res.ok) {
       setToast(res.msg);
       playSfx('click', state.settings.muted);
+      return;
+    }
+    if (res.checkpointPending) {
+      setState(res.state);
+      setSelectedRegionKey(null);
+      setToast(res.msg);
+      playSfx('ambush', state.settings.muted);
       return;
     }
     setRegionFade(true);
@@ -1729,6 +1768,79 @@ export default function App() {
       playSfx(res.checkpointTriggered ? 'ambush' : 'coin', state.settings.muted);
       window.setTimeout(() => setRegionFade(false), 140);
     }, 100);
+  };
+
+  const handleResolveCheckpoint = (choice: CheckpointChoice) => {
+    const res = resolveRegionCheckpoint(state, choice, undefined, createNpc);
+    if (!res.ok) {
+      setToast(res.msg);
+      playSfx('click', state.settings.muted);
+      return;
+    }
+    const movedSector =
+      !res.state.prison && res.state.region?.activeSectorKey !== state.region?.activeSectorKey;
+    if (movedSector) {
+      setRegionFade(true);
+      window.setTimeout(() => {
+        setState(res.state);
+        if (res.arrivalTileId) setSelectedTileId(res.arrivalTileId);
+        setFocusRequest({
+          col: res.state.player.tileCol,
+          row: res.state.player.tileRow,
+          nonce: Date.now(),
+        });
+        setToast(res.msg);
+        playSfx('coin', state.settings.muted);
+        window.setTimeout(() => setRegionFade(false), 140);
+      }, 100);
+    } else {
+      setState(res.state);
+      setToast(res.msg);
+      playSfx(res.state.prison ? 'prison' : 'ambush', state.settings.muted);
+    }
+  };
+
+  const handleBuyCargo = (commodityId: RegionCommodityId, qty = 1) => {
+    const res = buyRegionCargo(state, commodityId, qty);
+    setState(res.state);
+    setToast(res.msg);
+    playSfx(res.ok ? 'coin' : 'click', state.settings.muted);
+  };
+
+  const handleSellCargo = (commodityId: RegionCommodityId, qty = 1) => {
+    const res = sellRegionCargo(state, commodityId, qty);
+    setState(res.state);
+    setToast(res.msg);
+    playSfx(res.ok ? 'coin' : 'click', state.settings.muted);
+  };
+
+  const handleBuyBoat = (boatDefId: string) => {
+    const res = buyBoat(state, boatDefId);
+    setState(res.state);
+    setToast(res.msg);
+    playSfx(res.ok ? 'milestone' : 'click', state.settings.muted);
+  };
+
+  const handleSetActiveBoat = (boatId: string) => {
+    setState((prev) => setActiveBoat(prev, boatId));
+    playSfx('click', state.settings.muted);
+  };
+
+  const handleSellBoat = (boatId: string) => {
+    const res = sellBoat(state, boatId);
+    setState(res.state);
+    setToast(res.msg);
+    playSfx(res.ok ? 'coin' : 'click', state.settings.muted);
+  };
+
+  const handleMoveNpcToSector = (npcId: string, targetKey: RegionSectorKey, permanent: boolean) => {
+    const res = moveNpcToSector(state, npcId, targetKey, {
+      permanent,
+      visitMonths: 2,
+    });
+    setState(res.state);
+    setToast(res.msg);
+    playSfx(res.ok ? 'milestone' : 'click', state.settings.muted);
   };
 
   const handleRegionSeaAction = (
@@ -2389,7 +2501,15 @@ export default function App() {
 
   /* ---------------- FILTERED LISTS ---------------- */
 
-  const filteredFeed = state.feed.filter((f) => feedFilter === 'all' || f.category === feedFilter);
+  const activeSectorKey = getActiveSectorKey(state);
+  const filteredFeed = state.feed.filter(
+    (f) =>
+      (feedFilter === 'all' || f.category === feedFilter) &&
+      (!regionEnabled || feedScope === 'all' || !f.sectorKey || f.sectorKey === activeSectorKey)
+  );
+  const visibleNewsWire = regionEnabled
+    ? state.newsWire
+    : state.newsWire.filter((nw) => nw.scope !== 'regional');
   const isCloseNpc = (n: Npc) =>
     n.group === 'family' ||
     n.group === 'partner' ||
@@ -2403,6 +2523,7 @@ export default function App() {
     (n.alive && n.bond >= 25);
 
   const filteredNpcs = state.npcs.filter((n) => {
+    if (regionEnabled && peopleLocationFilter === 'here' && !isNpcInActiveSector(state, n)) return false;
     if (peopleFilter === 'prison') return n.alive && n.inPrison;
     if (peopleFilter !== 'all' && n.group !== peopleFilter) return false;
     return true;
@@ -2418,7 +2539,9 @@ export default function App() {
     const activePoi = selectedTile.poiType ?? selectedTile.landmark;
     const isHere = selectedTile.col === state.player.tileCol && selectedTile.row === state.player.tileRow;
     const isOwned = selectedTile.owner === 'player';
-    const prop = state.properties.find((p) => p.tileId === selectedTile.id);
+    const prop = state.properties.find(
+      (p) => p.tileId === selectedTile.id && isRecordInActiveSector(state, p.sectorKey)
+    );
     const canBuy =
       !selectedTile.isRoad &&
       !selectedTile.isWater &&
@@ -3738,7 +3861,7 @@ export default function App() {
                   onClick={() => setFeedSubTab('news')}
                   className={`h-9 border-l border-[#262632] text-xs font-medium ${feedSubTab === 'news' ? 'bg-[#18181f] text-[#ecebe4]' : 'text-[#9896a3]'}`}
                 >
-                  World News ({state.newsWire.length})
+                  World News ({visibleNewsWire.length})
                 </button>
               </div>
 
@@ -3773,7 +3896,26 @@ export default function App() {
                     <h2 className="text-xs font-semibold text-[#ecebe4]">
                       Timeline Feed · <span className="font-normal text-[#9896a3] tabular-nums">{filteredFeed.length} scenes</span>
                     </h2>
-                    <div className="flex flex-wrap gap-1">
+                    <div className="flex flex-wrap items-center gap-1">
+                      {regionEnabled && (
+                        <>
+                          {(['all', 'city'] as const).map((sc) => (
+                            <button
+                              key={sc}
+                              type="button"
+                              onClick={() => setFeedScope(sc)}
+                              className={`h-7 border px-2 text-[10px] font-semibold ${
+                                feedScope === sc
+                                  ? 'border-[#c8963e] bg-[#211a10] text-[#d6a754]'
+                                  : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
+                              }`}
+                            >
+                              {sc === 'all' ? 'All Cities' : state.city.name}
+                            </button>
+                          ))}
+                          <span className="mx-0.5 text-[#262632]">|</span>
+                        </>
+                      )}
                       {(['all', 'social', 'money', 'conflict', 'gang', 'law', 'news'] as const).map((cat) => (
                         <button
                           key={cat}
@@ -3825,7 +3967,8 @@ export default function App() {
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                   <span className="text-xs font-semibold text-[#ecebe4]">{e.title}</span>
                                   <span className="text-[10px] text-[#6c6a76] tabular-nums">
-                                    {formatDate(e.month, e.year)} · {e.location}
+                                    {formatDate(e.month, e.year)}
+                                    {regionEnabled && e.sectorKey ? ` · ${getSectorDisplayName(state, e.sectorKey)}` : ''} · {e.location}
                                   </span>
                                 </div>
                                 <p className="mt-1 text-xs leading-relaxed text-[#9896a3]">{e.body}</p>
@@ -3871,11 +4014,23 @@ export default function App() {
                     </span>
                   </button>
                   <div className="flex flex-col divide-y divide-[#262632] border border-[#262632] bg-[#111115]">
-                    {state.newsWire.map((nw) => (
+                    {visibleNewsWire.map((nw) => (
                       <article key={nw.id} className="p-3.5">
                         <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
-                          <span className={nw.scope === 'local' ? 'font-semibold text-[#d6a754] uppercase' : 'font-semibold text-[#6fa2d4] uppercase'}>
-                            {nw.scope === 'local' ? `${state.city.name} Wire` : 'World News'}
+                          <span
+                            className={
+                              nw.scope === 'local'
+                                ? 'font-semibold text-[#d6a754] uppercase'
+                                : nw.scope === 'regional'
+                                  ? 'font-semibold text-[#4fb477] uppercase'
+                                  : 'font-semibold text-[#6fa2d4] uppercase'
+                            }
+                          >
+                            {nw.scope === 'local'
+                              ? `${state.city.name} Wire`
+                              : nw.scope === 'regional'
+                                ? `Regional Wire${nw.sectorKey ? ` · ${getSectorDisplayName(state, nw.sectorKey)}` : ''}`
+                                : 'World News'}
                           </span>
                           <span className="text-[#6c6a76] tabular-nums">{formatDate(nw.month, nw.year)}</span>
                         </div>
@@ -3901,7 +4056,7 @@ export default function App() {
                 roads={state.roads}
                 gangs={state.gangs}
                 player={state.player}
-                memorials={state.memorials}
+                memorials={state.memorials.filter((m) => isRecordInActiveSector(state, m.sectorKey))}
                 selectedTileId={selectedTileId}
                 pendingAmbush={state.pendingAmbush}
                 settings={state.settings}
@@ -3934,13 +4089,26 @@ export default function App() {
                 <div className="pointer-events-none absolute inset-0 z-40 bg-[#0a0a0c]/80 transition-opacity duration-150" />
               )}
 
-              {regionEnabled && selectedRegionKey && state.region && !state.pendingAmbush && (
+              {regionEnabled && selectedRegionKey && state.region && !state.pendingAmbush && !state.pendingCheckpoint && (
                 <RegionCrossingSheet
                   state={state}
                   targetKey={selectedRegionKey}
                   onClose={() => setSelectedRegionKey(null)}
                   onTravel={handleRegionTravel}
                   onSeaAction={handleRegionSeaAction}
+                  onBuyCargo={handleBuyCargo}
+                  onSellCargo={handleSellCargo}
+                  onBuyBoat={handleBuyBoat}
+                  onSetActiveBoat={handleSetActiveBoat}
+                  onSellBoat={handleSellBoat}
+                />
+              )}
+
+              {regionEnabled && state.pendingCheckpoint && !state.pendingAmbush && (
+                <BorderCheckpointSheet
+                  state={state}
+                  checkpoint={state.pendingCheckpoint}
+                  onResolve={handleResolveCheckpoint}
                 />
               )}
 
@@ -4128,7 +4296,26 @@ export default function App() {
                       </>
                     )}
                   </div>
-                  <div className="flex flex-wrap gap-1">
+                  <div className="flex flex-wrap items-center gap-1">
+                    {regionEnabled && (
+                      <>
+                        {(['all', 'here'] as const).map((loc) => (
+                          <button
+                            key={loc}
+                            type="button"
+                            onClick={() => setPeopleLocationFilter(loc)}
+                            className={`h-7 border px-2 text-[10px] font-semibold ${
+                              peopleLocationFilter === loc
+                                ? 'border-[#c8963e] bg-[#211a10] text-[#d6a754]'
+                                : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
+                            }`}
+                          >
+                            {loc === 'all' ? 'All Cities' : state.city.name}
+                          </button>
+                        ))}
+                        <span className="mx-0.5 text-[#262632]">|</span>
+                      </>
+                    )}
                     {(['all', 'family', 'homie', 'partner', 'crew', 'rival', 'prison'] as const).map((g) => (
                       <button
                         key={g}
@@ -4218,6 +4405,15 @@ export default function App() {
                           </div>
                           <p className="truncate text-[10px] text-[#9896a3]">
                             {npc.role} · {npc.inPrison ? `County ${npc.prisonMonths}m` : npc.alive ? `${npc.age}y · ${npc.gender}` : 'Dead'}
+                            {regionEnabled && npc.alive && !npc.inPrison ? (
+                              <span className={isNpcInActiveSector(state, npc) ? 'text-[#8c8a96]' : 'text-[#6fa2d4]'}>
+                                {' '}
+                                · In {getSectorDisplayName(state, getNpcSectorKey(npc))}
+                                {npc.travelState?.kind === 'visiting'
+                                  ? ` (${Math.max(1, npc.travelState.returnTurn - state.turn)}m)`
+                                  : ''}
+                              </span>
+                            ) : null}
                             {(() => {
                               const myId = playerEntityId(state.player.timelineGen);
                               const parNames = getNpcParentIds(npc)
@@ -4357,6 +4553,15 @@ export default function App() {
                           <h3 className="text-sm font-semibold text-[#ecebe4]">{formatPersonName(selectedNpc)}</h3>
                           <p className="text-[11px] text-[#9896a3]">
                             {selectedNpc.role} · {selectedNpc.gender} ({nPr.subj}/{nPr.obj}) · {selectedNpc.traits.join(', ')} · age {selectedNpc.age}
+                            {regionEnabled && selectedNpc.alive && !selectedNpc.inPrison ? (
+                              <span className={isNpcInActiveSector(state, selectedNpc) ? 'text-[#c4c1b8]' : 'text-[#6fa2d4]'}>
+                                {' '}
+                                · In {getSectorDisplayName(state, getNpcSectorKey(selectedNpc))}
+                                {selectedNpc.travelState?.kind === 'visiting'
+                                  ? ` · Visiting (${Math.max(1, selectedNpc.travelState.returnTurn - state.turn)}m)`
+                                  : ''}
+                              </span>
+                            ) : null}
                           </p>
                           {(() => {
                             const parentNames = getNpcParentIds(selectedNpc)
@@ -4471,6 +4676,20 @@ export default function App() {
                       );
                     })()}
 
+                    {regionEnabled &&
+                      selectedNpc.alive &&
+                      !selectedNpc.inPrison &&
+                      !state.prison &&
+                      !isNpcInActiveSector(state, selectedNpc) && (
+                        <div className="mt-2.5 border border-[#4a7ba7]/50 bg-[#121821] px-2.5 py-1.5 text-[10px] text-[#9ec4e6]">
+                          Currently in {getSectorDisplayName(state, getNpcSectorKey(selectedNpc))}
+                          {selectedNpc.travelState?.kind === 'visiting'
+                            ? ` (visiting for ${Math.max(1, selectedNpc.travelState.returnTurn - state.turn)}m)`
+                            : ''}{' '}
+                          — calls, notes, cash wires, invites &amp; long-distance moves active; curb actions require traveling there.
+                        </div>
+                      )}
+
                     {(state.prison || selectedNpc.inPrison || selectedNpc.age < 18) && (
                       <div className="mt-2.5 border border-[#262632] bg-[#0a0a0c] px-2.5 py-1.5 text-[10px] text-[#9896a3]">
                         {state.prison
@@ -4525,7 +4744,9 @@ export default function App() {
                       const shareCheck = canShareWeaponWithNpc(state, selectedNpc.id);
                       const canAskCd = canUseTurnAction(state, `borrow:npc:${selectedNpc.id}`, 1);
                       const canBorrow = shareCheck.ok && !alreadyHolding && !knownUnarmed && canAskCd;
-                      const sameSpot = Boolean(state.prison) === Boolean(selectedNpc.inPrison);
+                      const sameSpot =
+                        Boolean(state.prison) === Boolean(selectedNpc.inPrison) &&
+                        isNpcInActiveSector(state, selectedNpc);
                       if (!shareCheck.ok && heldFromPlayer.length === 0) return null;
                       return (
                         <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-[#262632] pt-2">
@@ -4570,6 +4791,56 @@ export default function App() {
                         </div>
                       );
                     })()}
+
+                    {/* City Mobility (Trips & Relocations when Neighboring Region is active) */}
+                    {regionEnabled &&
+                      state.region &&
+                      selectedNpc.alive &&
+                      !selectedNpc.inPrison &&
+                      !state.prison &&
+                      selectedNpc.age >= 16 &&
+                      !selectedNpc.isChild &&
+                      (() => {
+                        const npcKey = getNpcSectorKey(selectedNpc);
+                        const landOptions = REGION_SLOTS.map((sl) => state.region!.sectors[sl.key]).filter(
+                          (sec) => sec && !isWaterSector(sec) && sec.key !== npcKey
+                        );
+                        if (landOptions.length === 0) return null;
+                        const effectiveDest = landOptions.some((s) => s.key === dossierMoveDest)
+                          ? dossierMoveDest
+                          : landOptions[0].key;
+                        return (
+                          <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-[#262632] pt-2">
+                            <span className="text-[9px] uppercase tracking-wider text-[#6c6a76]">City Mobility:</span>
+                            <select
+                              value={effectiveDest}
+                              onChange={(e) => setDossierMoveDest(e.target.value as RegionSectorKey)}
+                              aria-label="Destination city"
+                              className="h-7 border border-[#262632] bg-[#0a0a0c] px-2 text-[10px] text-[#ecebe4]"
+                            >
+                              {landOptions.map((sec) => (
+                                <option key={sec.key} value={sec.key}>
+                                  {sec.name} ({sec.key})
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() => handleMoveNpcToSector(selectedNpc.id, effectiveDest, false)}
+                              className="h-7 border border-[#4a7ba7]/70 bg-[#141d26] px-2 text-[10px] text-[#6fa2d4] hover:border-[#6fa2d4] whitespace-nowrap"
+                            >
+                              Send Visit (2m)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleMoveNpcToSector(selectedNpc.id, effectiveDest, true)}
+                              className="h-7 border border-[#c8963e]/70 bg-[#211a10] px-2 text-[10px] text-[#d6a754] hover:border-[#d6a754] whitespace-nowrap"
+                            >
+                              Relocate Permanently
+                            </button>
+                          </div>
+                        );
+                      })()}
 
                     {/* NPC Spiral Interventions & Post-Attack Clinic Care */}
                     {selectedNpc.alive && !selectedNpc.inPrison && !state.prison && (selectedNpc.spiral || selectedNpc.hp < 85) && (() => {
@@ -5804,9 +6075,25 @@ export default function App() {
                                   [
                                     [
                                       'fortify_block',
-                                      `Fortify Owned Blocks ($${Math.min(180, Math.max(65, state.properties.length * 65))})`,
-                                      state.properties.length > 0 ? '3m loot immunity across all properties' : 'Own at least 1 property first',
-                                      state.properties.length > 0 && state.player.cash + state.player.bank >= Math.min(180, state.properties.length * 65),
+                                      (() => {
+                                        const activeProps = state.properties.filter((pr) =>
+                                          isRecordInActiveSector(state, pr.sectorKey)
+                                        );
+                                        return `Fortify Owned Blocks ($${Math.min(180, Math.max(65, activeProps.length * 65))})`;
+                                      })(),
+                                      state.properties.some((pr) => isRecordInActiveSector(state, pr.sectorKey))
+                                        ? '3m loot immunity across all blocks here'
+                                        : 'Own at least 1 property in this city first',
+                                      (() => {
+                                        const activeProps = state.properties.filter((pr) =>
+                                          isRecordInActiveSector(state, pr.sectorKey)
+                                        );
+                                        return (
+                                          activeProps.length > 0 &&
+                                          state.player.cash + state.player.bank >=
+                                            Math.min(180, activeProps.length * 65)
+                                        );
+                                      })(),
                                     ],
                                     [
                                       'broker_calm',

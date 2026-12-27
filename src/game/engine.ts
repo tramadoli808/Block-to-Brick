@@ -173,6 +173,28 @@ import {
   loadSavedGameWithFactory,
   saveGameNow,
 } from './storage';
+import {
+  REGION_BOAT_CATALOG,
+  REGION_COMMODITIES,
+  buyBoat,
+  buyRegionCargo,
+  getActiveBoat,
+  getActiveSectorKey,
+  getNpcSectorKey,
+  getPlayerCargoCapacity,
+  getPlayerCargoUsed,
+  getSectorCommodityQuote,
+  getSectorCommodityQuotes,
+  getSectorDisplayName,
+  isNpcInActiveSector,
+  isRecordInActiveSector,
+  isRegionActive,
+  moveNpcToSector,
+  resolveRegionCheckpoint,
+  sellBoat,
+  sellRegionCargo,
+  setActiveBoat,
+} from './region';
 import type {
   FeedCategory,
   FeedEntry,
@@ -289,6 +311,26 @@ export {
   getActiveCrisis,
   getChaosScore,
   triggerManualCrisis,
+  REGION_BOAT_CATALOG,
+  REGION_COMMODITIES,
+  buyBoat,
+  buyRegionCargo,
+  getActiveBoat,
+  getActiveSectorKey,
+  getNpcSectorKey,
+  getPlayerCargoCapacity,
+  getPlayerCargoUsed,
+  getSectorCommodityQuote,
+  getSectorCommodityQuotes,
+  getSectorDisplayName,
+  isNpcInActiveSector,
+  isRecordInActiveSector,
+  isRegionActive,
+  moveNpcToSector,
+  resolveRegionCheckpoint,
+  sellBoat,
+  sellRegionCargo,
+  setActiveBoat,
 };
 export type { PrisonActionId, PodInmateActionId, PodHustleId, NpcActionMeta };
 
@@ -411,6 +453,8 @@ export function createNpc(
     cutOff: false,
     isSecretBio: false,
     isChild: false,
+    sectorKey: overrides.sectorKey ?? 'C',
+    homeSectorKey: overrides.homeSectorKey ?? overrides.sectorKey ?? 'C',
     ...overrides,
     // Enforce gender & age invariants after spread so overrides can never put a beard on a woman or young child
     gender,
@@ -2150,7 +2194,14 @@ export function advanceTurnState(prev: GameState): GameState {
   const newEntries: FeedEntry[] = [];
 
   const addFeed = (entry: Omit<FeedEntry, 'id' | 'turn' | 'month' | 'year'>) => {
-    newEntries.push({ ...entry, id: uid('f'), turn: next.turn, month: next.month, year: next.timeline_year });
+    newEntries.push({
+      sectorKey: isRegionActive(next) ? getActiveSectorKey(next) : undefined,
+      ...entry,
+      id: uid('f'),
+      turn: next.turn,
+      month: next.month,
+      year: next.timeline_year,
+    });
   };
   const addBanner = (banner: Omit<MilestoneBanner, 'id'>) => {
     newBanners.push({ ...banner, id: uid('bn') });
@@ -2838,6 +2889,7 @@ export function resolveEventChoiceState(prev: GameState, choiceId: string): Game
     month: next.month,
     year: next.timeline_year,
     category: evt.category,
+    sectorKey: isRegionActive(next) ? getActiveSectorKey(next) : undefined,
     title: evt.title,
     location: evt.location,
     body,

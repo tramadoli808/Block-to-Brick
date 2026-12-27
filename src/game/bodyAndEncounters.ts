@@ -1764,7 +1764,11 @@ export function introduceThroughNpc(
     introAge,
     24,
     rng,
-    { hairColor: pick(NATURAL_HAIR_COLORS, rng) }
+    {
+      hairColor: pick(NATURAL_HAIR_COLORS, rng),
+      sectorKey: sponsor.sectorKey ?? 'C',
+      homeSectorKey: sponsor.homeSectorKey ?? sponsor.sectorKey ?? 'C',
+    }
   );
   // Subtle shared hair tint or vibe
   const validHairs = hairPoolForGender(npc.gender);
@@ -1778,6 +1782,7 @@ export function introduceThroughNpc(
     month: next.month,
     year: next.timeline_year,
     category: 'social',
+    sectorKey: sponsor.sectorKey,
     location: next.tiles.find((t) => t.id === sponsor.tileId)?.label ?? next.city.name,
     title: `${sponsor.name} Introduced ${npc.name}`,
     body: `Linked up through ${sponsor.name}'s circle. Started off on warm footing (+24 bond).`,

@@ -6,8 +6,9 @@ import { recordDeath } from './legacy';
 import type { CreateNpcFn } from './gangOps';
 import { setPairTreaty } from './gangPolitics';
 import { recordPlayerCrime } from './prisonAndCourt';
+import { getActiveSectorKey, isRecordInActiveSector, isRegionActive } from './region';
 import { canUseTurnAction, clamp, cloneGameState, createRng, recordTurnAction, uid } from './utils';
-import type { FacialHair, GameState, Gender, HairStyle, StatDelta, Tile } from './types';
+import type { FacialHair, GameState, Gender, HairStyle, RegionSectorKey, StatDelta, Tile } from './types';
 
 export type AmbushChoice = 'fight' | 'dump' | 'flee' | 'backup' | 'talk';
 
@@ -96,6 +97,7 @@ export function resolveAmbushAction(
             tileId: a.tileId,
             col: a.col,
             row: a.row,
+            sectorKey: getActiveSectorKey(next),
             yearDied: next.timeline_year,
             cause: `Dropped during ambush (${w?.name ?? 'brawl'})`,
             rank: attackerNpc.role,
@@ -243,8 +245,10 @@ export function buyPropertyAction(prev: GameState, tile: Tile): GameState {
 
   const t = next.tiles.find((x) => x.id === tile.id);
   if (t) t.owner = 'player';
+  const activeKey = getActiveSectorKey(next);
   next.properties.push({
     tileId: tile.id,
+    sectorKey: activeKey,
     label: tile.label,
     zone: tile.zone,
     purchasePrice: finalPrice,
@@ -275,31 +279,51 @@ export function buyPropertyAction(prev: GameState, tile: Tile): GameState {
   return next;
 }
 
-export function upgradePropertyAction(prev: GameState, tileId: string, cost: number): GameState {
-  const existingProp = prev.properties.find((p) => p.tileId === tileId);
+export function upgradePropertyAction(
+  prev: GameState,
+  tileId: string,
+  cost: number,
+  sectorKey?: RegionSectorKey
+): GameState {
+  const targetKey = sectorKey ?? getActiveSectorKey(prev);
+  const existingProp =
+    prev.properties.find((p) => p.tileId === tileId && (p.sectorKey ?? 'C') === targetKey) ??
+    prev.properties.find((p) => p.tileId === tileId && isRecordInActiveSector(prev, p.sectorKey)) ??
+    prev.properties.find((p) => p.tileId === tileId);
   if (prev.prison || !existingProp || existingProp.upgradeLevel >= 3 || prev.player.cash + prev.player.bank < cost) {
     return prev;
   }
-  const next = cloneGameState(prev, { tiles: true });
+  const propKey = existingProp.sectorKey ?? targetKey;
+  const inActive = isRecordInActiveSector(prev, propKey);
+  const next = cloneGameState(prev, inActive ? { tiles: true } : undefined);
   const fromBank = Math.min(next.player.bank, cost);
   next.player.bank -= fromBank;
   next.player.cash -= cost - fromBank;
-  const pr = next.properties.find((p) => p.tileId === tileId);
-  const t = next.tiles.find((x) => x.id === tileId);
-  if (pr && t) {
+  const pr =
+    next.properties.find((p) => p.tileId === tileId && (p.sectorKey ?? 'C') === propKey) ??
+    next.properties.find((p) => p.tileId === tileId);
+  if (pr) {
     pr.upgradeLevel = (pr.upgradeLevel + 1) as 1 | 2 | 3;
-    t.upgradeLevel = pr.upgradeLevel;
+    const t = inActive ? next.tiles.find((x) => x.id === tileId) : undefined;
+    if (t) {
+      t.upgradeLevel = pr.upgradeLevel;
+    } else if (!inActive && next.region?.sectors[propKey]?.snapshot) {
+      const snap = next.region.sectors[propKey].snapshot!;
+      const patch = snap.tilePatches.find((pt) => pt.id === tileId);
+      if (patch) patch.upgradeLevel = pr.upgradeLevel;
+    }
     next.player.clout += 6;
     const label = pr.upgradeLevel === 1 ? 'Steel Doors' : pr.upgradeLevel === 2 ? 'Security Cameras' : 'Iron Fence & Facade';
-    next.banners.unshift({ id: uid('bn'), title: `Upgraded Lvl ${pr.upgradeLevel}`, detail: `${t.label}: ${label}`, tone: 'gold' });
+    next.banners.unshift({ id: uid('bn'), title: `Upgraded Lvl ${pr.upgradeLevel}`, detail: `${pr.label}: ${label}`, tone: 'gold' });
     next.feed.unshift({
       id: uid('f'),
       turn: next.turn,
       month: next.month,
       year: next.timeline_year,
       category: 'money',
-      title: `Upgraded ${t.label} (Lvl ${pr.upgradeLevel})`,
-      location: t.label,
+      sectorKey: isRegionActive(next) ? propKey : undefined,
+      title: `Upgraded ${pr.label} (Lvl ${pr.upgradeLevel})`,
+      location: pr.label,
       body: `Installed ${label}. Rent yield jumped and the facade now stands out on the isometric map.`,
       deltas: [{ label: `-$${cost}`, tone: 'neg' }, { label, tone: 'gold' }],
     });
@@ -312,6 +336,8 @@ export function moveHomeAction(prev: GameState, tile: Tile): GameState {
   const next = cloneGameState(prev, { tiles: true });
   next.tiles.forEach((t) => (t.isHome = t.id === tile.id));
   next.player.homeTileId = tile.id;
+  const activeKey = getActiveSectorKey(next);
+  next.player.sectorHomes = { ...(next.player.sectorHomes ?? {}), [activeKey]: tile.id };
   next.player.tileCol = tile.col;
   next.player.tileRow = tile.row;
   const perkAllowed = canUseTurnAction(next, 'tile:move_home', 1);

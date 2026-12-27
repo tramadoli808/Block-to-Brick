@@ -11,7 +11,10 @@ import {
   fortifySinglePropertyState,
   getCurrentAutoLot,
   getKarmaPrice,
+  getSectorDisplayName,
   giveOrLendWeaponToNpc,
+  isRecordInActiveSector,
+  isRegionActive,
   refreshAutoLot,
   reloadWeapon,
   repairVehicle,
@@ -27,7 +30,7 @@ import {
 } from '../game/engine';
 import { playSfx } from '../game/audio';
 import { canUseTurnAction, getTurnActionCount } from '../game/utils';
-import type { GameState, Tile, WeaponInstance, WeaponTier } from '../game/types';
+import type { GameState, RegionSectorKey, Tile, WeaponInstance, WeaponTier } from '../game/types';
 
 interface ArmorySubTabProps {
   state: GameState;
@@ -430,10 +433,10 @@ interface AssetsSubTabProps {
   onReclaimImpound: (vehicleId: string) => void;
   onTuneVehicle: (vehicleId: string) => void;
   onLaunderCash: (amount: number) => void;
-  onToggleFront: (tileId: string) => void;
+  onToggleFront: (tileId: string, sectorKey?: RegionSectorKey) => void;
   onMoveHome: (tile: Tile) => void;
-  onUpgradeProperty: (tileId: string) => void;
-  onSellProperty: (tileId: string) => void;
+  onUpgradeProperty: (tileId: string, sectorKey?: RegionSectorKey) => void;
+  onSellProperty: (tileId: string, sectorKey?: RegionSectorKey) => void;
 }
 
 export const AssetsSubTab: React.FC<AssetsSubTabProps> = ({
@@ -727,12 +730,15 @@ export const AssetsSubTab: React.FC<AssetsSubTabProps> = ({
         ) : (
           <div className="divide-y divide-[#262632]">
             {state.properties.map((pr) => {
-              const tile = state.tiles.find((t) => t.id === pr.tileId);
+              const inActive = isRecordInActiveSector(state, pr.sectorKey);
+              const tile = inActive ? state.tiles.find((t) => t.id === pr.tileId) : undefined;
+              const cityTag = isRegionActive(state) && !inActive ? getSectorDisplayName(state, pr.sectorKey) : null;
               return (
-                <div key={pr.tileId} className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs">
+                <div key={`${pr.sectorKey ?? 'C'}:${pr.tileId}`} className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs">
                   <span className="text-[#ecebe4]">
                     {pr.label} <span className="text-[10px] text-[#c8963e]">L{pr.upgradeLevel}</span>
                     {pr.isFront && <span className="ml-1.5 text-[10px] text-[#6fa2d4]">[Front]</span>}
+                    {cityTag && <span className="ml-1.5 text-[10px] text-[#9896a3]">· {cityTag}</span>}
                     {(pr.fortifiedTurns ?? 0) > 0 && (
                       <span className="ml-1.5 text-[10px] text-[#4fb477] tabular-nums">[Fortified {pr.fortifiedTurns}m]</span>
                     )}
@@ -747,7 +753,7 @@ export const AssetsSubTab: React.FC<AssetsSubTabProps> = ({
                       <button
                         type="button"
                         onClick={() => {
-                          const r = fortifySinglePropertyState(state, pr.tileId);
+                          const r = fortifySinglePropertyState(state, pr.tileId, pr.sectorKey);
                           onSetState(r.state);
                           onToast(r.msg);
                           playSfx(r.ok ? 'metal' : 'click', state.settings.muted);
@@ -758,21 +764,21 @@ export const AssetsSubTab: React.FC<AssetsSubTabProps> = ({
                       </button>
                     )}
                     {!pr.isFront && (
-                      <button type="button" onClick={() => onToggleFront(pr.tileId)} className="h-7 border border-[#4a7ba7] bg-[#141d26] px-2 text-[10px] text-[#6fa2d4]">
+                      <button type="button" onClick={() => onToggleFront(pr.tileId, pr.sectorKey)} className="h-7 border border-[#4a7ba7] bg-[#141d26] px-2 text-[10px] text-[#6fa2d4]">
                         Front $180
                       </button>
                     )}
-                    {tile && !tile.isHome && (
+                    {tile && !tile.isHome && inActive && (
                       <button type="button" onClick={() => onMoveHome(tile)} className="h-7 border border-[#4fb477] bg-[#132118] px-2 text-[10px] text-[#ecebe4]">
                         Move Home
                       </button>
                     )}
                     {pr.upgradeLevel < 3 && (
-                      <button type="button" onClick={() => onUpgradeProperty(pr.tileId)} className="h-7 border border-[#c8963e] bg-[#211a10] px-2 text-[10px] text-[#d8d4c8]">
+                      <button type="button" onClick={() => onUpgradeProperty(pr.tileId, pr.sectorKey)} className="h-7 border border-[#c8963e] bg-[#211a10] px-2 text-[10px] text-[#d8d4c8]">
                         +L{pr.upgradeLevel + 1} (${(pr.upgradeLevel + 1) * 180})
                       </button>
                     )}
-                    <button type="button" onClick={() => onSellProperty(pr.tileId)} className="h-7 border border-[#5a2828] bg-[#1a1111] px-2 text-[10px] text-[#e08282]">
+                    <button type="button" onClick={() => onSellProperty(pr.tileId, pr.sectorKey)} className="h-7 border border-[#5a2828] bg-[#1a1111] px-2 text-[10px] text-[#e08282]">
                       Sell
                     </button>
                   </div>

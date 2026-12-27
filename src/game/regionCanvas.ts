@@ -255,6 +255,71 @@ function bakeGhostStamp(
     }
   }
 
+  // Paint snapshot turf & player-owned blocks from previously visited cities
+  if (!isWaterSector(sector) && sector.snapshot && sector.snapshot.tilePatches.length > 0) {
+    const gangColorMap = new Map<string, string>();
+    for (const gs of sector.snapshot.gangSummaries ?? []) {
+      gangColorMap.set(gs.id, gs.color);
+    }
+    for (const lg of sector.snapshot.localGangs ?? []) {
+      if (!gangColorMap.has(lg.id)) gangColorMap.set(lg.id, lg.color);
+    }
+    for (const patch of sector.snapshot.tilePatches) {
+      const parts = patch.id.split(',');
+      if (parts.length !== 2) continue;
+      const c = Number(parts[0]);
+      const r = Number(parts[1]);
+      if (!Number.isFinite(c) || !Number.isFinite(r) || c < 0 || r < 0 || c >= gridSize || r >= gridSize) continue;
+      const sx = baseX(c, r);
+      const sy = baseY(c, r);
+      if (patch.owner === 'player') {
+        drawDiamond(ctx, sx, sy, halfW, halfH);
+        ctx.fillStyle = 'rgba(214, 167, 84, 0.36)';
+        ctx.fill();
+        ctx.fillStyle = 'rgba(236, 200, 120, 0.78)';
+        ctx.fillRect(Math.round(sx - 1), Math.round(sy + halfH - 2), 2, 2);
+      } else {
+        const gId = patch.gangId ?? patch.turfOwnerId;
+        const gColor = gId ? gangColorMap.get(gId) : undefined;
+        if (gColor) {
+          ctx.save();
+          ctx.globalAlpha = 0.24;
+          drawDiamond(ctx, sx, sy, halfW, halfH);
+          ctx.fillStyle = gColor;
+          ctx.fill();
+          ctx.restore();
+        }
+      }
+    }
+  }
+
+  // Blackout crisis dims sector skyline; active police sweep adds faint cruiser markers
+  if (!isWaterSector(sector) && sector.crisisHint === 'blackout') {
+    ctx.beginPath();
+    ctx.moveTo(topX, topY);
+    ctx.lineTo(rightX, rightY);
+    ctx.lineTo(botX, botY);
+    ctx.lineTo(leftX, leftY);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(5, 7, 12, 0.42)';
+    ctx.fill();
+  }
+  if (!isWaterSector(sector) && sector.policeSweepActive) {
+    const mid = Math.floor(gridSize / 2);
+    const patrolSpots: Array<[number, number]> = [
+      [4, mid],
+      [mid, 4],
+      [gridSize - 5, mid],
+      [mid, gridSize - 5],
+    ];
+    patrolSpots.forEach(([pc, pr], idx) => {
+      const px = baseX(pc, pr);
+      const py = baseY(pc, pr) + halfH;
+      ctx.fillStyle = idx % 2 === 0 ? 'rgba(220, 72, 72, 0.75)' : 'rgba(92, 162, 232, 0.75)';
+      ctx.fillRect(Math.round(px - 1.5), Math.round(py - 1), 3, 2);
+    });
+  }
+
   // Paint subtle matching lake/river continuations onto ghost land stamps from adjacent sectors
   if (!isWaterSector(sector)) {
     const paintInlet = (edge: 'n' | 's' | 'w' | 'e', prof?: string) => {
@@ -318,12 +383,28 @@ function getOrBakeStamp(
 ): GhostStamp {
   const adjWater = getNeighborWaterAdjacency(region, sector);
   const incomingWater = getIncomingEdgeWaterProfiles(region, sector);
-  const adjKey = `${getAdjWaterMask(adjWater)}:${incomingWater.n ?? ''}:${incomingWater.e ?? ''}:${incomingWater.s ?? ''}:${incomingWater.w ?? ''}`;
+  const snapCount = sector.snapshot?.tilePatches?.length ?? 0;
+  const gangCount = sector.snapshot?.gangSummaries?.length ?? 0;
+  const adjKey = `${getAdjWaterMask(adjWater)}:${incomingWater.n ?? ''}:${incomingWater.e ?? ''}:${incomingWater.s ?? ''}:${incomingWater.w ?? ''}:${sector.lastVisitedTurn ?? 0}:${sector.crisisHint ?? ''}:${sector.policeSweepActive ? 1 : 0}:${snapCount}:${gangCount}`;
   const existing = cache.stamps.get(sector.id);
   if (existing && existing.gridSize === gridSize && existing.adjKey === adjKey) return existing;
   const baked = bakeGhostStamp(sector, gridSize, adjWater, incomingWater, adjKey);
   cache.stamps.set(sector.id, baked);
   return baked;
+}
+
+function pickNearestCoord(coords: number[] | undefined, fallback: number): number {
+  if (!coords || coords.length === 0) return fallback;
+  let best = coords[0];
+  let bestDist = Math.abs(best - fallback);
+  for (let i = 1; i < coords.length; i++) {
+    const d = Math.abs(coords[i] - fallback);
+    if (d < bestDist) {
+      best = coords[i];
+      bestDist = d;
+    }
+  }
+  return best;
 }
 
 function drawConnectorStrip(
@@ -339,7 +420,9 @@ function drawConnectorStrip(
   halfH: number,
   zoom: number,
   now: number,
-  alphaScale: number
+  alphaScale: number,
+  activeSector?: RegionSector,
+  targetSector?: RegionSector
 ): void {
   const mid = Math.floor(gridSize / 2);
   // With flush macrotiles (bufferTiles === 0), draw a subtle cross-border stitch straddling the shared edge
@@ -350,15 +433,31 @@ function drawConnectorStrip(
   let r2 = mid;
 
   if (activeDx === 0 && activeDy === -1) {
+    const colA = pickNearestCoord(activeSector?.edgeRoadCols?.n, mid);
+    const colB = pickNearestCoord(targetSector?.edgeRoadCols?.s, colA);
+    c1 = colA;
+    c2 = colB;
     r1 = 0.6;
     r2 = -reach;
   } else if (activeDx === 0 && activeDy === 1) {
+    const colA = pickNearestCoord(activeSector?.edgeRoadCols?.s, mid);
+    const colB = pickNearestCoord(targetSector?.edgeRoadCols?.n, colA);
+    c1 = colA;
+    c2 = colB;
     r1 = gridSize - 1.6;
     r2 = gridSize - 1 + reach;
   } else if (activeDx === -1 && activeDy === 0) {
+    const rowA = pickNearestCoord(activeSector?.edgeRoadRows?.w, mid);
+    const rowB = pickNearestCoord(targetSector?.edgeRoadRows?.e, rowA);
+    r1 = rowA;
+    r2 = rowB;
     c1 = 0.6;
     c2 = -reach;
   } else if (activeDx === 1 && activeDy === 0) {
+    const rowA = pickNearestCoord(activeSector?.edgeRoadRows?.e, mid);
+    const rowB = pickNearestCoord(targetSector?.edgeRoadRows?.w, rowA);
+    r1 = rowA;
+    r2 = rowB;
     c1 = gridSize - 1.6;
     c2 = gridSize - 1 + reach;
   } else {
@@ -614,6 +713,7 @@ export function drawRegionGhostLayer(
   }
 
   // 2. Draw subtle flush cross-border connector stitches (roads, bridges, ferries, backroads) across the shared seams
+  const activeSector = region.sectors[region.activeSectorKey];
   for (const slot of REGION_SLOTS) {
     if (slot.key === region.activeSectorKey) continue;
     const sec = region.sectors[slot.key];
@@ -636,7 +736,9 @@ export function drawRegionGhostLayer(
       halfH,
       zoom,
       now,
-      hoveredSectorKey === slot.key ? 0.9 : zoomAlpha + 0.12
+      hoveredSectorKey === slot.key ? 0.9 : zoomAlpha + 0.12,
+      activeSector,
+      sec
     );
   }
 }

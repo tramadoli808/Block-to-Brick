@@ -28,6 +28,7 @@ import {
   stampInitialFamilyLineage,
 } from './lineage';
 import { eliminateGangLeader, getPairTreaty, setPairTreaty } from './gangPolitics';
+import { getActiveSectorKey } from './region';
 import { clamp, cloneGameState, createRng, pick, uid } from './utils';
 import type { CreateNpcFn } from './gangOps';
 import type {
@@ -91,6 +92,7 @@ export function recordDeath(state: GameState): void {
     heritage: p.heritage,
     timelineGen: p.timelineGen,
     lastTileId,
+    sectorKey: getActiveSectorKey(state),
   };
   state.graveyard.unshift(entry);
   state.memorials.push({
@@ -99,6 +101,7 @@ export function recordDeath(state: GameState): void {
     tileId: lastTileId,
     col: p.tileCol,
     row: p.tileRow,
+    sectorKey: getActiveSectorKey(state),
     yearDied: state.timeline_year,
     cause: entry.causeOfDeath,
     rank: entry.rank,
@@ -824,6 +827,8 @@ export function continueAsHeirWithFactories(prev: GameState, heirNpcId: string, 
     tileCol: homeTile?.col ?? 1,
     tileRow: homeTile?.row ?? 1,
     homeTileId,
+    sectorHomes: { [getActiveSectorKey(next)]: homeTileId },
+    cargoManifest: {},
     hasStarted: true,
     dead: false,
     causeOfDeath: '',
@@ -831,6 +836,7 @@ export function continueAsHeirWithFactories(prev: GameState, heirNpcId: string, 
   };
 
   next.pendingAmbush = null;
+  next.pendingCheckpoint = null;
   next.pendingEvent = null;
   next.pendingEncounter = null;
   next.eventCooldowns = {};
@@ -1026,6 +1032,10 @@ export function sameTimelineNewRunWithFactories(prev: GameState, factories: Lega
     tileCol: Number.isFinite(tlHomeCol) ? tlHomeCol : 1,
     tileRow: Number.isFinite(tlHomeRow) ? tlHomeRow : 1,
     homeTileId: tlHomeId,
+    sectorHomes: {},
+    boats: [],
+    activeBoatId: null,
+    cargoManifest: {},
     hasStarted: true,
     dead: false,
     causeOfDeath: '',
@@ -1056,6 +1066,7 @@ export function sameTimelineNewRunWithFactories(prev: GameState, factories: Lega
   };
 
   next.pendingAmbush = null;
+  next.pendingCheckpoint = null;
   next.pendingEvent = null;
   next.pendingEncounter = null;
   next.eventCooldowns = {};

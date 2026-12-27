@@ -11,8 +11,9 @@ import {
   setPairTreaty,
   syncGangLeadersFromNpcs,
 } from './gangPolitics';
+import { getActiveSectorKey, isRecordInActiveSector, isRegionActive } from './region';
 import { recordPlayerCrime } from './prisonAndCourt';
-import type { GameState, Gang, GangId, GangMission, Gender, Npc, NpcGroup, RacketRecord, Tile } from './types';
+import type { GameState, Gang, GangId, GangMission, Gender, Npc, NpcGroup, RacketRecord, RegionSectorKey, Tile } from './types';
 
 import { canUseTurnAction, clamp, cloneGameState, pick, recordTurnAction, uid } from './utils';
 
@@ -462,6 +463,7 @@ export function runGangOperation(
             tileId: turfTile.id,
             col: turfTile.col,
             row: turfTile.row,
+            sectorKey: getActiveSectorKey(next),
             yearDied: next.timeline_year,
             cause: `Hit ordered by ${gang.name}`,
             rank: bossNpc?.role ?? `${rival.tag} Shot Caller`,
@@ -808,6 +810,7 @@ export function runGangOperation(
           tileId: turfTile.id,
           col: turfTile.col,
           row: turfTile.row,
+          sectorKey: getActiveSectorKey(next),
           yearDied: next.timeline_year,
           cause: `Killed by ${p.name}`,
           rank: bossNpc?.role ?? `${rival.tag} Shot Caller`,
@@ -1262,12 +1265,18 @@ export function establishRacket(
   if (!tile || !isRacketEligibleTile(tile)) {
     return { state: prev, ok: false, msg: 'That block has no commercial storefront to tax.' };
   }
+  const activeKey = getActiveSectorKey(prev);
   const existing = prev.rackets ?? [];
-  if (existing.some((r) => r.tileId === tileId)) {
+  const activeExisting = existing.filter((r) => isRecordInActiveSector(prev, r.sectorKey));
+  if (activeExisting.some((r) => r.tileId === tileId)) {
     return { state: prev, ok: false, msg: 'Already running a protection racket on this block.' };
   }
-  if (existing.length >= 4) {
-    return { state: prev, ok: false, msg: 'Max 4 active protection rackets at once.' };
+  if (activeExisting.length >= 4) {
+    return {
+      state: prev,
+      ok: false,
+      msg: isRegionActive(prev) ? 'Max 4 active protection rackets in this city.' : 'Max 4 active protection rackets at once.',
+    };
   }
   const ownerGang = tile.turfOwnerId ?? tile.gangId ?? null;
   if (ownerGang && ownerGang !== prev.player.gangId) {
@@ -1280,6 +1289,7 @@ export function establishRacket(
   const monthlyCut = clamp(Math.round(55 + (tile.footTraffic ?? 45) * 0.85 + (tile.zone === 'downtown' ? 28 : 0)), 65, 165);
   const rec: RacketRecord = {
     tileId: tile.id,
+    sectorKey: activeKey,
     label: tile.label,
     zone: tile.zone,
     gangId: next.player.gangId ?? null,
@@ -1300,6 +1310,7 @@ export function establishRacket(
     month: next.month,
     year: next.timeline_year,
     category: 'money',
+    sectorKey: isRegionActive(next) ? activeKey : undefined,
     location: tile.label,
     title: `Protection Racket Set: ${tile.label}`,
     body: `Walked the counter and locked down a $${monthlyCut}/mo envelope for keeping windows intact.`,
@@ -1310,17 +1321,25 @@ export function establishRacket(
 
 export function squeezeRacket(
   prev: GameState,
-  tileId: string
+  tileId: string,
+  sectorKey?: RegionSectorKey
 ): { state: GameState; ok: boolean; msg: string } {
   if (prev.prison) return { state: prev, ok: false, msg: 'Cannot squeeze shops from County.' };
   if (!canUseTurnAction(prev, 'racket:squeeze', 1)) {
     return { state: prev, ok: false, msg: 'Already squeezed a racket this month.' };
   }
-  const r = (prev.rackets ?? []).find((x) => x.tileId === tileId);
+  const targetKey = sectorKey ?? getActiveSectorKey(prev);
+  const r =
+    (prev.rackets ?? []).find((x) => x.tileId === tileId && (x.sectorKey ?? 'C') === targetKey) ??
+    (prev.rackets ?? []).find((x) => x.tileId === tileId && isRecordInActiveSector(prev, x.sectorKey)) ??
+    (prev.rackets ?? []).find((x) => x.tileId === tileId);
   if (!r) return { state: prev, ok: false, msg: 'Racket not found.' };
+  const rKey = r.sectorKey ?? targetKey;
   const next = cloneGameState(prev);
   recordTurnAction(next, 'racket:squeeze');
-  const nr = (next.rackets ?? []).find((x) => x.tileId === tileId)!;
+  const nr =
+    (next.rackets ?? []).find((x) => x.tileId === tileId && (x.sectorKey ?? 'C') === rKey) ??
+    (next.rackets ?? []).find((x) => x.tileId === tileId)!;
   const payout = Math.round(nr.monthlyCut * 1.45);
   next.player.cash += payout;
   next.player.peakCash = Math.max(next.player.peakCash, next.player.cash + next.player.bank);
@@ -1333,6 +1352,7 @@ export function squeezeRacket(
     month: next.month,
     year: next.timeline_year,
     category: 'money',
+    sectorKey: isRegionActive(next) ? rKey : undefined,
     location: nr.label,
     title: `Squeezed ${nr.label} Early`,
     body: `Pulled an extra $${payout} envelope ahead of month-end. Owners looked rattled.`,
@@ -1343,12 +1363,18 @@ export function squeezeRacket(
 
 export function dropRacket(
   prev: GameState,
-  tileId: string
+  tileId: string,
+  sectorKey?: RegionSectorKey
 ): { state: GameState; ok: boolean; msg: string } {
-  const r = (prev.rackets ?? []).find((x) => x.tileId === tileId);
+  const targetKey = sectorKey ?? getActiveSectorKey(prev);
+  const r =
+    (prev.rackets ?? []).find((x) => x.tileId === tileId && (x.sectorKey ?? 'C') === targetKey) ??
+    (prev.rackets ?? []).find((x) => x.tileId === tileId && isRecordInActiveSector(prev, x.sectorKey)) ??
+    (prev.rackets ?? []).find((x) => x.tileId === tileId);
   if (!r) return { state: prev, ok: false, msg: 'Racket not found.' };
+  const rKey = r.sectorKey ?? targetKey;
   const next = cloneGameState(prev);
-  next.rackets = (next.rackets ?? []).filter((x) => x.tileId !== tileId);
+  next.rackets = (next.rackets ?? []).filter((x) => !(x.tileId === tileId && (x.sectorKey ?? 'C') === rKey));
   next.player.heat = clamp(next.player.heat - 4, 0, 100);
   next.feed.unshift({
     id: uid('f'),
@@ -1356,6 +1382,7 @@ export function dropRacket(
     month: next.month,
     year: next.timeline_year,
     category: 'life',
+    sectorKey: isRegionActive(next) ? rKey : undefined,
     location: r.label,
     title: `Dropped Racket: ${r.label}`,
     body: `Walked away from ${r.label} before patrol cameras pinned you to the register.`,
