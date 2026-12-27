@@ -1,3 +1,5 @@
+export type CityBiome = 'temperate' | 'desert' | 'forest' | 'coastal' | 'mixed';
+
 export type ZoneType =
   | 'downtown'
   | 'commercial'
@@ -6,7 +8,12 @@ export type ZoneType =
   | 'suburbs'
   | 'industrial'
   | 'waterfront'
-  | 'park';
+  | 'park'
+  | 'desert'
+  | 'woods'
+  | 'beach'
+  | 'meadow'
+  | 'rural';
 
 export type RoadType = 'arterial' | 'street' | 'alley' | 'footpath' | 'bridge';
 
@@ -499,6 +506,7 @@ export interface Tile {
   isLotAnchor?: boolean;
   elevation?: number;
   label: string;
+  patchName?: string;
   owner: 'player' | 'city' | GangId | null;
   gangId: GangId | null;
   price: number;
@@ -1091,6 +1099,7 @@ export interface CityMeta {
   seed: number;
   gridSize: number;
   geographyType?: string;
+  biome?: CityBiome;
   waterName?: string;
   economy: number;
   heatLevel: number;
@@ -1104,6 +1113,88 @@ export interface CityMeta {
   autoLot?: AutoLotListing[];
   autoLotTurn?: number;
   autoLotRerolls?: number;
+}
+
+export type RegionSectorKey = 'NW' | 'N' | 'NE' | 'W' | 'C' | 'E' | 'SW' | 'S' | 'SE';
+export type RegionSectorKind = 'city' | 'town' | 'ocean' | 'lake';
+export type RegionConnectorKind = 'highway' | 'bridge' | 'ferry' | 'boat_lane' | 'woods' | 'shore';
+export type RegionCrossingMethod = 'drive' | 'bus' | 'walk' | 'ferry' | 'charter_boat';
+export type RegionSeaAction = 'lay_low' | 'dump_hot_evidence' | 'charter_around';
+
+export interface RegionTilePatch {
+  id: string;
+  owner: Tile['owner'];
+  gangId: GangId | null;
+  turfOwnerId: GangId | null;
+  upgradeLevel: Tile['upgradeLevel'];
+  isFront: boolean;
+  hasGraffiti: boolean;
+  heat: number;
+  rep: number;
+}
+
+export interface RegionSectorSnapshot {
+  city: CityMeta;
+  playerHeat: number;
+  lastVisitedTurn: number;
+  tilePatches: RegionTilePatch[];
+  gangSummaries: Array<{
+    id: GangId;
+    name: string;
+    tag: string;
+    color: string;
+    strength: number;
+    treasury?: number;
+    turfCount: number;
+  }>;
+  visitedCount: number;
+}
+
+export interface RegionSector {
+  id: string;
+  key: RegionSectorKey;
+  dx: -1 | 0 | 1;
+  dy: -1 | 0 | 1;
+  name: string;
+  kind: RegionSectorKind;
+  seed: number;
+  geographyType?: string;
+  biome?: CityBiome;
+  waterName?: string;
+  economy: number; // 0..100
+  heatLevel: number; // 0..100
+  policeSweepActive: boolean;
+  crisisHint?: CityCrisisKind | null;
+  playerHeat: number; // player's local heat tracked per sector
+  populationLabel: string;
+  vibe: string;
+  lastVisitedTurn?: number;
+  /** Compact per-edge water profile ('0'=land, '1'=river, '2'=lake) for seamless border continuations. */
+  edgeWaterProfiles?: {
+    n?: string;
+    s?: string;
+    e?: string;
+    w?: string;
+  };
+  snapshot?: RegionSectorSnapshot | null;
+}
+
+export interface RegionConnector {
+  fromKey: RegionSectorKey;
+  toKey: RegionSectorKey;
+  kind: RegionConnectorKind;
+  label: string;
+}
+
+export interface RegionState {
+  version: 1;
+  clusterSeed: number;
+  activeSectorKey: RegionSectorKey;
+  bufferTiles: number;
+  sectors: Record<RegionSectorKey, RegionSector>;
+  connectors: RegionConnector[];
+  lastTravelTurn?: number;
+  travelCount: number;
 }
 
 export interface GameState {
@@ -1139,6 +1230,7 @@ export interface GameState {
   banners: MilestoneBanner[];
   pendingAlerts?: AlertPopupItem[];
   lastSavedAt: string | null;
+  region?: RegionState;
 }
 
 export interface PluginContext {

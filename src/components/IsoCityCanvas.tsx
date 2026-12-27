@@ -5,10 +5,11 @@ import { getTile } from '../game/cityGenerator';
 import { GRID_SIZE } from '../game/data';
 import { drawPixelSkybox, drawTimeOfDayTint } from '../game/pixelSkybox';
 import {
-  applyPixelColorGrade,
+  applyPixelColorGradeTransition,
   computeGroundTileDrawRect,
   drawSkewedGroundShadow,
   resolveEffectiveColorGrade,
+  type PixelColorGradePreset,
 } from '../game/pixelCityFx';
 import {
   PIXEL_BRIDGE_EXTRA_H,
@@ -23,6 +24,27 @@ import {
   getPixelDockSprite,
   getPixelWaterSprite,
 } from '../game/pixelWaterSprites';
+import {
+  getActiveSector,
+  getIncomingEdgeWaterProfiles,
+  getSectorNeighborWaterEdges,
+  type RegionExitInfo,
+} from '../game/region';
+import {
+  drawActiveRegionExits,
+  drawRegionGhostLayer,
+  hitTestNeighborSector,
+  type RegionCanvasCache,
+} from '../game/regionCanvas';
+import {
+  BIOME_STRUCT_FAR_H,
+  BIOME_STRUCT_NEAR_H,
+  BIOME_STRUCTURE_KEYS,
+  getBiomeGroundSprite,
+  getBiomeStructureSprite,
+  type BiomeGroundKind,
+} from '../game/biomeSprites';
+import type { CityBiome, RegionSectorKey, RegionState } from '../game/types';
 import {
   PIXEL_HILL_FAR_H,
   PIXEL_HILL_NEAR_H,
@@ -102,7 +124,12 @@ interface IsoCityCanvasProps {
   onToggleTerritories: () => void;
   focusRequest: { col: number; row: number; nonce: number } | null;
   citySeed?: number;
+  cityBiome?: CityBiome;
   onSelectTile: (tileId: string) => void;
+  regionEnabled?: boolean;
+  region?: RegionState;
+  regionExits?: RegionExitInfo[];
+  onSelectNeighbor?: (sectorKey: RegionSectorKey) => void;
 }
 
 const CAR_PALETTE = ['#d8d4c8', '#c8963e', '#4a7ba7', '#b23a3a', '#7c5cbf', '#8c94a0'];
@@ -183,10 +210,27 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
   onToggleTerritories,
   focusRequest,
   citySeed = 1,
+  cityBiome,
   onSelectTile,
+  regionEnabled = false,
+  region,
+  regionExits,
+  onSelectNeighbor,
 }) => {
+  const minZoom = regionEnabled ? 0.18 : 0.34;
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const gradeTransitionRef = useRef<{
+    fromPreset: PixelColorGradePreset;
+    toPreset: PixelColorGradePreset;
+    startedAt: number;
+    initialized: boolean;
+  }>({
+    fromPreset: 'off',
+    toPreset: 'off',
+    startedAt: 0,
+    initialized: false,
+  });
 
   const gridSize = useMemo(
     () => Math.max(1, Math.round(Math.sqrt(tiles.length)) || GRID_SIZE),
@@ -294,6 +338,8 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
     lastMidY: 0,
   });
   const hoverTileRef = useRef<string | null>(null);
+  const hoverSectorRef = useRef<RegionSectorKey | null>(null);
+  const regionCacheRef = useRef<RegionCanvasCache>({ clusterSeed: -1, stamps: new Map() });
   const offscreenBtnRef = useRef({ active: false, x: 0, y: 0, r: 28 });
   const [zoomPct, setZoomPct] = useState(72);
   const lastZoomPctRef = useRef(72);
@@ -532,6 +578,23 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
       const screenCamX = camRef.current.x;
       const screenCamY = camRef.current.y;
       const zoom = camRef.current.zoom;
+      if (regionEnabled && region) {
+        drawRegionGhostLayer(
+          screenCtx,
+          region,
+          regionCacheRef.current,
+          gridSize,
+          screenCamX,
+          screenCamY,
+          halfW,
+          halfH,
+          zoom,
+          rect.width,
+          rect.height,
+          now,
+          hoverSectorRef.current
+        );
+      }
       const pulse = 0.5 + 0.5 * Math.sin(now * 0.006);
       const policeFlash = Math.sin(now * 0.012) > 0;
 
@@ -539,16 +602,36 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
       const pixelLightingAo = pixelOn && settings.pixelLightingAo !== false;
       const pixelWindowGlow = pixelOn && settings.pixelWindowGlow !== false;
       const pixelColorGradePreset = pixelOn
-        ? resolveEffectiveColorGrade(settings.pixelColorGradePreset, citySeed)
+        ? resolveEffectiveColorGrade(settings.pixelColorGradePreset, citySeed, cityBiome)
         : 'off';
       const pixelColorGradeStrength = pixelOn
         ? Math.max(0, Math.min(100, settings.pixelColorGradeStrength ?? 35))
         : 0;
       const isLitTime = crisisKind !== 'blackout' && (timeOfDay === 'dusk' || timeOfDay === 'night');
 
+      const regionWaterEdges =
+        regionEnabled && region
+          ? getSectorNeighborWaterEdges(region, getActiveSector(region))
+          : { n: false, s: false, e: false, w: false };
+      const incomingWaterProfiles =
+        regionEnabled && region
+          ? getIncomingEdgeWaterProfiles(region, getActiveSector(region))
+          : {};
+      const isExternalWaterAt = (edge: 'n' | 's' | 'e' | 'w', idx: number): boolean => {
+        if (regionWaterEdges[edge]) return true;
+        const prof = incomingWaterProfiles[edge];
+        if (!prof || idx < 0 || idx >= prof.length) return false;
+        const ch = prof[idx];
+        return ch === '1' || ch === '2';
+      };
+      const regionWaterMaskKey =
+        regionEnabled && region
+          ? `${regionWaterEdges.n ? 1 : 0}${regionWaterEdges.e ? 1 : 0}${regionWaterEdges.s ? 1 : 0}${regionWaterEdges.w ? 1 : 0}:${incomingWaterProfiles.n ?? ''}:${incomingWaterProfiles.e ?? ''}:${incomingWaterProfiles.s ?? ''}:${incomingWaterProfiles.w ?? ''}`
+          : 'off';
+
       const zoomKey = Math.round(zoom * 100);
       const activeCrisisKey = crisisKind ?? 'none';
-      const baseKey = `${dpr}:${timeOfDay}:${activeCrisisKey}:${showTerritories ? 1 : 0}:${settings.ambientTraffic}:${settings.colorBlindPatterns ? 1 : 0}:${pixelOn ? 1 : 0}:${pixelLightingAo ? 1 : 0}:${selectedTileId ?? ''}:${policeSweepActive ? 1 : 0}:${player.tileCol},${player.tileRow},${player.prisonMonths > 0 ? 1 : 0}:${territoryOverlay.signature}:${tileVisualHash}:${memorialKey}:${districts.length}:${pendingAmbush?.tileId ?? ''}`;
+      const baseKey = `${dpr}:${cityBiome ?? 'temperate'}:${regionWaterMaskKey}:${timeOfDay}:${activeCrisisKey}:${showTerritories ? 1 : 0}:${settings.ambientTraffic}:${settings.colorBlindPatterns ? 1 : 0}:${pixelOn ? 1 : 0}:${pixelLightingAo ? 1 : 0}:${selectedTileId ?? ''}:${policeSweepActive ? 1 : 0}:${player.tileCol},${player.tileRow},${player.prisonMonths > 0 ? 1 : 0}:${territoryOverlay.signature}:${tileVisualHash}:${memorialKey}:${districts.length}:${pendingAmbush?.tileId ?? ''}`;
       const cacheKey = `${zoomKey}:${baseKey}`;
 
       let cache = staticCacheRef.current;
@@ -686,10 +769,22 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
 
         if (tile.isWater && !tile.bridgeOverWater) {
           if (settings.pixelArtRoads) {
-            const leftW = getTile(tiles, tile.col - 1, tile.row, gridSize)?.isWater ?? false;
-            const rightW = getTile(tiles, tile.col + 1, tile.row, gridSize)?.isWater ?? false;
-            const upW = getTile(tiles, tile.col, tile.row - 1, gridSize)?.isWater ?? false;
-            const downW = getTile(tiles, tile.col, tile.row + 1, gridSize)?.isWater ?? false;
+            const leftW =
+              tile.col === 0
+                ? isExternalWaterAt('w', tile.row)
+                : (getTile(tiles, tile.col - 1, tile.row, gridSize)?.isWater ?? false);
+            const rightW =
+              tile.col === gridSize - 1
+                ? isExternalWaterAt('e', tile.row)
+                : (getTile(tiles, tile.col + 1, tile.row, gridSize)?.isWater ?? false);
+            const upW =
+              tile.row === 0
+                ? isExternalWaterAt('n', tile.col)
+                : (getTile(tiles, tile.col, tile.row - 1, gridSize)?.isWater ?? false);
+            const downW =
+              tile.row === gridSize - 1
+                ? isExternalWaterAt('s', tile.col)
+                : (getTile(tiles, tile.col, tile.row + 1, gridSize)?.isWater ?? false);
             const variant = Math.abs(tile.col * 11 + tile.row * 17) & 7;
             const waterLod = tileW >= 56 ? 'near' : 'far';
             const waterKind =
@@ -734,10 +829,22 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
         } else if (tile.bridgeOverWater) {
           // Underlying water first
           if (settings.pixelArtRoads) {
-            const leftW = getTile(tiles, tile.col - 1, tile.row, gridSize)?.isWater ?? false;
-            const rightW = getTile(tiles, tile.col + 1, tile.row, gridSize)?.isWater ?? false;
-            const upW = getTile(tiles, tile.col, tile.row - 1, gridSize)?.isWater ?? false;
-            const downW = getTile(tiles, tile.col, tile.row + 1, gridSize)?.isWater ?? false;
+            const leftW =
+              tile.col === 0
+                ? isExternalWaterAt('w', tile.row)
+                : (getTile(tiles, tile.col - 1, tile.row, gridSize)?.isWater ?? false);
+            const rightW =
+              tile.col === gridSize - 1
+                ? isExternalWaterAt('e', tile.row)
+                : (getTile(tiles, tile.col + 1, tile.row, gridSize)?.isWater ?? false);
+            const upW =
+              tile.row === 0
+                ? isExternalWaterAt('n', tile.col)
+                : (getTile(tiles, tile.col, tile.row - 1, gridSize)?.isWater ?? false);
+            const downW =
+              tile.row === gridSize - 1
+                ? isExternalWaterAt('s', tile.col)
+                : (getTile(tiles, tile.col, tile.row + 1, gridSize)?.isWater ?? false);
             const waterLod = tileW >= 56 ? 'near' : 'far';
             const sprite = getPixelWaterSprite({
               waterKind: 'river',
@@ -947,7 +1054,17 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
             ctx.stroke();
           }
         } else {
+          const zKind = tile.zoneType ?? tile.zone;
+          const isBiomeLand =
+            Boolean(settings.pixelArtRoads) &&
+            !customImg &&
+            (zKind === 'desert' ||
+              zKind === 'woods' ||
+              zKind === 'beach' ||
+              zKind === 'meadow' ||
+              zKind === 'rural');
           const isPixelLand =
+            !isBiomeLand &&
             Boolean(settings.pixelArtRoads) &&
             !customImg &&
             (tile.assetKey === 'env_park_trees' ||
@@ -956,7 +1073,36 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
               proc.shape === 'park' ||
               proc.shape === 'hill');
 
-          if (isPixelLand) {
+          if (isBiomeLand) {
+            const leftT = getTile(tiles, tile.col - 1, tile.row, gridSize);
+            const rightT = getTile(tiles, tile.col + 1, tile.row, gridSize);
+            const upT = getTile(tiles, tile.col, tile.row - 1, gridSize);
+            const downT = getTile(tiles, tile.col, tile.row + 1, gridSize);
+            const sameKind = (nt: Tile | null | undefined) => Boolean(nt && !nt.isWater && !nt.isRoad && (nt.zoneType ?? nt.zone) === zKind);
+            const landLod = tileW >= 56 ? 'near' : 'far';
+            const sprite = getBiomeGroundSprite({
+              kind: zKind as BiomeGroundKind,
+              seamMask: {
+                left: sameKind(leftT),
+                right: sameKind(rightT),
+                up: sameKind(upT),
+                down: sameKind(downT),
+              },
+              roadMask: {
+                left: leftT?.isRoad ?? false,
+                right: rightT?.isRoad ?? false,
+                up: upT?.isRoad ?? false,
+                down: downT?.isRoad ?? false,
+              },
+              variant: Math.abs(tile.col * 13 + tile.row * 7) & 7,
+              lod: landLod,
+            });
+            const { dx, dy, dw, dh } = computeGroundTileDrawRect(sx, sy, halfW, tileH, true);
+            ctx.save();
+            ctx.imageSmoothingEnabled = false;
+            ctx.drawImage(sprite, dx, dy, dw, dh);
+            ctx.restore();
+          } else if (isPixelLand) {
             const landKind =
               tile.assetKey === 'env_park_lot'
                 ? 'vacant'
@@ -1126,8 +1272,8 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
           ctx.stroke();
         }
 
-        // Outer map base slab on edge tiles
-        if (tile.col === gridSize - 1 || tile.row === gridSize - 1) {
+        // Outer map base slab on edge tiles (only for standalone city view; hidden when flush 3x3 region is active)
+        if (!(regionEnabled && region) && (tile.col === gridSize - 1 || tile.row === gridSize - 1)) {
           const slab = 6 * zoom;
           if (tile.row === gridSize - 1) {
             ctx.beginPath();
@@ -1396,6 +1542,24 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
           const anchorX = asset.spriteAnchor?.x ?? 0.5;
           const anchorY = asset.spriteAnchor?.y ?? 0.82;
           ctx.drawImage(customImg, sx - sprW * anchorX, cy - sprH * anchorY, sprW, sprH);
+        } else if (settings.pixelArtRoads && BIOME_STRUCTURE_KEYS.has(tile.assetKey)) {
+          const propLod = tileW >= 56 ? 'near' : 'far';
+          const sprite = getBiomeStructureSprite(
+            tile.assetKey,
+            Math.abs(tile.col * 7 + tile.row * 13 + tile.variant) & 3,
+            propLod
+          );
+          const dx0 = Math.round(sx - halfW);
+          const dx1 = Math.round(sx + halfW);
+          const dw = Math.max(1, dx1 - dx0);
+          const baseSprH = propLod === 'near' ? PIXEL_ROAD_NEAR_H : PIXEL_ROAD_FAR_H;
+          const sprH = propLod === 'near' ? BIOME_STRUCT_NEAR_H : BIOME_STRUCT_FAR_H;
+          const dh = Math.max(1, Math.round((tileH * sprH) / baseSprH));
+          const dy0 = Math.round(sy + tileH - dh);
+          ctx.save();
+          ctx.imageSmoothingEnabled = false;
+          ctx.drawImage(sprite, dx0, dy0, dw, dh);
+          ctx.restore();
         } else if (proc.shape === 'court') {
           if (settings.pixelArtRoads) {
             const courtLod = tileW >= 56 ? 'near' : 'far';
@@ -1944,6 +2108,10 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
           }
         }
 
+        if (regionEnabled && regionExits && regionExits.length > 0) {
+          drawActiveRegionExits(ctx, regionExits, camX, camY, halfW, halfH, zoom, now);
+        }
+
         {
           const sx = (player.tileCol - player.tileRow) * halfW + camX;
           const sy = (player.tileCol + player.tileRow) * halfH + camY;
@@ -2137,9 +2305,38 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
       // Subtle cached atmospheric tint & vignette before the unoccluded player beacon
       drawTimeOfDayTint(ctx, rect.width, rect.height, timeOfDay, crisisKind);
 
-      // Interactive Beta Pixel City post-blit Color Grade pass (0 sprite-cache rebuilds!)
-      if (pixelColorGradePreset !== 'off' && pixelColorGradeStrength > 0) {
-        applyPixelColorGrade(ctx, rect.width, rect.height, pixelColorGradePreset, pixelColorGradeStrength);
+      // Interactive Beta Pixel City post-blit Color Grade pass (grades both ghosts & active city uniformly, 0 cache rebuilds)
+      if (pixelOn && pixelColorGradeStrength > 0) {
+        const gt = gradeTransitionRef.current;
+        const prefersReducedMotion =
+          typeof window !== 'undefined' &&
+          typeof window.matchMedia === 'function' &&
+          window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        if (!gt.initialized || prefersReducedMotion) {
+          gt.fromPreset = pixelColorGradePreset;
+          gt.toPreset = pixelColorGradePreset;
+          gt.startedAt = now;
+          gt.initialized = true;
+        } else if (gt.toPreset !== pixelColorGradePreset) {
+          gt.fromPreset = gt.toPreset;
+          gt.toPreset = pixelColorGradePreset;
+          gt.startedAt = now;
+        }
+        const durationMs = 650;
+        const rawProgress = gt.fromPreset === gt.toPreset ? 1 : Math.min(1, Math.max(0, (now - gt.startedAt) / durationMs));
+        // Cubic ease-out for crisp, gentle settle
+        const easedProgress = 1 - Math.pow(1 - rawProgress, 3);
+        if (gt.toPreset !== 'off' || rawProgress < 1) {
+          applyPixelColorGradeTransition(
+            ctx,
+            rect.width,
+            rect.height,
+            gt.fromPreset,
+            gt.toPreset,
+            easedProgress,
+            pixelColorGradeStrength
+          );
+        }
       }
 
       // PASS C: Unoccluded Player Beacon & Off-Screen Edge Pointer
@@ -2449,6 +2646,11 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
     territoryOverlay,
     getTileGeom,
     centerWholeCity,
+    regionEnabled,
+    region,
+    regionExits,
+    citySeed,
+    cityBiome,
   ]);
 
   useEffect(() => {
@@ -2467,7 +2669,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
         : e.deltaY > 0
           ? 0.9
           : 1.1;
-      const nextZ = clamp(prevZ * factor, 0.34, 2.0);
+      const nextZ = clamp(prevZ * factor, minZoom, 2.0);
       const ratio = nextZ / prevZ;
       camRef.current.x = mx - (mx - camRef.current.x) * ratio;
       camRef.current.y = my - (my - camRef.current.y) * ratio;
@@ -2476,7 +2678,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
     };
     el.addEventListener('wheel', onWheelNative, { passive: false });
     return () => el.removeEventListener('wheel', onWheelNative);
-  }, [commitZoomPct]);
+  }, [commitZoomPct, minZoom]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     ambientAudio.wake();
@@ -2538,7 +2740,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
 
       if (pinchRef.current.lastDist > 10) {
         const prevZ = camRef.current.zoom;
-        const nextZ = clamp(prevZ * (newDist / pinchRef.current.lastDist), 0.34, 2.0);
+        const nextZ = clamp(prevZ * (newDist / pinchRef.current.lastDist), minZoom, 2.0);
         const ratio = nextZ / prevZ;
         camRef.current.x = midX - (midX - camRef.current.x) * ratio;
         camRef.current.y = midY - (midY - camRef.current.y) * ratio;
@@ -2565,6 +2767,23 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
     }
     const hit = hitTestTile(e.clientX, e.clientY);
     hoverTileRef.current = hit ? hit.id : null;
+    if (!hit && regionEnabled && region && canvasRef.current) {
+      const rect = canvasRef.current.getBoundingClientRect();
+      const { tileW, tileH } = getTileGeom();
+      const sec = hitTestNeighborSector(
+        e.clientX - rect.left,
+        e.clientY - rect.top,
+        camRef.current.x,
+        camRef.current.y,
+        tileW / 2,
+        tileH / 2,
+        gridSize,
+        region
+      );
+      hoverSectorRef.current = sec ? sec.key : null;
+    } else {
+      hoverSectorRef.current = null;
+    }
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -2609,7 +2828,23 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
         }
       }
       const hit = hitTestTile(e.clientX, e.clientY);
-      if (hit) onSelectTile(hit.id);
+      if (hit) {
+        onSelectTile(hit.id);
+      } else if (regionEnabled && region && onSelectNeighbor && canvasRef.current) {
+        const rect = canvasRef.current.getBoundingClientRect();
+        const { tileW, tileH } = getTileGeom();
+        const sec = hitTestNeighborSector(
+          e.clientX - rect.left,
+          e.clientY - rect.top,
+          camRef.current.x,
+          camRef.current.y,
+          tileW / 2,
+          tileH / 2,
+          gridSize,
+          region
+        );
+        if (sec) onSelectNeighbor(sec.key);
+      }
     }
   };
 
@@ -2620,7 +2855,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
     const cx = rect.width / 2;
     const cy = rect.height / 2;
     const prevZ = camRef.current.zoom;
-    const nextZ = clamp(prevZ * factor, 0.34, 2.0);
+    const nextZ = clamp(prevZ * factor, minZoom, 2.0);
     const ratio = nextZ / prevZ;
     camRef.current.x = cx - (cx - camRef.current.x) * ratio;
     camRef.current.y = cy - (cy - camRef.current.y) * ratio;
@@ -2639,6 +2874,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
         onPointerCancel={handlePointerUp}
         onPointerLeave={() => {
           hoverTileRef.current = null;
+          hoverSectorRef.current = null;
         }}
       />
 

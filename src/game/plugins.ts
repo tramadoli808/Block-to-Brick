@@ -17,6 +17,7 @@ import {
 } from './prisonAndCourt';
 import type { GamePlugin, GameState, PendingAmbush, PendingEvent, PluginContext, ReminderItem, Tile } from './types';
 
+import { ensureRegionState, REGION_PLUGIN_ID, tickRegionMonthly } from './region';
 import { clamp, pick } from './utils';
 
 export const worldNewsPlugin: GamePlugin = {
@@ -1296,6 +1297,17 @@ export const worldPregnanciesPlugin: GamePlugin = {
   defaultEnabled: true,
 };
 
+export const neighborRegionPlugin: GamePlugin = {
+  id: REGION_PLUGIN_ID,
+  name: 'Neighboring Region & Sea Travel',
+  description: 'Optional 8-sector ring of ghosted cities, towns, bridges, ferries, and open water around your city.',
+  defaultEnabled: false,
+  onTurnTick: ({ state, rng, addFeed }) => {
+    ensureRegionState(state);
+    tickRegionMonthly(state, rng, addFeed);
+  },
+};
+
 export const ALL_PLUGINS: GamePlugin[] = [
   worldNewsPlugin,
   survivalPlugin,
@@ -1309,6 +1321,7 @@ export const ALL_PLUGINS: GamePlugin[] = [
   drugTrapPlugin,
   npcSpiralsPlugin,
   worldPregnanciesPlugin,
+  neighborRegionPlugin,
 ];
 
 export function isPluginActive(state: GameState, pluginId: string): boolean {

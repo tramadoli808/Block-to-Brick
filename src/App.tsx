@@ -38,6 +38,7 @@ import {
 import { ArmorySubTab, AssetsSubTab } from './components/ArmoryAssetsSubTabs';
 import { CityTabPanel } from './components/CityTabPanel';
 import { CityRagModal } from './components/CityRagModal';
+import { RegionCrossingSheet } from './components/RegionOverlay';
 import { DeathScreen } from './components/DeathScreen';
 import { GangCustomizerPanel } from './components/GangCustomizerPanel';
 import { IsoCityCanvas } from './components/IsoCityCanvas';
@@ -210,7 +211,16 @@ import {
   takeOrPayLoan,
   treatCondition,
 } from './game/lifeSim';
-import { computeReminders, runTransitPlugins } from './game/plugins';
+import { computeReminders, isPluginActive, runTransitPlugins } from './game/plugins';
+import {
+  ensureRegionState,
+  executeSeaAction,
+  getActiveRegionExits,
+  getBorderExitForTile,
+  isWaterSector,
+  REGION_PLUGIN_ID,
+  travelToNeighborSector,
+} from './game/region';
 import {
   bankTransferAction,
   barberCutAction,
@@ -248,6 +258,9 @@ import type {
   CityCrisisKind,
   DrugTierId,
   EducationLevel,
+  RegionCrossingMethod,
+  RegionSeaAction,
+  RegionSectorKey,
   EyeExpression,
   FacialHair,
   FeedCategory,
@@ -375,6 +388,8 @@ export default function App() {
   const [ragSeenTurn, setRagSeenTurn] = useState(-1);
   const [showTerritories, setShowTerritories] = useState(false);
   const [focusRequest, setFocusRequest] = useState<{ col: number; row: number; nonce: number } | null>(null);
+  const [selectedRegionKey, setSelectedRegionKey] = useState<RegionSectorKey | null>(null);
+  const [regionFade, setRegionFade] = useState(false);
   const [isMoving, setIsMoving] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [confirmDanger, setConfirmDanger] = useState<{ npcId: string; action: RelationshipActionId; label: string } | null>(null);
@@ -1665,17 +1680,89 @@ export default function App() {
     });
   }, [isDead, inPrison, hasCombat, hasTrial, hasModal, inBloodWar, activeCrisisKind]);
 
+  const regionEnabled = isPluginActive(state, REGION_PLUGIN_ID);
+  const regionExits = useMemo(
+    () => (regionEnabled && state.region ? getActiveRegionExits(state) : []),
+    [regionEnabled, state.region, state.tiles, state.city.gridSize]
+  );
+
   const togglePlugin = (pluginId: string) => {
     setState((prev) => {
-      const current = prev.settings.enabledPlugins[pluginId] ?? true;
-      return {
+      const current = isPluginActive(prev, pluginId);
+      const nextEnabled = !current;
+      const next: GameState = {
         ...prev,
         settings: {
           ...prev.settings,
-          enabledPlugins: { ...prev.settings.enabledPlugins, [pluginId]: !current },
+          enabledPlugins: { ...prev.settings.enabledPlugins, [pluginId]: nextEnabled },
         },
       };
+      if (pluginId === REGION_PLUGIN_ID) {
+        if (nextEnabled) {
+          ensureRegionState(next);
+        } else {
+          setSelectedRegionKey(null);
+        }
+      }
+      return next;
     });
+  };
+
+  const handleRegionTravel = (targetKey: RegionSectorKey, method: RegionCrossingMethod) => {
+    const res = travelToNeighborSector(state, targetKey, method);
+    if (!res.ok) {
+      setToast(res.msg);
+      playSfx('click', state.settings.muted);
+      return;
+    }
+    setRegionFade(true);
+    window.setTimeout(() => {
+      setState(res.state);
+      setSelectedRegionKey(null);
+      if (res.arrivalTileId) setSelectedTileId(res.arrivalTileId);
+      setFocusRequest({
+        col: res.state.player.tileCol,
+        row: res.state.player.tileRow,
+        nonce: Date.now(),
+      });
+      setToast(res.msg);
+      playSfx(res.checkpointTriggered ? 'ambush' : 'coin', state.settings.muted);
+      window.setTimeout(() => setRegionFade(false), 140);
+    }, 100);
+  };
+
+  const handleRegionSeaAction = (
+    waterKey: RegionSectorKey,
+    action: RegionSeaAction,
+    targetCoastalKey?: RegionSectorKey
+  ) => {
+    const res = executeSeaAction(state, waterKey, action, targetCoastalKey);
+    if (!res.ok) {
+      setToast(res.msg);
+      playSfx('click', state.settings.muted);
+      return;
+    }
+    if (action === 'charter_around') {
+      setRegionFade(true);
+      window.setTimeout(() => {
+        setState(res.state);
+        setSelectedRegionKey(null);
+        if (res.arrivalTileId) setSelectedTileId(res.arrivalTileId);
+        setFocusRequest({
+          col: res.state.player.tileCol,
+          row: res.state.player.tileRow,
+          nonce: Date.now(),
+        });
+        setToast(res.msg);
+        playSfx('coin', state.settings.muted);
+        window.setTimeout(() => setRegionFade(false), 140);
+      }, 100);
+    } else {
+      setState(res.state);
+      setSelectedRegionKey(null);
+      setToast(res.msg);
+      playSfx('click', state.settings.muted);
+    }
   };
 
   /* ---------------- SETUP SCREEN ---------------- */
@@ -2348,7 +2435,9 @@ export default function App() {
           ? 'Waterway'
           : selectedTile.isRoad
             ? `${selectedTile.roadType ?? 'street'} road`
-            : district?.name ?? ZONE_META[selectedTile.zone].label;
+            : selectedTile.patchName && selectedTile.patchName !== selectedTile.label
+              ? selectedTile.patchName
+              : district?.name ?? ZONE_META[selectedTile.zone].label;
       return (
         <div className="absolute right-2 bottom-2 left-2 z-20 flex items-center gap-1.5 border border-[#262632] bg-[#111115]/95 px-2.5 py-2 backdrop-blur-sm lg:hidden">
           <button
@@ -2434,6 +2523,11 @@ export default function App() {
                   : selectedTile.isRoad
                     ? `${selectedTile.roadType ?? 'street'} road`
                     : ZONE_META[selectedTile.zone].label}
+              {selectedTile.patchName &&
+              selectedTile.patchName !== selectedTile.label &&
+              selectedTile.patchName !== district?.name
+                ? ` · ${selectedTile.patchName}`
+                : ''}
               {district ? ` · ${district.name}` : ''} · ({selectedTile.col},{selectedTile.row})
             </p>
             <p className="mt-0.5 text-[9px] text-[#6c6a76] tabular-nums">
@@ -2505,6 +2599,29 @@ export default function App() {
               >
                 {!selectedTile.isWalkable ? 'Waterway' : isHere ? 'Current Block' : isMoving ? 'Traveling…' : 'Travel Here'}
               </button>
+              {regionEnabled && state.region && (() => {
+                const borderExit = getBorderExitForTile(state, selectedTile);
+                if (!borderExit) return null;
+                const isWaterDest = isWaterSector(borderExit.target);
+                return (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedRegionKey(borderExit.targetKey);
+                      playSfx('click', state.settings.muted);
+                    }}
+                    className={`col-span-2 h-8 border px-2 text-[10px] font-medium whitespace-nowrap ${
+                      isWaterDest
+                        ? 'border-[#6fa2d4]/80 bg-[#101c28] text-[#9ecbf0] hover:border-[#6fa2d4]'
+                        : 'border-[#d6a754]/80 bg-[#1e180f] text-[#e8c67a] hover:border-[#d6a754]'
+                    }`}
+                  >
+                    {isWaterDest
+                      ? `Ferry / Sea Ops → ${borderExit.target.name}`
+                      : `Cross Border → ${borderExit.target.name} (${borderExit.target.kind})`}
+                  </button>
+                );
+              })()}
 
               {canBuy ? (
                 <button
@@ -3799,11 +3916,33 @@ export default function App() {
                 }}
                 focusRequest={focusRequest}
                 citySeed={state.city.seed}
+                cityBiome={state.city.biome}
                 onSelectTile={(id) => {
                   setSelectedTileId(id);
                   playSfx('click', state.settings.muted);
                 }}
+                regionEnabled={regionEnabled}
+                region={state.region}
+                regionExits={regionExits}
+                onSelectNeighbor={(key) => {
+                  setSelectedRegionKey(key);
+                  playSfx('click', state.settings.muted);
+                }}
               />
+
+              {regionFade && (
+                <div className="pointer-events-none absolute inset-0 z-40 bg-[#0a0a0c]/80 transition-opacity duration-150" />
+              )}
+
+              {regionEnabled && selectedRegionKey && state.region && !state.pendingAmbush && (
+                <RegionCrossingSheet
+                  state={state}
+                  targetKey={selectedRegionKey}
+                  onClose={() => setSelectedRegionKey(null)}
+                  onTravel={handleRegionTravel}
+                  onSeaAction={handleRegionSeaAction}
+                />
+              )}
 
               {state.prison && (
                 <button
@@ -5848,6 +5987,12 @@ export default function App() {
             onToggleFront={handleToggleFront}
             onUpgradeProperty={handleUpgradeProperty}
             onToast={setToast}
+            regionEnabled={regionEnabled}
+            onSelectNeighbor={(key) => {
+              setSelectedRegionKey(key);
+              setActiveTab('map');
+              playSfx('click', state.settings.muted);
+            }}
           />
         )}
       </main>

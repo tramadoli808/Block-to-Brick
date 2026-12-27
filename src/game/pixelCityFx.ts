@@ -133,23 +133,80 @@ const CITY_DEFAULT_GRADE_POOL: readonly Exclude<PixelColorGradePreset, 'off'>[] 
   'vintage',
 ];
 
-/** Picks a deterministic random default Color Grade preset per city seed. */
-export function pickDefaultCityColorGrade(citySeed: number): Exclude<PixelColorGradePreset, 'off'> {
+/**
+ * Curated pools of the 5 existing color grade presets per biome.
+ * Keeps Settings unchanged (no new biome-locked presets) while ensuring
+ * each city receives a fitting, deterministic look with natural variety.
+ */
+export const BIOME_COLOR_GRADE_POOLS: Record<
+  'temperate' | 'desert' | 'forest' | 'coastal' | 'mixed',
+  readonly Exclude<PixelColorGradePreset, 'off'>[]
+> = {
+  temperate: ['clean', 'cold_noir'],
+  desert: ['warm_dusk', 'vintage'],
+  forest: ['emerald', 'clean'],
+  coastal: ['clean', 'cold_noir'],
+  mixed: ['vintage', 'warm_dusk', 'emerald'],
+};
+
+/** Picks a deterministic default Color Grade preset per city seed (and biome pool when provided). */
+export function pickDefaultCityColorGrade(
+  citySeed: number,
+  cityBiome?: 'temperate' | 'desert' | 'forest' | 'coastal' | 'mixed'
+): Exclude<PixelColorGradePreset, 'off'> {
   let h = (Math.floor(citySeed) * 374761393 + 668265263) | 0;
   h = ((h ^ (h >> 13)) * 1274126177) | 0;
-  const idx = ((h ^ (h >> 16)) >>> 0) % CITY_DEFAULT_GRADE_POOL.length;
-  return CITY_DEFAULT_GRADE_POOL[idx];
+  const pool = cityBiome ? BIOME_COLOR_GRADE_POOLS[cityBiome] : CITY_DEFAULT_GRADE_POOL;
+  const idx = ((h ^ (h >> 16)) >>> 0) % pool.length;
+  return pool[idx];
 }
 
-/** Resolves effective color grade: follows per-city default when 'auto'/unset, else player pick. */
+/** Resolves effective color grade: follows biome-appropriate existing preset pool when 'auto'/unset, else player pick. */
 export function resolveEffectiveColorGrade(
   setting: 'auto' | PixelColorGradePreset | undefined,
-  citySeed: number
+  citySeed: number,
+  cityBiome?: 'temperate' | 'desert' | 'forest' | 'coastal' | 'mixed'
 ): PixelColorGradePreset {
   if (!setting || setting === 'auto') {
-    return pickDefaultCityColorGrade(citySeed);
+    return pickDefaultCityColorGrade(citySeed, cityBiome);
   }
   return setting;
+}
+
+/** Smoothly interpolates RGB colors and layer alphas between two existing grade presets. */
+export function blendPixelColorGradeSpecs(
+  fromPreset: PixelColorGradePreset,
+  toPreset: PixelColorGradePreset,
+  rawT: number
+): PixelColorGradeSpec {
+  const t = Math.max(0, Math.min(1, rawT));
+  const a = PIXEL_COLOR_GRADE_PRESETS[fromPreset] ?? PIXEL_COLOR_GRADE_PRESETS.off;
+  const b = PIXEL_COLOR_GRADE_PRESETS[toPreset] ?? PIXEL_COLOR_GRADE_PRESETS.off;
+  if (t <= 0) return a;
+  if (t >= 1) return b;
+
+  const mixAlpha = (x = 0, y = 0) => x + (y - x) * t;
+  const mixColor = (hxA?: string, aA = 0, hxB?: string, aB = 0): string => {
+    if (!hxA && !hxB) return '#000000';
+    if (!hxA || aA <= 0) return hxB!;
+    if (!hxB || aB <= 0) return hxA;
+    return mixHex(hxA, hxB, t);
+  };
+
+  return {
+    id: t < 0.5 ? a.id : b.id,
+    label: t < 0.5 ? a.label : b.label,
+    tintHex: mixColor(a.tintHex, a.tintAlpha, b.tintHex, b.tintAlpha),
+    tintAlpha: mixAlpha(a.tintAlpha, b.tintAlpha),
+    tintOp: t < 0.5 ? a.tintOp : b.tintOp,
+    shadowHex: mixColor(a.shadowHex, a.shadowAlpha ?? 0, b.shadowHex, b.shadowAlpha ?? 0),
+    shadowAlpha: mixAlpha(a.shadowAlpha ?? 0, b.shadowAlpha ?? 0),
+    shadowOp: (t < 0.5 ? a.shadowOp : b.shadowOp) ?? 'multiply',
+    highlightHex: mixColor(a.highlightHex, a.highlightAlpha ?? 0, b.highlightHex, b.highlightAlpha ?? 0),
+    highlightAlpha: mixAlpha(a.highlightAlpha ?? 0, b.highlightAlpha ?? 0),
+    highlightOp: (t < 0.5 ? a.highlightOp : b.highlightOp) ?? 'screen',
+    vignetteAlpha: mixAlpha(a.vignetteAlpha ?? 0, b.vignetteAlpha ?? 0),
+  };
 }
 
 /** Canonical 4x4 ordered Bayer threshold matrix (0..15). */
@@ -306,6 +363,77 @@ export function drawSkewedGroundShadow(
 let gradeVignetteCache: { key: string; canvas: HTMLCanvasElement } | null = null;
 
 /**
+ * Draws a cached screen-space vignette layer scaled by alpha.
+ */
+function drawGradeVignette(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  alpha: number
+): void {
+  if (alpha <= 0.002) return;
+  const rw = Math.max(1, Math.round(width));
+  const rh = Math.max(1, Math.round(height));
+  const key = `${rw}x${rh}`;
+  if (!gradeVignetteCache || gradeVignetteCache.key !== key) {
+    const cvs = document.createElement('canvas');
+    cvs.width = rw;
+    cvs.height = rh;
+    const vctx = cvs.getContext('2d');
+    if (vctx) {
+      const g = vctx.createRadialGradient(
+        rw * 0.5,
+        rh * 0.48,
+        Math.min(rw, rh) * 0.30,
+        rw * 0.5,
+        rh * 0.5,
+        Math.max(rw, rh) * 0.72
+      );
+      g.addColorStop(0, 'rgba(0,0,0,0)');
+      g.addColorStop(1, 'rgba(5,8,16,0.9)');
+      vctx.fillStyle = g;
+      vctx.fillRect(0, 0, rw, rh);
+    }
+    gradeVignetteCache = { key, canvas: cvs };
+  }
+  ctx.save();
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+  ctx.drawImage(gradeVignetteCache.canvas, 0, 0, width, height);
+  ctx.restore();
+}
+
+function drawGradeSpecLayers(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  spec: PixelColorGradeSpec,
+  scale: number
+): void {
+  if (scale <= 0.004) return;
+  ctx.save();
+  if (spec.shadowHex && spec.shadowAlpha) {
+    ctx.globalCompositeOperation = spec.shadowOp ?? 'multiply';
+    ctx.globalAlpha = spec.shadowAlpha * scale;
+    ctx.fillStyle = spec.shadowHex;
+    ctx.fillRect(0, 0, width, height);
+  }
+  if (spec.tintAlpha > 0) {
+    ctx.globalCompositeOperation = spec.tintOp;
+    ctx.globalAlpha = spec.tintAlpha * scale;
+    ctx.fillStyle = spec.tintHex;
+    ctx.fillRect(0, 0, width, height);
+  }
+  if (spec.highlightHex && spec.highlightAlpha) {
+    ctx.globalCompositeOperation = spec.highlightOp ?? 'screen';
+    ctx.globalAlpha = spec.highlightAlpha * scale;
+    ctx.fillStyle = spec.highlightHex;
+    ctx.fillRect(0, 0, width, height);
+  }
+  ctx.restore();
+}
+
+/**
  * Applies the active interactive Color Grade preset as a fast post-blit screen-space pass.
  * Zero sprite-cache invalidation occurs when switching presets or dragging Strength.
  */
@@ -322,58 +450,49 @@ export function applyPixelColorGrade(
   const s = Math.max(0, Math.min(100, strengthPct)) / 100;
   if (s <= 0.005) return;
 
-  ctx.save();
-
-  if (spec.shadowHex && spec.shadowAlpha) {
-    ctx.globalCompositeOperation = spec.shadowOp ?? 'multiply';
-    ctx.globalAlpha = spec.shadowAlpha * s;
-    ctx.fillStyle = spec.shadowHex;
-    ctx.fillRect(0, 0, width, height);
-  }
-
-  if (spec.tintAlpha > 0) {
-    ctx.globalCompositeOperation = spec.tintOp;
-    ctx.globalAlpha = spec.tintAlpha * s;
-    ctx.fillStyle = spec.tintHex;
-    ctx.fillRect(0, 0, width, height);
-  }
-
-  if (spec.highlightHex && spec.highlightAlpha) {
-    ctx.globalCompositeOperation = spec.highlightOp ?? 'screen';
-    ctx.globalAlpha = spec.highlightAlpha * s;
-    ctx.fillStyle = spec.highlightHex;
-    ctx.fillRect(0, 0, width, height);
-  }
-
+  drawGradeSpecLayers(ctx, width, height, spec, s);
   if (spec.vignetteAlpha && spec.vignetteAlpha > 0) {
-    const rw = Math.max(1, Math.round(width));
-    const rh = Math.max(1, Math.round(height));
-    const key = `${rw}x${rh}`;
-    if (!gradeVignetteCache || gradeVignetteCache.key !== key) {
-      const cvs = document.createElement('canvas');
-      cvs.width = rw;
-      cvs.height = rh;
-      const vctx = cvs.getContext('2d');
-      if (vctx) {
-        const g = vctx.createRadialGradient(
-          rw * 0.5,
-          rh * 0.48,
-          Math.min(rw, rh) * 0.30,
-          rw * 0.5,
-          rh * 0.5,
-          Math.max(rw, rh) * 0.72
-        );
-        g.addColorStop(0, 'rgba(0,0,0,0)');
-        g.addColorStop(1, 'rgba(5,8,16,0.9)');
-        vctx.fillStyle = g;
-        vctx.fillRect(0, 0, rw, rh);
-      }
-      gradeVignetteCache = { key, canvas: cvs };
-    }
-    ctx.globalCompositeOperation = 'source-over';
-    ctx.globalAlpha = spec.vignetteAlpha * s;
-    ctx.drawImage(gradeVignetteCache.canvas, 0, 0, width, height);
+    drawGradeVignette(ctx, width, height, spec.vignetteAlpha * s);
+  }
+}
+
+/**
+ * Smoothly cross-fades between two existing Color Grade presets in screen space.
+ * Avoids double-darkening the vignette and preserves differing composite ops cleanly.
+ */
+export function applyPixelColorGradeTransition(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  fromPreset: PixelColorGradePreset,
+  toPreset: PixelColorGradePreset,
+  rawT: number,
+  strengthPct: number
+): void {
+  const s = Math.max(0, Math.min(100, strengthPct)) / 100;
+  if (s <= 0.005) return;
+  const t = Math.max(0, Math.min(1, rawT));
+  if (fromPreset === toPreset || t >= 0.999) {
+    applyPixelColorGrade(ctx, width, height, toPreset, strengthPct);
+    return;
+  }
+  if (t <= 0.001) {
+    applyPixelColorGrade(ctx, width, height, fromPreset, strengthPct);
+    return;
   }
 
-  ctx.restore();
+  const fromSpec = PIXEL_COLOR_GRADE_PRESETS[fromPreset] ?? PIXEL_COLOR_GRADE_PRESETS.off;
+  const toSpec = PIXEL_COLOR_GRADE_PRESETS[toPreset] ?? PIXEL_COLOR_GRADE_PRESETS.off;
+  const vigA = fromSpec.vignetteAlpha ?? 0;
+  const vigB = toSpec.vignetteAlpha ?? 0;
+  const blendedVig = (vigA + (vigB - vigA) * t) * s;
+
+  if (fromSpec.tintOp === toSpec.tintOp && fromPreset !== 'off' && toPreset !== 'off') {
+    const blended = blendPixelColorGradeSpecs(fromPreset, toPreset, t);
+    drawGradeSpecLayers(ctx, width, height, blended, s);
+  } else {
+    if (fromPreset !== 'off') drawGradeSpecLayers(ctx, width, height, fromSpec, s * (1 - t));
+    if (toPreset !== 'off') drawGradeSpecLayers(ctx, width, height, toSpec, s * t);
+  }
+  drawGradeVignette(ctx, width, height, blendedVig);
 }

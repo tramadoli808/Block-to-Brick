@@ -45,7 +45,11 @@ import {
   loadSavedGame,
   sameTimelineNewRun,
 } from '../src/game/engine';
-import { WEAPON_CATALOG } from '../src/game/data';
+import { ASSET_REGISTRY } from '../src/game/assetRegistry';
+import { pickCityBiome } from '../src/game/biomeGen';
+import { generateProceduralCity } from '../src/game/cityGenerator';
+import { BIOME_META, GRID_SIZE, WEAPON_CATALOG } from '../src/game/data';
+import type { CityBiome } from '../src/game/types';
 import {
   eliminateGangLeader,
   foundPlayerGang,
@@ -58,6 +62,8 @@ import {
   setPairTreaty,
 } from '../src/game/gangPolitics';
 import {
+  BIOME_COLOR_GRADE_POOLS,
+  blendPixelColorGradeSpecs,
   pickDefaultCityColorGrade,
   resolveEffectiveColorGrade,
 } from '../src/game/pixelCityFx';
@@ -85,7 +91,23 @@ import {
   generateRealisticCityName,
   normalizeCustomPacks,
 } from '../src/game/customPacks';
-import { eventsPlugin } from '../src/game/plugins';
+import { eventsPlugin, isPluginActive } from '../src/game/plugins';
+import {
+  ensureRegionState,
+  executeSeaAction,
+  extractEdgeWaterProfiles,
+  generateSectorCity,
+  getCoastalLandSectors,
+  getIncomingEdgeWaterProfiles,
+  getRegionBufferTiles,
+  isWaterSector,
+  REGION_BUFFER_TILES,
+  REGION_PLUGIN_ID,
+  REGION_SLOTS,
+  tickRegionMonthly,
+  travelToNeighborSector,
+} from '../src/game/region';
+import { hitTestNeighborSector } from '../src/game/regionCanvas';
 import {
   dropRacket,
   establishRacket,
@@ -3200,6 +3222,300 @@ test('34. Tracked NPC stats skip filler locals, ripple from grief & beef, and dr
   assert.notEqual(happyPortrait.mouthExpr, 'tense');
   shiftNpcStats(promoted, { stress: 10, mood: -10 });
   assert.equal(typeof promoted.stress, 'number');
+});
+
+test('35. Neighboring Region & Sea Travel plugin stays off by default, isolates heat/economy, and swaps 24x24 grids cleanly', () => {
+  const s = createNewGameState(7077);
+  s.player.cash = 2500;
+  assert.equal(isPluginActive(s, REGION_PLUGIN_ID), false, 'neighbor_region plugin must default OFF');
+  assert.equal(s.region, undefined, 'Base save should not create region data while disabled');
+
+  const offNext = advanceTurnState(s);
+  assert.equal(offNext.region, undefined, 'Turn tick must not initialize region when plugin is OFF');
+
+  // Enable plugin and lazily create 3x3 cluster
+  const on = cloneGameState(s);
+  on.settings.enabledPlugins[REGION_PLUGIN_ID] = true;
+  const region = ensureRegionState(on);
+  assert.equal(Object.keys(region.sectors).length, 9, 'Must build full 9-sector 3x3 ring');
+  assert.equal(region.activeSectorKey, 'C');
+  assert.equal(region.sectors.C.name, on.city.name);
+
+  const kinds = REGION_SLOTS.filter((sl) => sl.key !== 'C').map((sl) => region.sectors[sl.key].kind);
+  assert.ok(kinds.includes('city'), 'Ring should contain at least one neighboring city');
+  assert.ok(kinds.includes('town'), 'Ring should contain at least one smaller town');
+  assert.ok(kinds.some((k) => k === 'ocean' || k === 'lake'), 'Ring should contain ocean or lake water');
+  assert.ok(region.connectors.length >= 4, 'Must generate connector strips between neighboring sectors');
+
+  // Town generator keeps 24x24 coordinate frame while converting outskirts to natural/rural terrain
+  const townSector = REGION_SLOTS.map((sl) => region.sectors[sl.key]).find((sec) => sec.kind === 'town')!;
+  const townCity = generateSectorCity(townSector, on.gangs.map((g) => g.id));
+  assert.equal(townCity.tiles.length, 24 * 24, 'Town must keep 24x24 coordinate frame');
+  const outerNaturalZones = new Set(['park', 'desert', 'woods', 'beach', 'meadow', 'rural']);
+  const outerNatureCount = townCity.tiles.filter((t) => (t.col <= 2 || t.col >= 21 || t.row <= 2 || t.row >= 21) && outerNaturalZones.has(t.zone)).length;
+  assert.ok(outerNatureCount >= 40, 'Town outskirts should be dominated by natural/rural terrain lots');
+
+  // Modify a tile in home city, travel to town, verify local heat isolation & snapshot restore on return
+  const homeCityName = on.city.name;
+  const homeTile = on.tiles.find((t) => !t.isWater && !t.isRoad)!;
+  homeTile.owner = 'player';
+  homeTile.upgradeLevel = 2;
+  on.player.heat = 72;
+  townSector.playerHeat = 12;
+
+  const cashBefore = on.player.cash;
+  const trip = travelToNeighborSector(on, townSector.key, 'bus', createRng(42));
+  assert.equal(trip.ok, true, trip.msg);
+  assert.equal(trip.state.city.name, townSector.name);
+  assert.equal(trip.state.region!.activeSectorKey, townSector.key);
+  assert.ok(trip.state.player.heat < 40, 'Local heat should drop in a cooler neighboring town');
+  assert.ok(trip.state.player.cash < cashBefore, 'Bus fare should be deducted');
+
+  // Return home and confirm tile patch snapshot restored
+  const homeTrip = travelToNeighborSector(trip.state, 'C', 'bus', createRng(99));
+  assert.equal(homeTrip.ok, true, homeTrip.msg);
+  assert.equal(homeTrip.state.city.name, homeCityName);
+  const restoredTile = homeTrip.state.tiles.find((t) => t.id === homeTile.id)!;
+  assert.equal(restoredTile.owner, 'player', 'Returned city must restore player tile ownership');
+  assert.equal(restoredTile.upgradeLevel, 2, 'Returned city must restore tile upgrade level');
+  assert.ok(homeTrip.state.player.heat >= 65, 'Returned city must remember player local heat');
+
+  // Sea actions: lay low, dump hot evidence, charter around
+  const waterSector = REGION_SLOTS.map((sl) => homeTrip.state.region!.sectors[sl.key]).find((sec) => isWaterSector(sec))!;
+  const seaState = cloneGameState(homeTrip.state);
+  seaState.player.heat = 60;
+  seaState.player.stress = 50;
+  seaState.player.cash = 1500;
+  const wBuy = buyWeapon(seaState, 'pistol9');
+  assert.equal(wBuy.ok, true, wBuy.msg);
+  const hotState = wBuy.state;
+  const carried = hotState.player.weapons.find((w) => w.id === hotState.player.carryWeaponId)!;
+  carried.hot = true;
+
+  const layLow = executeSeaAction(hotState, waterSector.key, 'lay_low', undefined, createRng(11));
+  assert.equal(layLow.ok, true, layLow.msg);
+  assert.ok(layLow.state.player.heat < hotState.player.heat);
+  assert.ok(layLow.state.player.stress < hotState.player.stress);
+
+  const dumped = executeSeaAction(layLow.state, waterSector.key, 'dump_hot_evidence', undefined, createRng(12));
+  assert.equal(dumped.ok, true, dumped.msg);
+  assert.equal(dumped.state.player.weapons.some((w) => w.hot), false, 'Offshore dump should remove hot weapon');
+
+  const coastal = getCoastalLandSectors(dumped.state.region!, true)[0];
+  if (coastal) {
+    const charter = executeSeaAction(dumped.state, waterSector.key, 'charter_around', coastal.key, createRng(13));
+    assert.equal(charter.ok, true, charter.msg);
+    assert.equal(charter.state.region!.activeSectorKey, coastal.key);
+  }
+
+  // Monthly drift updates off-screen sectors safely
+  const preTickHeat = dumped.state.region!.sectors[townSector.key].heatLevel;
+  tickRegionMonthly(dumped.state, createRng(333));
+  const postTickHeat = dumped.state.region!.sectors[townSector.key].heatLevel;
+  assert.ok(postTickHeat >= 5 && postTickHeat <= 92 && Number.isFinite(preTickHeat));
+});
+
+test('36. Biomes, contiguous terrain patch batching, rural structures, asset registry integrity, and legacy save fallback', () => {
+  const allBiomes: CityBiome[] = ['temperate', 'desert', 'forest', 'coastal', 'mixed'];
+  const gangIds = ['g1', 'g2', 'g3', 'g4'];
+  const naturalZones = new Set(['park', 'desert', 'woods', 'beach', 'meadow', 'rural']);
+
+  // 1) Deterministic random biome selection covers all 5 biomes across seeds
+  const seenBiomes = new Set<CityBiome>();
+  for (let seed = 100; seed < 260; seed++) {
+    const b1 = pickCityBiome(seed, 'inland_grid', createRng(seed));
+    const b2 = pickCityBiome(seed, 'inland_grid', createRng(seed));
+    assert.equal(b1, b2, 'pickCityBiome must be deterministic for same seed');
+    assert.ok(BIOME_META[b1], `Missing BIOME_META for ${b1}`);
+    seenBiomes.add(b1);
+  }
+  for (const b of allBiomes) {
+    assert.ok(seenBiomes.has(b), `Expected random biome selection to cover '${b}'`);
+  }
+
+  // 2) Every biome produces valid ASSET_REGISTRY keys for both cities and towns
+  for (let i = 0; i < allBiomes.length; i++) {
+    const biome = allBiomes[i];
+    const city = generateProceduralCity(5000 + i * 37, GRID_SIZE, gangIds, { biome, settlementKind: 'city' });
+    const town = generateProceduralCity(6000 + i * 41, GRID_SIZE, gangIds, { biome, settlementKind: 'town' });
+    assert.equal(city.biome, biome);
+    assert.equal(town.biome, biome);
+
+    for (const sample of [city, town]) {
+      for (const tile of sample.tiles) {
+        assert.ok(
+          ASSET_REGISTRY[tile.assetKey],
+          `Unregistered assetKey '${tile.assetKey}' in ${biome} (${sample === town ? 'town' : 'city'})`
+        );
+        assert.notEqual(tile.assetKey, 'park_tree_cluster', 'Legacy invalid park_tree_cluster must not appear');
+        assert.notEqual(tile.assetKey, 'vacant_lot', 'Legacy invalid vacant_lot must not appear');
+      }
+    }
+
+    // 3) Biome-specific terrain presence
+    if (biome === 'desert') {
+      assert.ok(city.tiles.some((t) => t.zone === 'desert'), 'Desert city must contain desert zone tiles');
+    } else if (biome === 'forest') {
+      assert.ok(city.tiles.some((t) => t.zone === 'woods'), 'Forest city must contain woods zone tiles');
+    } else if (biome === 'coastal') {
+      assert.ok(city.tiles.some((t) => t.zone === 'beach'), 'Coastal city must contain beach zone tiles');
+    } else if (biome === 'mixed') {
+      const presentNat = new Set(city.tiles.filter((t) => naturalZones.has(t.zone)).map((t) => t.zone));
+      assert.ok(presentNat.size >= 2, `Mixed city should blend >= 2 natural zone types, got ${Array.from(presentNat).join(',')}`);
+    }
+
+    // 4) Contiguous patch naming on natural terrain
+    const patchedTiles = town.tiles.filter((t) => typeof t.patchName === 'string' && t.patchName.length > 0);
+    assert.ok(patchedTiles.length >= 12, `Expected contiguous patchName labels in ${biome} town`);
+    const patchCounts = new Map<string, number>();
+    for (const pt of patchedTiles) {
+      patchCounts.set(pt.patchName!, (patchCounts.get(pt.patchName!) ?? 0) + 1);
+    }
+    assert.ok(
+      Array.from(patchCounts.values()).some((c) => c >= 2),
+      `Expected at least one shared multi-tile patchName in ${biome} town`
+    );
+
+    // 5) Towns generate rural structures, including buyable lots
+    const ruralTiles = town.tiles.filter((t) => t.zone === 'rural');
+    assert.ok(ruralTiles.length >= 1, `Expected rural structures in ${biome} town`);
+    const buyableRural = town.tiles.filter((t) => t.zone === 'rural' && t.price > 0 && t.rent > 0 && t.owner !== 'city');
+    assert.ok(buyableRural.length >= 1, `Expected at least one buyable rural property in ${biome} town`);
+  }
+
+  // 6) Legacy saves without city.biome safely default to 'temperate'
+  const legacy = createNewGameState(9191);
+  delete legacy.city.biome;
+  legacy.settings.enabledPlugins[REGION_PLUGIN_ID] = true;
+  const legacyRegion = ensureRegionState(legacy);
+  assert.equal(legacyRegion.sectors.C.biome, 'temperate', 'Legacy city missing biome must default to temperate in region state');
+
+  // 7) Each biome picks deterministically from its curated pool of the 5 existing presets
+  const existingFive = new Set(['clean', 'warm_dusk', 'cold_noir', 'emerald', 'vintage']);
+  for (const biome of allBiomes) {
+    const pool = BIOME_COLOR_GRADE_POOLS[biome];
+    assert.ok(pool.length >= 2, `Biome '${biome}' pool should have >= 2 presets for variety`);
+    const seen = new Set<string>();
+    for (let seed = 1; seed <= 80; seed++) {
+      const p1 = resolveEffectiveColorGrade('auto', seed, biome);
+      const p2 = resolveEffectiveColorGrade('auto', seed, biome);
+      assert.equal(p1, p2, `Biome '${biome}' preset must be deterministic per seed`);
+      assert.ok(existingFive.has(p1), `Preset '${p1}' must be one of the 5 existing presets`);
+      assert.ok(pool.includes(p1 as Exclude<typeof p1, 'off'>), `Preset '${p1}' not in curated pool for '${biome}'`);
+      seen.add(p1);
+    }
+    for (const p of pool) {
+      assert.ok(seen.has(p), `Expected biome '${biome}' pool preset '${p}' to appear across seeds`);
+    }
+  }
+  assert.equal(
+    resolveEffectiveColorGrade('auto', legacy.city.seed, undefined),
+    pickDefaultCityColorGrade(legacy.city.seed),
+    'Legacy undefined biome preserves full-pool deterministic default'
+  );
+  assert.equal(resolveEffectiveColorGrade('emerald', legacy.city.seed, 'desert'), 'emerald', 'Manual preset overrides biome pool');
+
+  // 8) Cross-fade blending stays exact at endpoints and smoothly interpolates midpoint
+  const b0 = blendPixelColorGradeSpecs('warm_dusk', 'emerald', 0);
+  const b1 = blendPixelColorGradeSpecs('warm_dusk', 'emerald', 1);
+  const bm = blendPixelColorGradeSpecs('warm_dusk', 'emerald', 0.5);
+  assert.equal(b0.id, 'warm_dusk');
+  assert.equal(b1.id, 'emerald');
+  assert.ok(bm.tintAlpha > 0 && bm.tintAlpha <= 0.25 && bm.vignetteAlpha! >= 0.17 && bm.vignetteAlpha! <= 0.19);
+
+  // 9) Gapless 3x3 macrotiles: bufferTiles === 0, legacy bufferTiles: 4 normalizes to 0, zero-gap hit-testing
+  assert.equal(REGION_BUFFER_TILES, 0, 'Region macrotiles must default to 0 buffer gap');
+  assert.equal(legacyRegion.bufferTiles, 0, 'Newly created regions must store 0 bufferTiles');
+  legacyRegion.bufferTiles = 4; // Simulate legacy save with 4-tile gap
+  assert.equal(getRegionBufferTiles(legacyRegion), 0, 'Legacy region bufferTiles: 4 must normalize seamlessly to 0');
+  const hw = 16;
+  const hh = 8;
+  // Center is [0..23, 0..23]; East neighbor starts flush at col=24, row=12 (zero gap!)
+  const eastX = (24 - 12) * hw;
+  const eastY = (24 + 12) * hh;
+  const hitEast = hitTestNeighborSector(eastX, eastY, 0, 0, hw, hh, GRID_SIZE, legacyRegion);
+  assert.ok(hitEast && hitEast.key === 'E', `Expected flush East hit at col=24, got ${hitEast?.key ?? 'null'}`);
+  // West neighbor ends flush at col=-1, row=12 (zero gap!)
+  const westX = (-1 - 12) * hw;
+  const westY = (-1 + 12) * hh;
+  const hitWest = hitTestNeighborSector(westX, westY, 0, 0, hw, hh, GRID_SIZE, legacyRegion);
+  assert.ok(hitWest && hitWest.key === 'W', `Expected flush West hit at col=-1, got ${hitWest?.key ?? 'null'}`);
+  // Active city center stays inside active grid (returns null for neighbor hit)
+  const hitCenter = hitTestNeighborSector((12 - 12) * hw, (12 + 12) * hh, 0, 0, hw, hh, GRID_SIZE, legacyRegion);
+  assert.equal(hitCenter, null, 'Active city center must not hit a neighbor ghost');
+
+  // 10) Real water generation hugs neighboring water macrotile edges continuously
+  const coastalGenerated = generateProceduralCity(8484, GRID_SIZE, gangIds, {
+    biome: 'coastal',
+    settlementKind: 'city',
+    neighborWaterEdges: { e: true, s: true },
+  });
+  const eastEdgeTiles = coastalGenerated.tiles.filter((t) => t.col === GRID_SIZE - 1);
+  const southEdgeTiles = coastalGenerated.tiles.filter((t) => t.row === GRID_SIZE - 1);
+  assert.ok(
+    eastEdgeTiles.every((t) => t.isWater),
+    'Every East border tile must be water when neighboring East sector is water'
+  );
+  assert.ok(
+    southEdgeTiles.every((t) => t.isWater),
+    'Every South border tile must be water when neighboring South sector is water'
+  );
+  assert.ok(
+    coastalGenerated.tiles.some((t) => !t.isWater && !t.isRoad),
+    'Coastal city must retain playable dry land inland'
+  );
+
+  // 11) Land-to-land lake and river continuation across shared borders
+  const sProf = `${'0'.repeat(8)}${'2'.repeat(6)}${'0'.repeat(10)}`; // Lake on cols 8..13
+  const wProf = `${'0'.repeat(10)}11${'0'.repeat(12)}`; // River on rows 10..11
+  const continued = generateProceduralCity(9292, GRID_SIZE, gangIds, {
+    biome: 'temperate',
+    settlementKind: 'city',
+    edgeWaterProfiles: { n: sProf, w: wProf },
+  });
+  for (let c = 8; c <= 13; c++) {
+    const t = continued.tiles.find((x) => x.col === c && x.row === 0)!;
+    assert.ok(t.isWater, `Expected continued lake water at North edge (${c},0)`);
+  }
+  assert.ok(
+    continued.tiles.some((x) => x.row >= 3 && x.row <= 8 && x.col >= 8 && x.col <= 13 && x.isWater),
+    'Expected continued lake lobe to extend inland from North edge'
+  );
+  for (const r of [10, 11]) {
+    const t = continued.tiles.find((x) => x.col === 0 && x.row === r)!;
+    assert.ok(t.isWater, `Expected continued river water at West edge (0,${r})`);
+  }
+  assert.ok(
+    continued.tiles.some((x) => x.col >= 8 && x.isWater),
+    'Expected continued river channel to flow inland across the new city'
+  );
+
+  // Travel from home city -> adjacent land sector stamps edgeWaterProfiles and preserves shared border water
+  const waterState = createNewGameState(7519);
+  waterState.player.cash = 3000;
+  waterState.settings.enabledPlugins[REGION_PLUGIN_ID] = true;
+  const wRegion = ensureRegionState(waterState);
+  assert.ok(wRegion.sectors.C.edgeWaterProfiles, 'ensureRegionState must seed home city edgeWaterProfiles');
+  const extracted = extractEdgeWaterProfiles(waterState.tiles, GRID_SIZE);
+  assert.equal(extracted.n.length, GRID_SIZE);
+  assert.equal(extracted.s.length, GRID_SIZE);
+  const landAdj = (['N', 'S', 'E', 'W'] as const)
+    .map((k) => wRegion.sectors[k])
+    .find((sec) => !isWaterSector(sec));
+  if (landAdj) {
+    const incoming = getIncomingEdgeWaterProfiles(wRegion, landAdj);
+    const travel = travelToNeighborSector(waterState, landAdj.key, 'bus', createRng(55));
+    assert.equal(travel.ok, true, travel.msg);
+    assert.ok(travel.state.region!.sectors[landAdj.key].edgeWaterProfiles, 'Visited sector must persist edgeWaterProfiles');
+    if (landAdj.key === 'S' && incoming.n) {
+      for (let c = 0; c < GRID_SIZE; c++) {
+        if (incoming.n[c] === '1' || incoming.n[c] === '2') {
+          const edgeTile = travel.state.tiles.find((x) => x.col === c && x.row === 0)!;
+          assert.ok(edgeTile.isWater, `South neighbor tile (${c},0) must continue home city's water`);
+        }
+      }
+    }
+  }
 });
 
 console.log('\nAll simulation tests passed!');

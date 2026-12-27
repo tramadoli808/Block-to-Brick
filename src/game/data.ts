@@ -546,6 +546,11 @@ export const ZONE_LIVING_COST: Record<ZoneType, { rent: number; utils: number; p
   park: { rent: 1200, utils: 190, propTax: 190 },
   downtown: { rent: 2200, utils: 340, propTax: 420 },
   suburbs: { rent: 3100, utils: 480, propTax: 650 },
+  desert: { rent: 680, utils: 210, propTax: 95 },
+  woods: { rent: 740, utils: 160, propTax: 105 },
+  beach: { rent: 1650, utils: 260, propTax: 310 },
+  meadow: { rent: 620, utils: 140, propTax: 85 },
+  rural: { rent: 640, utils: 170, propTax: 95 },
 };
 
 export const JOBS: JobDef[] = [
@@ -606,6 +611,17 @@ export const CITY_NAME_PRESETS = [
   'Lakeshore',
 ];
 
+export const BIOME_META: Record<
+  import('./types').CityBiome,
+  { label: string; shortLabel: string; defaultGrade: 'clean' | 'warm_dusk' | 'emerald' | 'vintage'; ghostFill: string; ghostOutline: string }
+> = {
+  temperate: { label: 'Temperate Metro', shortLabel: 'Temperate', defaultGrade: 'clean', ghostFill: '#16171d', ghostOutline: 'rgba(160, 162, 176, 0.24)' },
+  desert: { label: 'High Desert', shortLabel: 'Desert', defaultGrade: 'warm_dusk', ghostFill: '#241e16', ghostOutline: 'rgba(196, 164, 118, 0.28)' },
+  forest: { label: 'Timberland Forest', shortLabel: 'Forest', defaultGrade: 'emerald', ghostFill: '#141e18', ghostOutline: 'rgba(116, 158, 128, 0.26)' },
+  coastal: { label: 'Coastal Shore', shortLabel: 'Coastal', defaultGrade: 'clean', ghostFill: '#1a2125', ghostOutline: 'rgba(156, 178, 188, 0.28)' },
+  mixed: { label: 'Mixed Frontier', shortLabel: 'Mixed', defaultGrade: 'vintage', ghostFill: '#1b1d19', ghostOutline: 'rgba(168, 166, 146, 0.26)' },
+};
+
 export const ZONE_META: Record<
   ZoneType,
   { label: string; ground: string; sidewalk: string; bldgTop: string; bldgLeft: string; bldgRight: string }
@@ -618,6 +634,11 @@ export const ZONE_META: Record<
   industrial: { label: 'Industrial', ground: '#18181a', sidewalk: '#232221', bldgTop: '#363432', bldgLeft: '#262422', bldgRight: '#191817' },
   waterfront: { label: 'Waterfront Docks', ground: '#131e26', sidewalk: '#1d2b36', bldgTop: '#2d3f4d', bldgLeft: '#1f2d38', bldgRight: '#151e26' },
   park: { label: 'Parks & Open Space', ground: '#142319', sidewalk: '#1d3324', bldgTop: '#26422f', bldgLeft: '#1b2f21', bldgRight: '#122016' },
+  desert: { label: 'Desert Basin', ground: '#342b1f', sidewalk: '#443828', bldgTop: '#564133', bldgLeft: '#3f2e24', bldgRight: '#2c2018' },
+  woods: { label: 'Timber Woods', ground: '#121f17', sidewalk: '#1b2c21', bldgTop: '#233c2c', bldgLeft: '#182b1f', bldgRight: '#101d15' },
+  beach: { label: 'Sandy Shore', ground: '#322d22', sidewalk: '#413b2d', bldgTop: '#4c4534', bldgLeft: '#383226', bldgRight: '#26221a' },
+  meadow: { label: 'Open Meadow', ground: '#1b2419', sidewalk: '#263222', bldgTop: '#303f2b', bldgLeft: '#232e20', bldgRight: '#182015' },
+  rural: { label: 'Rural Outskirts', ground: '#21201a', sidewalk: '#2e2c23', bldgTop: '#4b372c', bldgLeft: '#35261e', bldgRight: '#241a14' },
 };
 
 export const NPC_TRAITS: NpcTrait[] = ['hothead', 'loyal', 'paranoid', 'greedy', 'straight-edge'];

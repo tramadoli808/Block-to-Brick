@@ -1,6 +1,8 @@
+import { applyBiomeAndSettlementShaping, pickCityBiome } from './biomeGen';
 import { GRID_SIZE } from './data';
 import { generateRealisticCityName, loadCustomPacks, resolveNamePool } from './customPacks';
 import type {
+  CityBiome,
   District,
   GameState,
   GangId,
@@ -20,11 +22,30 @@ export type GeographyArchetype =
   | 'split_confluence'
   | 'central_lake';
 
+export interface GenerateCityOptions {
+  biome?: CityBiome;
+  settlementKind?: 'city' | 'town';
+  neighborWaterEdges?: {
+    n?: boolean;
+    s?: boolean;
+    e?: boolean;
+    w?: boolean;
+  };
+  /** Exact per-edge water profile from adjacent land sectors ('0'=land, '1'=river, '2'=lake). */
+  edgeWaterProfiles?: {
+    n?: string;
+    s?: string;
+    e?: string;
+    w?: string;
+  };
+}
+
 export interface GeneratedCity {
   gridSize: number;
   cityName: string;
   geographyType: GeographyArchetype;
   geographyLabel: string;
+  biome: CityBiome;
   waterName: string;
   tiles: Tile[];
   districts: District[];
@@ -335,6 +356,11 @@ const DISTRICT_PREFIXES: Record<ZoneType, string[]> = {
   industrial: ['Railside', 'Eastport', 'Bramwell', 'Creekside', 'Railhead', 'Millbrook', 'Cargo', 'Stockyard', 'Dockside', 'Canal'],
   waterfront: ['Harbor', 'Quayside', 'Dockside', 'Marina', 'Pierpoint', 'Seawall', 'Tidewater', 'Breakwater'],
   park: ['Willow', 'Greenbelt', 'Pinecrest', 'Laurel', 'Parkview', 'Fernwood', 'Highland', 'Meadowbrook'],
+  desert: ['Red Rock', 'Mojave', 'Silver', 'Sagebrush', 'Alkali', 'Mesa', 'Cinder', 'Ironwood'],
+  woods: ['Cedar', 'Pine', 'Hemlock', 'Spruce', 'Blackbark', 'Briar', 'Timberline', 'Wolf Creek'],
+  beach: ['Salt Cove', 'Driftwood', 'Sandbar', 'Shellbank', 'Tidewater', 'Breakwater', 'Oyster'],
+  meadow: ['Mill', 'Clover', 'Broadleaf', 'Haywire', 'Orchard', 'Foxglove', 'Long Grass'],
+  rural: ['County Line', 'Route 9', 'Gravel Spur', 'Outpost', 'Backroad', 'Freight Siding'],
 };
 
 const DISTRICT_SUFFIXES: Record<ZoneType, string[]> = {
@@ -346,6 +372,11 @@ const DISTRICT_SUFFIXES: Record<ZoneType, string[]> = {
   industrial: ['Freight & Mills', 'Yards', 'Annex', 'Docks & Rail', 'Foundry', 'Works'],
   waterfront: ['Docks', 'Slip', 'Piers', 'Quay', 'Landing'],
   park: ['Greenbelt', 'Commons', 'Park', 'Preserve', 'Gardens'],
+  desert: ['Basin', 'Flats', 'Mesa', 'Wash', 'Dunes'],
+  woods: ['Timberland', 'Ridge', 'Woods', 'Hollow', 'Tract'],
+  beach: ['Shore', 'Beach', 'Dunes', 'Point', 'Sands'],
+  meadow: ['Pasture', 'Meadow', 'Fields', 'Range', 'Hollow'],
+  rural: ['Outskirts', 'Strip', 'Crossing', 'Siding', 'Lot'],
 };
 
 const APT_LABELS = [
@@ -368,6 +399,11 @@ const ZONE_BUILDING_KEYS: Record<ZoneType, string[]> = {
   industrial: ['bldg_industrial_factory_01', 'bldg_industrial_warehouse_01'],
   waterfront: ['bldg_waterfront_boathouse_01', 'bldg_waterfront_container_01'],
   park: ['env_park_trees', 'env_park_lot'],
+  desert: ['env_desert_sand', 'env_desert_cactus', 'env_desert_mesa'],
+  woods: ['env_pine_woods', 'env_rock_outcrop'],
+  beach: ['env_beach_sand', 'env_dune_grass'],
+  meadow: ['env_meadow_field', 'env_dirt_track'],
+  rural: ['env_barn_silo', 'env_trailer_park', 'env_scrap_yard', 'env_motel_strip'],
 };
 
 const ZONE_STREET_NAMES: Record<ZoneType, string[]> = {
@@ -379,6 +415,11 @@ const ZONE_STREET_NAMES: Record<ZoneType, string[]> = {
   industrial: ['Freight Depot', 'Foundry Spur', 'Ironworks Shed', 'Rail Yard Lot', 'Cargo Annex', 'Steel Works'],
   waterfront: ['Pier Slip', 'Harbor Boathouse', 'Dockside Lot', 'Container Quay', 'Canal Slip', 'Wharf Shed'],
   park: ['Willow Lawn', 'Greenbelt Grove', 'Pebble Clearing', 'Oak Meadow', 'Park Commons', 'Fern Glade'],
+  desert: ['Red Rock Flats', 'Silver Dunes', 'Mojave Wash', 'Alkali Basin', 'Sagebrush Ridge'],
+  woods: ['Cedar Timber', 'Pine Ridge', 'Hemlock Hollow', 'Spruce Run', 'Blackbark Woods'],
+  beach: ['Salt Cove', 'Driftwood Sand', 'Sandbar Point', 'Tidewater Shore', 'Shellbank'],
+  meadow: ['Mill Pasture', 'Clover Field', 'Broadleaf Lot', 'Haywire Range', 'Orchard Trail'],
+  rural: ['County Line', 'Old Route 9', 'Gravel Spur', 'Backroad Shed', 'Outpost Lot'],
 };
 
 const POI_ASSET_MAP: Record<PoiType, { assetKey: string; label: string; height: number; price: number; rent: number; owner: 'city' | null; isIndoor: boolean }> = {
@@ -428,7 +469,9 @@ function carveWaterGeography(
   rng: () => number,
   isWater: Uint8Array,
   waterKind: Array<'river' | 'lake' | 'pond' | null>,
-  elevation: Float32Array
+  elevation: Float32Array,
+  neighborWaterEdges?: { n?: boolean; s?: boolean; e?: boolean; w?: boolean },
+  edgeWaterProfiles?: { n?: string; s?: string; e?: string; w?: string }
 ): {
   archetype: GeographyArchetype;
   bayCol: number;
@@ -631,6 +674,165 @@ function carveWaterGeography(
     }
   }
 
+  // If neighboring macrotile sectors are ocean/lake water, carve continuous coastal water
+  // right up to those shared borders so water flows seamlessly across the 3x3 seam.
+  if (neighborWaterEdges) {
+    const activeEdges: Array<'north' | 'south' | 'west' | 'east'> = [];
+    if (neighborWaterEdges.n) activeEdges.push('north');
+    if (neighborWaterEdges.s) activeEdges.push('south');
+    if (neighborWaterEdges.w) activeEdges.push('west');
+    if (neighborWaterEdges.e) activeEdges.push('east');
+    if (activeEdges.length > 0) {
+      // Keep shorelines shallower when multiple edges face water so inland city stays spacious
+      const baseDepth = activeEdges.length >= 3 ? 1.6 : activeEdges.length === 2 ? 2.1 : 2.6;
+      for (const edge of activeEdges) {
+        const coveCenter = N * (0.28 + rng() * 0.44);
+        for (let r = 0; r < N; r++) {
+          for (let c = 0; c < N; c++) {
+            const coord = edge === 'north' || edge === 'south' ? c : r;
+            const edgeDist =
+              edge === 'north' ? r : edge === 'south' ? N - 1 - r : edge === 'west' ? c : N - 1 - c;
+            const wave =
+              Math.sin(coord * 0.34 + phase1) * 0.9 +
+              (fbm2d(noiseSeedA, c * 0.22, r * 0.22) - 0.5) * 1.6;
+            const coveBoost = Math.exp(-Math.pow((coord - coveCenter) / 4.4, 2)) * 1.5;
+            if (edgeDist <= baseDepth + wave + coveBoost || edgeDist === 0) {
+              const i = idxOf(c, r);
+              isWater[i] = 1;
+              waterKind[i] = 'lake';
+            }
+          }
+        }
+      }
+      const primary = activeEdges[0];
+      bayCol = primary === 'west' ? 2 : primary === 'east' ? N - 3 : Math.round(N * 0.5);
+      bayRow = primary === 'north' ? 2 : primary === 'south' ? N - 3 : Math.round(N * 0.5);
+    }
+  }
+
+  // Continue exact lakes and rivers from adjacent land sectors across shared borders
+  // so no lake or river gets abruptly cut off when traveling into the next city/town.
+  if (edgeWaterProfiles) {
+    interface WaterSpan {
+      start: number;
+      end: number;
+      kind: 'river' | 'lake';
+    }
+    const parseSpans = (prof?: string): WaterSpan[] => {
+      if (!prof || prof.length === 0) return [];
+      const spans: WaterSpan[] = [];
+      let i = 0;
+      while (i < Math.min(N, prof.length)) {
+        const ch = prof[i];
+        if (ch === '1' || ch === '2') {
+          const kind: 'river' | 'lake' = ch === '2' ? 'lake' : 'river';
+          const start = i;
+          while (i + 1 < Math.min(N, prof.length) && prof[i + 1] === ch) i++;
+          spans.push({ start, end: i, kind });
+        }
+        i++;
+      }
+      return spans;
+    };
+
+    const setWaterCell = (c: number, r: number, kind: 'river' | 'lake') => {
+      if (c < 0 || r < 0 || c >= N || r >= N) return;
+      const idx = idxOf(c, r);
+      isWater[idx] = 1;
+      if (kind === 'lake' || waterKind[idx] !== 'lake') {
+        waterKind[idx] = kind;
+      }
+    };
+
+    const edges: Array<{ key: 'n' | 's' | 'w' | 'e'; prof?: string; oppProf?: string }> = [
+      { key: 'n', prof: edgeWaterProfiles.n, oppProf: edgeWaterProfiles.s },
+      { key: 's', prof: edgeWaterProfiles.s, oppProf: edgeWaterProfiles.n },
+      { key: 'w', prof: edgeWaterProfiles.w, oppProf: edgeWaterProfiles.e },
+      { key: 'e', prof: edgeWaterProfiles.e, oppProf: edgeWaterProfiles.w },
+    ];
+
+    const carveRunIntoEdge = (
+      edge: 'n' | 's' | 'w' | 'e',
+      span: WaterSpan,
+      oppositeSpans: WaterSpan[]
+    ) => {
+      const horizEdge = edge === 'n' || edge === 's';
+      const mid = (span.start + span.end) * 0.5;
+      const halfSpan = Math.max(0.75, (span.end - span.start + 1) * 0.5);
+
+      // Always match the exact shared border edge tiles so the seam never breaks
+      for (let p = span.start; p <= span.end; p++) {
+        if (edge === 'n') setWaterCell(p, 0, span.kind);
+        else if (edge === 's') setWaterCell(p, N - 1, span.kind);
+        else if (edge === 'w') setWaterCell(0, p, span.kind);
+        else setWaterCell(N - 1, p, span.kind);
+      }
+
+      if (span.kind === 'lake') {
+        // Organic rounded lake/bay lobe continuing inland across the shared edge
+        const depth = Math.min(8.5, Math.max(3.6, halfSpan * 1.35 + 1.2));
+        const rx = Math.max(1.5, halfSpan + 0.85);
+        for (let d = 0; d <= Math.ceil(depth + 1.5); d++) {
+          for (let p = Math.max(0, Math.floor(mid - rx - 2)); p <= Math.min(N - 1, Math.ceil(mid + rx + 2)); p++) {
+            const c = horizEdge ? p : edge === 'w' ? d : N - 1 - d;
+            const r = horizEdge ? (edge === 'n' ? d : N - 1 - d) : p;
+            const normP = (p - mid) / rx;
+            const normD = d / depth;
+            const warp = (fbm2d(noiseSeedB, c * 0.24, r * 0.24) - 0.5) * 0.36;
+            if (Math.hypot(normP, normD) + warp <= 1.0) {
+              setWaterCell(c, r, 'lake');
+            }
+          }
+        }
+        if (horizEdge) {
+          bayCol = clamp(Math.round(mid), 2, N - 3);
+          bayRow = edge === 'n' ? 2 : N - 3;
+        } else {
+          bayCol = edge === 'w' ? 2 : N - 3;
+          bayRow = clamp(Math.round(mid), 2, N - 3);
+        }
+      } else {
+        // Meandering river continuation flowing inland (or all the way across if opposite edge also has a river)
+        const matchingOpp = oppositeSpans.find((o) => o.kind === 'river');
+        const targetPos = matchingOpp
+          ? (matchingOpp.start + matchingOpp.end) * 0.5
+          : clamp(mid + (rng() - 0.5) * 6, 4, N - 5);
+        const reach = matchingOpp ? N - 1 : Math.round(N * (0.48 + rng() * 0.24));
+        const chHalfW = clamp(halfSpan, 0.78, 1.85);
+        for (let d = 0; d <= reach; d++) {
+          const t = reach > 0 ? d / reach : 0;
+          const basePos = mid + (targetPos - mid) * t;
+          // Pin sine envelope to 0 at border endpoints so the river aligns flush with neighboring edge tiles
+          const env = matchingOpp ? Math.sin(t * Math.PI) : Math.sin(Math.min(1, t * 1.15) * Math.PI * 0.5);
+          const meander = Math.sin(d * 0.32 + phase1) * 1.65 * env;
+          const centerPos = basePos + meander;
+          for (let p = Math.max(0, Math.floor(centerPos - chHalfW - 1)); p <= Math.min(N - 1, Math.ceil(centerPos + chHalfW + 1)); p++) {
+            if (Math.abs(p - centerPos) <= chHalfW) {
+              const c = horizEdge ? p : edge === 'w' ? d : N - 1 - d;
+              const r = horizEdge ? (edge === 'n' ? d : N - 1 - d) : p;
+              setWaterCell(c, r, 'river');
+            }
+          }
+        }
+      }
+    };
+
+    const parsed = {
+      n: parseSpans(edgeWaterProfiles.n),
+      s: parseSpans(edgeWaterProfiles.s),
+      w: parseSpans(edgeWaterProfiles.w),
+      e: parseSpans(edgeWaterProfiles.e),
+    };
+    for (const item of edges) {
+      if (neighborWaterEdges?.[item.key]) continue; // Full ocean/lake edge already carved
+      const spans = parsed[item.key];
+      const oppKey = item.key === 'n' ? 's' : item.key === 's' ? 'n' : item.key === 'w' ? 'e' : 'w';
+      for (const span of spans) {
+        carveRunIntoEdge(item.key, span, parsed[oppKey]);
+      }
+    }
+  }
+
   return { archetype, bayCol, bayRow };
 }
 
@@ -717,7 +919,8 @@ function buildSecondaryLines(size: number, arterials: number[], rng: () => numbe
 export function generateProceduralCity(
   citySeed: number,
   gridSize = GRID_SIZE,
-  activeGangIds?: GangId[]
+  activeGangIds?: GangId[],
+  options?: GenerateCityOptions
 ): GeneratedCity {
   const rng = createSeededRng(citySeed);
   const N = gridSize;
@@ -745,7 +948,9 @@ export function generateProceduralCity(
     rng,
     isWater,
     waterKind,
-    elevation
+    elevation,
+    options?.neighborWaterEdges,
+    options?.edgeWaterProfiles
   );
 
   const riverPool = resolveNamePool(WATER_NAMES_RIVER, customCityPools.waterNames, customCityPools.mode);
@@ -1872,17 +2077,41 @@ export function generateProceduralCity(
 
   const packs = loadCustomPacks();
   const cityName = generateRealisticCityName(archetype, rng, packs);
+  const resolvedBiome: CityBiome = options?.biome ?? pickCityBiome(citySeed, archetype, rng);
+  const settlementKind = options?.settlementKind ?? 'city';
+
+  applyBiomeAndSettlementShaping(tiles, N, citySeed, {
+    biome: resolvedBiome,
+    settlementKind,
+  });
+
+  const finalRoads: RoadRecord[] = tiles
+    .filter((t) => t.isRoad && t.roadType)
+    .map((t) => ({
+      tileId: t.id,
+      col: t.col,
+      row: t.row,
+      roadType: t.roadType!,
+      districtId: t.districtId,
+      bridgeOverWater: Boolean(t.bridgeOverWater),
+    }));
+
+  const finalPois: PoiRecord[] = pois.filter((p) => {
+    const match = tiles.find((t) => t.id === p.tileId);
+    return Boolean(match && match.poiType);
+  });
 
   return {
     gridSize: N,
     cityName,
     geographyType: archetype,
     geographyLabel: GEOGRAPHY_LABELS[archetype],
+    biome: resolvedBiome,
     waterName: archetype === 'coastal_bay' || archetype === 'central_lake' ? bayName : riverName,
     tiles,
     districts,
-    pois,
-    roads,
+    pois: finalPois,
+    roads: finalRoads,
     homeTileId,
   };
 }

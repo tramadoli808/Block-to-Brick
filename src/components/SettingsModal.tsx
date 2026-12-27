@@ -566,7 +566,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       const lightingAoOn = s.pixelLightingAo !== false;
                       const windowGlowOn = s.pixelWindowGlow !== false;
                       const isAutoGrade = !s.pixelColorGradePreset || s.pixelColorGradePreset === 'auto';
-                      const cityDefaultGrade = pickDefaultCityColorGrade(state.city.seed);
+                      const cityDefaultGrade = pickDefaultCityColorGrade(state.city.seed, state.city.biome);
                       const gradePreset = isAutoGrade ? cityDefaultGrade : s.pixelColorGradePreset!;
                       const gradeStrength = Math.max(0, Math.min(100, s.pixelColorGradeStrength ?? 35));
                       return (

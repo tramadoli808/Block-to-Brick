@@ -1,9 +1,10 @@
 import React from 'react';
 import { Building2, Crosshair, Skull } from 'lucide-react';
 import { PixelPortrait } from './PixelPortrait';
-import { INITIATION_LABELS, ZONE_META } from '../game/data';
+import { BIOME_META, INITIATION_LABELS, ZONE_META } from '../game/data';
 import { exportGangPoliticsJson, getGangPoliticsSummary } from '../game/engine';
-import type { GameState } from '../game/types';
+import { RegionCompassPanel } from './RegionOverlay';
+import type { GameState, RegionSectorKey } from '../game/types';
 
 interface CityTabPanelProps {
   state: GameState;
@@ -12,6 +13,8 @@ interface CityTabPanelProps {
   onToggleFront: (tileId: string) => void;
   onUpgradeProperty: (tileId: string) => void;
   onToast: (msg: string) => void;
+  regionEnabled?: boolean;
+  onSelectNeighbor?: (key: RegionSectorKey) => void;
 }
 
 export const CityTabPanel: React.FC<CityTabPanelProps> = ({
@@ -21,17 +24,22 @@ export const CityTabPanel: React.FC<CityTabPanelProps> = ({
   onToggleFront,
   onUpgradeProperty,
   onToast,
+  regionEnabled = false,
+  onSelectNeighbor,
 }) => {
   const summary = getGangPoliticsSummary(state);
 
   return (
     <div className="touch-scroll h-full overflow-y-auto px-3 pt-3.5 pb-8 sm:px-5 sm:py-4">
       <div className="mx-auto grid w-full max-w-5xl grid-cols-1 gap-4 md:grid-cols-2">
+        {regionEnabled && state.region && onSelectNeighbor && (
+          <RegionCompassPanel state={state} onSelectNeighbor={onSelectNeighbor} />
+        )}
         <section className="border border-[#262632] bg-[#111115] p-4">
           <div className="flex items-center justify-between border-b border-[#262632] pb-2">
             <h2 className="text-sm font-semibold text-[#ecebe4]">{state.city.name} Crews</h2>
             <span className="text-[10px] text-[#6c6a76] tabular-nums">
-              Heat {state.city.heatLevel} · {state.city.policeSweepActive ? 'Sweep Active' : 'Calm'}
+              {BIOME_META[state.city.biome ?? 'temperate'].shortLabel} · Heat {state.city.heatLevel} · {state.city.policeSweepActive ? 'Sweep Active' : 'Calm'}
             </span>
           </div>
           {state.city.activeModifierLabel && (

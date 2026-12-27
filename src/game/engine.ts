@@ -626,6 +626,7 @@ export function createNewGameState(
       seed: worldSeed,
       gridSize: generated.gridSize,
       geographyType: generated.geographyLabel,
+      biome: generated.biome,
       waterName: generated.waterName,
       economy: 58,
       heatLevel: 20,
