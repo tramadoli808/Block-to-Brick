@@ -305,7 +305,7 @@ export function defaultSettings(): GameSettings {
     fontStyle: 'pixel_mono',
     uiDensity: 'comfortable',
     colorBlindPatterns: false,
-    pixelArtRoads: false,
+    pixelArtRoads: true,
     pixelLightingAo: true,
     pixelWindowGlow: true,
     pixelColorGradePreset: 'auto',

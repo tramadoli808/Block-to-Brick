@@ -68,6 +68,10 @@ import {
   resolveEffectiveColorGrade,
 } from '../src/game/pixelCityFx';
 import {
+  ALL_BUILDING_MATERIAL_IDS,
+  resolveBuildingMaterial,
+} from '../src/game/pixelBuildingSprites';
+import {
   buyAndTakeSteroids,
   defaultBodyState,
   tickBodyRecovery,
@@ -2230,7 +2234,7 @@ test('longer sentencing works, Keep Head Down skips 6 real months, pod roster su
 // 23. 22-Weapon Tiered Catalog, Weapon Sharing/Hot Cooling, Gang Stash, Pod B Contraband/Hustles, Lethal Combat & Pixel Roads Default
 test('22-weapon catalog, weapon sharing/cooling, gang stash, Pod B contraband & hustles, lethal conflict scaling, and pixelArtRoads default', () => {
   const s = createNewGameState(424242);
-  assert.equal(s.settings.pixelArtRoads, false, 'pixelArtRoads must default to false (opt-in beta toggle)');
+  assert.equal(s.settings.pixelArtRoads, true, 'pixelArtRoads must default to true');
 
   // 1) Doubled 22-weapon catalog with all 10 legacy IDs preserved
   assert.equal(WEAPON_CATALOG.length, 22, `Expected 22 weapons, got ${WEAPON_CATALOG.length}`);
@@ -3515,6 +3519,94 @@ test('36. Biomes, contiguous terrain patch batching, rural structures, asset reg
         }
       }
     }
+  }
+});
+
+// 37. Pixel Cities Beta Finale: 5 new silhouettes, 15 warm stucco & classic material palettes, biome weighting
+test('pixel cities beta finale: new building assets, 15 material palettes, biome weighting, and placement', () => {
+  const validShapes = new Set([
+    'box',
+    'tower',
+    'gable',
+    'warehouse',
+    'park',
+    'court',
+    'water',
+    'road',
+    'bridge',
+    'dock',
+    'plaza',
+    'courtyard',
+    'hill',
+  ]);
+  const newKeys = [
+    'bldg_art_deco_tower',
+    'bldg_parking_deck',
+    'bldg_church_steeple',
+    'bldg_clocktower',
+    'bldg_corner_bodega',
+  ];
+  for (const key of newKeys) {
+    const def = ASSET_REGISTRY[key];
+    assert.ok(def, `Missing ASSET_REGISTRY definition for ${key}`);
+    assert.ok(validShapes.has(def.procedural.shape), `Invalid ProceduralShape '${def.procedural.shape}' on ${key}`);
+  }
+
+  // All 15 materials are registered and reachable via resolveBuildingMaterial
+  assert.equal(ALL_BUILDING_MATERIAL_IDS.length, 15, 'Expected 10 classic + 5 warm stucco material palettes');
+  const seenMats = new Set<string>();
+  const sampleZones = ['downtown', 'commercial', 'projects', 'hood', 'suburbs', 'industrial', 'waterfront'] as const;
+  const sampleBiomes: CityBiome[] = ['temperate', 'desert', 'forest', 'coastal', 'mixed'];
+  const samplePois = [null, 'courthouse', 'precinct', 'clinic', 'factory', 'diner', 'bar', 'mansion', 'gas_station'] as const;
+  for (const biome of sampleBiomes) {
+    for (const zone of sampleZones) {
+      for (const poi of samplePois) {
+        for (let v = 0; v < 4; v++) {
+          seenMats.add(resolveBuildingMaterial('bldg_generic', zone, poi, v, biome));
+        }
+      }
+    }
+  }
+  for (const mat of ALL_BUILDING_MATERIAL_IDS) {
+    assert.ok(seenMats.has(mat), `Material palette '${mat}' was never returned by resolveBuildingMaterial`);
+  }
+
+  // Desert favors adobe_sand / terracotta / bleached_drift / stucco_ochre
+  const desertMats = new Set([0, 1, 2, 3].map((v) => resolveBuildingMaterial('bldg_hood_rowhouse_01', 'hood', null, v, 'desert')));
+  assert.ok(desertMats.has('adobe_sand') && desertMats.has('terracotta'), 'Desert hood should favor adobe_sand & terracotta');
+  const desertSub = new Set([0, 1, 2, 3].map((v) => resolveBuildingMaterial('bldg_suburb_house_01', 'suburbs', null, v, 'desert')));
+  assert.ok(desertSub.has('bleached_drift') && desertSub.has('adobe_sand'), 'Desert suburbs should favor bleached_drift & adobe_sand');
+
+  // Coastal favors seafoam_stucco / coral_stucco / bleached_drift
+  const coastalMats = new Set([0, 1, 2, 3].map((v) => resolveBuildingMaterial('bldg_hood_rowhouse_01', 'hood', null, v, 'coastal')));
+  assert.ok(
+    coastalMats.has('seafoam_stucco') && coastalMats.has('coral_stucco') && coastalMats.has('bleached_drift'),
+    'Coastal hood should favor seafoam_stucco, coral_stucco, and bleached_drift'
+  );
+
+  // Parking deck stays concrete in temperate/coastal; Art Deco supports warm stucco in coastal/desert
+  assert.equal(resolveBuildingMaterial('bldg_parking_deck', 'commercial', null, 0, 'temperate'), 'concrete');
+  assert.equal(resolveBuildingMaterial('bldg_art_deco_tower', 'downtown', null, 1, 'coastal'), 'seafoam_stucco');
+  assert.equal(resolveBuildingMaterial('bldg_art_deco_tower', 'downtown', null, 1, 'desert'), 'terracotta');
+
+  // Generated cities place the new silhouettes naturally with zero unregistered asset keys
+  const baseState = createNewGameState(12345);
+  const gangIds = baseState.gangs.filter((g) => g.isActive).map((g) => g.id);
+  const foundKeys = new Set<string>();
+  for (let seed = 100; seed < 112; seed++) {
+    const city = generateProceduralCity(seed, GRID_SIZE, gangIds, {
+      biome: sampleBiomes[seed % sampleBiomes.length],
+      settlementKind: 'city',
+    });
+    for (const tile of city.tiles) {
+      assert.ok(ASSET_REGISTRY[tile.assetKey], `Unregistered assetKey '${tile.assetKey}' in generated city`);
+      if (newKeys.includes(tile.assetKey)) {
+        foundKeys.add(tile.assetKey);
+      }
+    }
+  }
+  for (const key of newKeys) {
+    assert.ok(foundKeys.has(key), `Expected generated cities to place '${key}'`);
   }
 });
 

@@ -541,15 +541,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                   <div className="space-y-2 sm:col-span-2">
                     <div className="space-y-1.5">
-                      <span className="text-[11px] text-[#9896a3]">Pixel art city (Beta)</span>
+                      <span className="text-[11px] text-[#9896a3]">Pixel art city</span>
                       <div className="grid grid-cols-2 gap-1 sm:w-60">
-                        <button
-                          type="button"
-                          onClick={() => onUpdateSettings({ pixelArtRoads: false })}
-                          className={btnCls(!s.pixelArtRoads)}
-                        >
-                          Off
-                        </button>
                         <button
                           type="button"
                           onClick={() => onUpdateSettings({ pixelArtRoads: true })}
@@ -557,12 +550,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         >
                           On
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => onUpdateSettings({ pixelArtRoads: false })}
+                          className={btnCls(!s.pixelArtRoads)}
+                        >
+                          Off
+                        </button>
                       </div>
                     </div>
 
-                    {/* Nested Beta Pixel City visual controls — gated by the master switch above */}
+                    {/* Nested Pixel City visual controls — gated by the master switch above */}
                     {(() => {
-                      const betaOn = Boolean(s.pixelArtRoads);
+                      const pixelCityOn = Boolean(s.pixelArtRoads);
                       const lightingAoOn = s.pixelLightingAo !== false;
                       const windowGlowOn = s.pixelWindowGlow !== false;
                       const isAutoGrade = !s.pixelColorGradePreset || s.pixelColorGradePreset === 'auto';
@@ -571,16 +571,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       const gradeStrength = Math.max(0, Math.min(100, s.pixelColorGradeStrength ?? 35));
                       return (
                         <div
-                          aria-disabled={!betaOn}
+                          aria-disabled={!pixelCityOn}
                           className={`ml-2 space-y-3 border-l-2 pl-3 py-1 transition-opacity ${
-                            betaOn
+                            pixelCityOn
                               ? 'border-[#4fb477]/50 opacity-100'
                               : 'border-[#2d2d37] opacity-45 pointer-events-none select-none'
                           }`}
                         >
-                          {!betaOn && (
+                          {!pixelCityOn && (
                             <p className="text-[10px] text-[#7c7b88]">
-                              Turn Pixel art city (Beta) on to enable these visual controls.
+                              Turn Pixel art city on to enable these visual controls.
                             </p>
                           )}
 
@@ -592,17 +592,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               <div className="grid grid-cols-2 gap-1">
                                 <button
                                   type="button"
-                                  disabled={!betaOn}
+                                  disabled={!pixelCityOn}
                                   onClick={() => onUpdateSettings({ pixelLightingAo: false })}
-                                  className={btnCls(betaOn && !lightingAoOn)}
+                                  className={btnCls(pixelCityOn && !lightingAoOn)}
                                 >
                                   Off
                                 </button>
                                 <button
                                   type="button"
-                                  disabled={!betaOn}
+                                  disabled={!pixelCityOn}
                                   onClick={() => onUpdateSettings({ pixelLightingAo: true })}
-                                  className={btnCls(betaOn && lightingAoOn)}
+                                  className={btnCls(pixelCityOn && lightingAoOn)}
                                 >
                                   On
                                 </button>
@@ -616,17 +616,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               <div className="grid grid-cols-2 gap-1">
                                 <button
                                   type="button"
-                                  disabled={!betaOn}
+                                  disabled={!pixelCityOn}
                                   onClick={() => onUpdateSettings({ pixelWindowGlow: false })}
-                                  className={btnCls(betaOn && !windowGlowOn)}
+                                  className={btnCls(pixelCityOn && !windowGlowOn)}
                                 >
                                   Off
                                 </button>
                                 <button
                                   type="button"
-                                  disabled={!betaOn}
+                                  disabled={!pixelCityOn}
                                   onClick={() => onUpdateSettings({ pixelWindowGlow: true })}
-                                  className={btnCls(betaOn && windowGlowOn)}
+                                  className={btnCls(pixelCityOn && windowGlowOn)}
                                 >
                                   On
                                 </button>
@@ -645,7 +645,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 ) : (
                                   <button
                                     type="button"
-                                    disabled={!betaOn}
+                                    disabled={!pixelCityOn}
                                     onClick={() => onUpdateSettings({ pixelColorGradePreset: 'auto' })}
                                     className="text-[10px] text-[#8f96a8] hover:text-[#ecebe4] underline underline-offset-2"
                                   >
@@ -668,11 +668,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 <button
                                   key={preset.id}
                                   type="button"
-                                  disabled={!betaOn}
+                                  disabled={!pixelCityOn}
                                   onClick={() =>
                                     onUpdateSettings({ pixelColorGradePreset: preset.id })
                                   }
-                                  className={btnCls(betaOn && gradePreset === preset.id)}
+                                  className={btnCls(pixelCityOn && gradePreset === preset.id)}
                                 >
                                   {preset.label}
                                 </button>
@@ -686,7 +686,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 min={0}
                                 max={100}
                                 step={5}
-                                disabled={!betaOn || gradePreset === 'off'}
+                                disabled={!pixelCityOn || gradePreset === 'off'}
                                 value={gradeStrength}
                                 onChange={(e) =>
                                   onUpdateSettings({

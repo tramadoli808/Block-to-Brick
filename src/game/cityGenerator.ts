@@ -391,11 +391,37 @@ const APT_LABELS = [
 ];
 
 const ZONE_BUILDING_KEYS: Record<ZoneType, string[]> = {
-  downtown: ['bldg_downtown_tower_01', 'bldg_downtown_tower_02', 'bldg_downtown_plaza_01'],
-  commercial: ['bldg_comm_strip_01', 'bldg_comm_strip_02'],
-  projects: ['bldg_project_midrise_01', 'bldg_project_midrise_02', 'bldg_project_courtyard_01'],
-  hood: ['bldg_hood_rowhouse_01', 'bldg_hood_rowhouse_02'],
-  suburbs: ['bldg_suburb_house_01', 'bldg_suburb_house_02'],
+  downtown: [
+    'bldg_downtown_tower_01',
+    'bldg_downtown_tower_02',
+    'bldg_downtown_plaza_01',
+    'bldg_art_deco_tower',
+    'bldg_parking_deck',
+    'bldg_clocktower',
+  ],
+  commercial: [
+    'bldg_comm_strip_01',
+    'bldg_comm_strip_02',
+    'bldg_parking_deck',
+    'bldg_corner_bodega',
+  ],
+  projects: [
+    'bldg_project_midrise_01',
+    'bldg_project_midrise_02',
+    'bldg_project_courtyard_01',
+    'bldg_corner_bodega',
+  ],
+  hood: [
+    'bldg_hood_rowhouse_01',
+    'bldg_hood_rowhouse_02',
+    'bldg_corner_bodega',
+    'bldg_church_steeple',
+  ],
+  suburbs: [
+    'bldg_suburb_house_01',
+    'bldg_suburb_house_02',
+    'bldg_church_steeple',
+  ],
   industrial: ['bldg_industrial_factory_01', 'bldg_industrial_warehouse_01'],
   waterfront: ['bldg_waterfront_boathouse_01', 'bldg_waterfront_container_01'],
   park: ['env_park_trees', 'env_park_lot'],

@@ -1706,6 +1706,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
             shape: proc.shape,
             zone: tile.zoneType ?? tile.zone,
             poi,
+            cityBiome: cityBiome ?? 'temperate',
             heightUnits,
             lotScale,
             variant: tile.variant & 3,
