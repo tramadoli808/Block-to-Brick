@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Anchor, Compass, Navigation, Package, ShieldAlert, Ship, Waves, X } from 'lucide-react';
+import { Anchor, Compass, Navigation, Package, ShieldAlert, Ship, TrainFront, Waves, X } from 'lucide-react';
 import {
   connectorLabel,
   findConnector,
@@ -15,6 +15,7 @@ import {
   getSectorCommodityQuotes,
   getSectorSummaryLine,
   isWaterSector,
+  regionHasWater,
   REGION_BOAT_CATALOG,
   REGION_KEY_GRID,
   type CheckpointChoice,
@@ -199,6 +200,7 @@ export const RegionCrossingSheet: React.FC<RegionCrossingSheetProps> = ({
   if (!target || target.key === active.key) return null;
 
   const isWater = isWaterSector(target);
+  const hasWater = regionHasWater(state);
   const connector = findConnector(region, active.key, target.key);
   const isJailed = Boolean(state.prison && state.prison.monthsLeft > 0);
   const options = isWater ? [] : getCrossingOptions(state, targetKey);
@@ -209,6 +211,7 @@ export const RegionCrossingSheet: React.FC<RegionCrossingSheetProps> = ({
   const cargoCap = getPlayerCargoCapacity(state);
   const activeQuotes = getSectorCommodityQuotes(state, active.key);
   const showTradeTabs = Boolean(onBuyCargo && onSellCargo && onBuyBoat);
+  const effectiveTab = tab === 'boats' && !hasWater ? 'cross' : tab;
   const layLowCost = activeBoat ? 12 : 40;
   const dumpCost = activeBoat ? 18 : 55;
   const charterCost = activeBoat ? 15 : 85;
@@ -247,7 +250,7 @@ export const RegionCrossingSheet: React.FC<RegionCrossingSheetProps> = ({
             type="button"
             onClick={() => setTab('cross')}
             className={`pb-1.5 font-semibold whitespace-nowrap ${
-              tab === 'cross' ? 'border-b-2 border-[#d8d4c8] text-[#ecebe4]' : 'text-[#9896a3] hover:text-[#ecebe4]'
+              effectiveTab === 'cross' ? 'border-b-2 border-[#d8d4c8] text-[#ecebe4]' : 'text-[#9896a3] hover:text-[#ecebe4]'
             }`}
           >
             Crossing
@@ -256,24 +259,26 @@ export const RegionCrossingSheet: React.FC<RegionCrossingSheetProps> = ({
             type="button"
             onClick={() => setTab('cargo')}
             className={`pb-1.5 font-semibold tabular-nums whitespace-nowrap ${
-              tab === 'cargo' ? 'border-b-2 border-[#d6a754] text-[#ecebe4]' : 'text-[#9896a3] hover:text-[#ecebe4]'
+              effectiveTab === 'cargo' ? 'border-b-2 border-[#d6a754] text-[#ecebe4]' : 'text-[#9896a3] hover:text-[#ecebe4]'
             }`}
           >
             Cargo ({cargoUsed}/{cargoCap})
           </button>
-          <button
-            type="button"
-            onClick={() => setTab('boats')}
-            className={`pb-1.5 font-semibold tabular-nums whitespace-nowrap ${
-              tab === 'boats' ? 'border-b-2 border-[#6fa2d4] text-[#ecebe4]' : 'text-[#9896a3] hover:text-[#ecebe4]'
-            }`}
-          >
-            Boats ({(state.player.boats ?? []).length})
-          </button>
+          {hasWater && (
+            <button
+              type="button"
+              onClick={() => setTab('boats')}
+              className={`pb-1.5 font-semibold tabular-nums whitespace-nowrap ${
+                effectiveTab === 'boats' ? 'border-b-2 border-[#6fa2d4] text-[#ecebe4]' : 'text-[#9896a3] hover:text-[#ecebe4]'
+              }`}
+            >
+              Boats ({(state.player.boats ?? []).length})
+            </button>
+          )}
         </div>
       )}
 
-      {tab === 'cross' && (
+      {effectiveTab === 'cross' && (
         <>
           <p className="mt-2 text-[11px] leading-snug text-[#c4c1b8]">
             {target.vibe}
@@ -283,7 +288,9 @@ export const RegionCrossingSheet: React.FC<RegionCrossingSheetProps> = ({
           {state.player.wantedFugitive && !isWater && (
             <div className="mt-2 flex items-center gap-1.5 border border-[#b23a3a]/60 bg-[#211313] px-2.5 py-1.5 text-[10px] text-[#f0a3a3]">
               <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
-              Active warrant follows you across borders. Private boat cuts checkpoint risk.
+              {hasWater
+                ? 'Active warrant follows you across borders. Private boat cuts checkpoint risk.'
+                : 'Active warrant follows you across borders. Backroad routes cut checkpoint risk.'}
             </div>
           )}
 
@@ -356,10 +363,17 @@ export const RegionCrossingSheet: React.FC<RegionCrossingSheetProps> = ({
                   type="button"
                   disabled={!opt.available}
                   onClick={() => onTravel(targetKey, opt.method)}
-                  className="flex items-center justify-between gap-2 border border-[#262632] bg-[#0a0a0c] px-2.5 py-2 text-left hover:border-[#d8d4c8] disabled:opacity-40"
+                  className={`flex items-center justify-between gap-2 border px-2.5 py-2 text-left disabled:opacity-40 ${
+                    opt.method === 'rail'
+                      ? 'border-[#3a4e42] bg-[#0e1411] hover:border-[#4fb477]'
+                      : 'border-[#262632] bg-[#0a0a0c] hover:border-[#d8d4c8]'
+                  }`}
                 >
                   <div className="min-w-0">
-                    <div className="text-[11px] font-semibold text-[#ecebe4]">{opt.label}</div>
+                    <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#ecebe4]">
+                      {opt.method === 'rail' && <TrainFront className="h-3 w-3 shrink-0 text-[#4fb477]" />}
+                      <span className="truncate">{opt.label}</span>
+                    </div>
                     <div className="truncate text-[10px] text-[#9896a3]">
                       {opt.reason ? opt.reason : opt.note}
                     </div>
@@ -379,7 +393,7 @@ export const RegionCrossingSheet: React.FC<RegionCrossingSheetProps> = ({
         </>
       )}
 
-      {tab === 'cargo' && onBuyCargo && onSellCargo && (
+      {effectiveTab === 'cargo' && onBuyCargo && onSellCargo && (
         <div className="mt-2.5 max-h-[270px] space-y-1.5 overflow-y-auto pr-1">
           <div className="flex items-center justify-between text-[10px] text-[#9896a3] tabular-nums">
             <span className="flex items-center gap-1">
@@ -442,7 +456,7 @@ export const RegionCrossingSheet: React.FC<RegionCrossingSheetProps> = ({
         </div>
       )}
 
-      {tab === 'boats' && onBuyBoat && (
+      {effectiveTab === 'boats' && hasWater && onBuyBoat && (
         <div className="mt-2.5 max-h-[270px] space-y-2 overflow-y-auto pr-1">
           {(state.player.boats ?? []).length > 0 && (
             <div className="space-y-1">

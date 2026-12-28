@@ -3,11 +3,16 @@ import { GRID_SIZE } from './data';
 import { generateRealisticCityName, loadCustomPacks, resolveNamePool } from './customPacks';
 import type {
   CityBiome,
+  CityRailLine,
   District,
   GameState,
   GangId,
   PoiRecord,
   PoiType,
+  RailCorridorShape,
+  RailEdge,
+  RailStopRef,
+  RailWaypoint,
   RoadRecord,
   RoadType,
   Tile,
@@ -20,11 +25,22 @@ export type GeographyArchetype =
   | 'diagonal_river'
   | 'coastal_bay'
   | 'split_confluence'
-  | 'central_lake';
+  | 'central_lake'
+  | 'inland_corridor';
 
 export interface GenerateCityOptions {
   biome?: CityBiome;
   settlementKind?: 'city' | 'town';
+  forceDry?: boolean;
+  preferredGeography?: GeographyArchetype;
+  /** true = force rail on, false = force rail off, null/undefined = roll naturally */
+  forceRail?: boolean | null;
+  /** Optional hint from adjacent sector(s) so rail lines align across the 3x3 seam. */
+  edgeRailHint?: {
+    axis: 'row' | 'col';
+    index: number;
+    preferredEdges?: Partial<Record<RailEdge, number>>;
+  } | null;
   neighborWaterEdges?: {
     n?: boolean;
     s?: boolean;
@@ -47,6 +63,7 @@ export interface GeneratedCity {
   geographyLabel: string;
   biome: CityBiome;
   waterName: string;
+  railLine?: CityRailLine | null;
   tiles: Tile[];
   districts: District[];
   pois: PoiRecord[];
@@ -61,6 +78,7 @@ const GEOGRAPHY_LABELS: Record<GeographyArchetype, string> = {
   coastal_bay: 'Coastal Harbor',
   split_confluence: 'Twin Fork Confluence',
   central_lake: 'Basin Lagoon',
+  inland_corridor: 'Inland Corridor',
 };
 
 /* ============================================================================
@@ -297,9 +315,9 @@ export function getFallbackHomeTileId(state: GameState): string {
   const homeLandmark = state.tiles.find((t) => t.landmark === 'home' || t.poiType === 'home');
   if (homeLandmark) return homeLandmark.id;
   const residential = state.tiles.find(
-    (t) => t.isWalkable && !t.isRoad && !t.isWater && (t.zoneType === 'projects' || t.zoneType === 'hood')
+    (t) => t.isWalkable && !t.isRoad && !t.isWater && !t.rail && (t.zoneType === 'projects' || t.zoneType === 'hood')
   );
-  return residential?.id ?? state.tiles.find((t) => t.isWalkable && !t.isWater)?.id ?? '1,1';
+  return residential?.id ?? state.tiles.find((t) => t.isWalkable && !t.isWater && !t.rail)?.id ?? '1,1';
 }
 
 export function getPoiTile(state: GameState, poiType: PoiType): Tile | undefined {
@@ -455,7 +473,8 @@ const POI_ASSET_MAP: Record<PoiType, { assetKey: string; label: string; height: 
   bar: { assetKey: 'poi_bar_lounge', label: 'Midnight Lounge & Bar', height: 16, price: 21000, rent: 980, owner: null, isIndoor: true },
   gas_station: { assetKey: 'poi_gas_station', label: 'Metro Gas & Mini-Mart', height: 11, price: 17500, rent: 820, owner: null, isIndoor: true },
   strip_mall: { assetKey: 'poi_strip_mall', label: 'Avenue Strip Mall', height: 14, price: 28000, rent: 1320, owner: null, isIndoor: true },
-  transit_hub: { assetKey: 'poi_transit_hub', label: 'Metro Rail Transit Hub', height: 18, price: 0, rent: 0, owner: 'city', isIndoor: true },
+  transit_hub: { assetKey: 'poi_transit_hub', label: 'Central Train Station', height: 14, price: 0, rent: 0, owner: 'city', isIndoor: true },
+  rail_stop: { assetKey: 'poi_rail_stop', label: 'Rail Platform Stop', height: 9, price: 0, rent: 0, owner: 'city', isIndoor: false },
   clinic: { assetKey: 'poi_clinic_medical', label: 'Mercy Clinic & DNA Lab', height: 20, price: 0, rent: 0, owner: 'city', isIndoor: true },
   courthouse: { assetKey: 'poi_courthouse', label: 'County Courthouse', height: 34, price: 0, rent: 0, owner: 'city', isIndoor: true },
   precinct: { assetKey: 'poi_precinct_pd', label: 'Central Police Precinct', height: 28, price: 0, rent: 0, owner: 'city', isIndoor: true },
@@ -487,6 +506,27 @@ const ARCHETYPES: GeographyArchetype[] = [
   'coastal_bay',
   'split_confluence',
   'central_lake',
+  'inland_corridor',
+];
+
+const RAIL_LINE_NAMES_FREIGHT = [
+  'Ironbelt Freight',
+  'Central Haul',
+  'Crossline Spur',
+  'Prairie Freight',
+  'Midwest Belt',
+  'Heartland Rail',
+  'High Plains Line',
+  'Valley Spur',
+];
+
+const RAIL_LINE_NAMES_COMMUTER = [
+  'Metro Express',
+  'Crosstown Line',
+  'Transit Corridor',
+  'Union Commuter',
+  'City Link',
+  'North-South Rail',
 ];
 
 function carveWaterGeography(
@@ -497,14 +537,17 @@ function carveWaterGeography(
   waterKind: Array<'river' | 'lake' | 'pond' | null>,
   elevation: Float32Array,
   neighborWaterEdges?: { n?: boolean; s?: boolean; e?: boolean; w?: boolean },
-  edgeWaterProfiles?: { n?: string; s?: string; e?: string; w?: string }
+  edgeWaterProfiles?: { n?: string; s?: string; e?: string; w?: string },
+  options?: { forceDry?: boolean; preferredGeography?: GeographyArchetype }
 ): {
   archetype: GeographyArchetype;
   bayCol: number;
   bayRow: number;
 } {
   const idxOf = (c: number, r: number) => r * N + c;
-  const archetype = pick(ARCHETYPES, rng);
+  const archetype: GeographyArchetype = options?.forceDry
+    ? 'inland_corridor'
+    : options?.preferredGeography ?? pick(ARCHETYPES, rng);
   const phase1 = rng() * Math.PI * 2;
   const phase2 = rng() * Math.PI * 2;
   const amp = 1.6 + rng() * 2.1;
@@ -523,7 +566,13 @@ function carveWaterGeography(
     }
   }
 
-  if (archetype === 'horizontal_river') {
+  if (options?.forceDry) {
+    return { archetype: 'inland_corridor', bayCol, bayRow };
+  }
+
+  if (archetype === 'inland_corridor') {
+    // Dry core grid: skip interior rivers/lakes (seam edges below still apply only if watered neighbor exists)
+  } else if (archetype === 'horizontal_river') {
     const baseRow = N * (0.28 + rng() * 0.44);
     const slope = (rng() - 0.5) * 0.38;
     const hasBay = rng() < 0.75;
@@ -975,16 +1024,18 @@ export function generateProceduralCity(
     isWater,
     waterKind,
     elevation,
-    options?.neighborWaterEdges,
-    options?.edgeWaterProfiles
+    options?.forceDry ? undefined : options?.neighborWaterEdges,
+    options?.forceDry ? undefined : options?.edgeWaterProfiles,
+    { forceDry: options?.forceDry, preferredGeography: options?.preferredGeography }
   );
+  const isDryCity = Boolean(options?.forceDry || archetype === 'inland_corridor');
 
   const riverPool = resolveNamePool(WATER_NAMES_RIVER, customCityPools.waterNames, customCityPools.mode);
   const bayPool = resolveNamePool(WATER_NAMES_BAY, customCityPools.waterNames, customCityPools.mode);
   const pondPool = resolveNamePool(WATER_NAMES_POND, customCityPools.waterNames, customCityPools.mode);
-  const riverName = pick(riverPool, rng);
-  const bayName = pick(bayPool, rng);
-  const pondName = pick(pondPool, rng);
+  const riverName = isDryCity ? '' : pick(riverPool, rng);
+  const bayName = isDryCity ? '' : pick(bayPool, rng);
+  const pondName = isDryCity ? '' : pick(pondPool, rng);
 
   // Collect all dry land tiles for randomized seeding
   const landCoords: Array<[number, number]> = [];
@@ -1225,41 +1276,46 @@ export function generateProceduralCity(
     }
   }
 
-  // Waterfront / Docks auto-placement along land-water edges
-  for (let r = 0; r < N; r++) {
-    for (let c = 0; c < N; c++) {
-      const i = idxOf(c, r);
-      if (isWater[i]) continue;
-      const touchesWater =
-        (c > 0 && isWater[idxOf(c - 1, r)]) ||
-        (c < N - 1 && isWater[idxOf(c + 1, r)]) ||
-        (r > 0 && isWater[idxOf(c, r - 1)]) ||
-        (r < N - 1 && isWater[idxOf(c, r + 1)]);
-      if (!touchesWater) continue;
-      const z = zoneGrid[i];
-      if (z === 'industrial' || z === 'commercial' || z === 'hood' || z === 'projects') {
-        districtIdx[i] = waterfrontDistrictIndex;
-        zoneGrid[i] = 'waterfront';
+  // Waterfront / Docks auto-placement along land-water edges (skip on pure dry cities)
+  const hasAnyWaterTile = isWater.some((v) => v === 1);
+  if (hasAnyWaterTile && !isDryCity) {
+    for (let r = 0; r < N; r++) {
+      for (let c = 0; c < N; c++) {
+        const i = idxOf(c, r);
+        if (isWater[i]) continue;
+        const touchesWater =
+          (c > 0 && isWater[idxOf(c - 1, r)]) ||
+          (c < N - 1 && isWater[idxOf(c + 1, r)]) ||
+          (r > 0 && isWater[idxOf(c, r - 1)]) ||
+          (r < N - 1 && isWater[idxOf(c, r + 1)]);
+        if (!touchesWater) continue;
+        const z = zoneGrid[i];
+        if (z === 'industrial' || z === 'commercial' || z === 'hood' || z === 'projects') {
+          districtIdx[i] = waterfrontDistrictIndex;
+          zoneGrid[i] = 'waterfront';
+        }
+      }
+    }
+
+    for (let r = 0; r < N; r++) {
+      for (let c = 0; c < N; c++) {
+        const i = idxOf(c, r);
+        if (isWater[i]) {
+          zoneGrid[i] = 'waterfront';
+          districtIdx[i] = waterfrontDistrictIndex;
+        }
       }
     }
   }
 
-  for (let r = 0; r < N; r++) {
-    for (let c = 0; c < N; c++) {
-      const i = idxOf(c, r);
-      if (isWater[i]) {
-        zoneGrid[i] = 'waterfront';
-        districtIdx[i] = waterfrontDistrictIndex;
-      }
-    }
-  }
-
-  // Scenic pond inside a park district
-  let pondPlaced = false;
+  // Scenic pond inside a park district (skip on dry inland cities)
+  let pondPlaced = isDryCity;
   const parkTiles: Array<[number, number]> = [];
-  for (let r = 2; r < N - 2; r++) {
-    for (let c = 2; c < N - 2; c++) {
-      if (!isWater[idxOf(c, r)] && zoneGrid[idxOf(c, r)] === 'park') parkTiles.push([c, r]);
+  if (!isDryCity) {
+    for (let r = 2; r < N - 2; r++) {
+      for (let c = 2; c < N - 2; c++) {
+        if (!isWater[idxOf(c, r)] && zoneGrid[idxOf(c, r)] === 'park') parkTiles.push([c, r]);
+      }
     }
   }
   for (const [c, r] of shuffle(parkTiles, rng)) {
@@ -1470,6 +1526,50 @@ export function generateProceduralCity(
     }
   }
 
+  /* ---------------- PASS 3.5: PRE-LOT PROCEDURAL RAIL RIGHT-OF-WAY ---------------- */
+  const preSettlementKind = options?.settlementKind ?? 'city';
+  const railPlan = planRailCorridor(
+    N,
+    rng,
+    (c, r) => {
+      const i = idxOf(c, r);
+      const rt = roadGrid[i];
+      return {
+        isWater: Boolean(isWater[i]),
+        isRoad: Boolean(rt && rt !== 'alley' && rt !== 'footpath'),
+        roadType: rt,
+        zone: zoneGrid[i],
+        isProtected: false,
+      };
+    },
+    {
+      archetype,
+      settlementKind: preSettlementKind,
+      forceRail: options?.forceRail ?? null,
+      edgeRailHint: options?.edgeRailHint ?? null,
+      districtNameAt: (c, r) => allDistrictDefs[districtIdx[idxOf(c, r)]]?.name ?? 'District',
+    }
+  );
+
+  const railWaypointGrid: Array<RailWaypoint | null> = new Array(N * N).fill(null);
+  const railStopGrid: Array<{ poi: 'transit_hub' | 'rail_stop'; facing: RailEdge; label: string } | null> = new Array(N * N).fill(null);
+  if (railPlan) {
+    for (const wp of railPlan.waypoints) {
+      const i = idxOf(wp.col, wp.row);
+      railWaypointGrid[i] = wp;
+      if (roadGrid[i] === 'alley' || roadGrid[i] === 'footpath') {
+        roadGrid[i] = null;
+      }
+    }
+    for (const st of railPlan.stations) {
+      const i = idxOf(st.col, st.row);
+      railStopGrid[i] = { poi: st.isMain ? 'transit_hub' : 'rail_stop', facing: st.facing, label: st.label };
+      if (roadGrid[i] === 'alley' || roadGrid[i] === 'footpath') {
+        roadGrid[i] = null;
+      }
+    }
+  }
+
   /* ---------------- PASS 4: LOT SUBDIVISION & POI PLACEMENT ---------------- */
   const lotIdGrid: Array<string | undefined> = new Array(N * N).fill(undefined);
   const lotWGrid = new Uint8Array(N * N).fill(1);
@@ -1484,7 +1584,7 @@ export function generateProceduralCity(
   for (let r = 0; r < N; r++) {
     for (let c = 0; c < N; c++) {
       const i = idxOf(c, r);
-      if (isWater[i] || roadGrid[i] || lotIdGrid[i]) continue;
+      if (isWater[i] || roadGrid[i] || railWaypointGrid[i] || railStopGrid[i] || lotIdGrid[i]) continue;
       const z = zoneGrid[i];
       const canMulti =
         z === 'downtown' || z === 'industrial' || z === 'projects' || z === 'commercial' || z === 'park';
@@ -1499,6 +1599,12 @@ export function generateProceduralCity(
         !roadGrid[idxOf(c + 1, r)] &&
         !roadGrid[idxOf(c, r + 1)] &&
         !roadGrid[idxOf(c + 1, r + 1)] &&
+        !railWaypointGrid[idxOf(c + 1, r)] &&
+        !railWaypointGrid[idxOf(c, r + 1)] &&
+        !railWaypointGrid[idxOf(c + 1, r + 1)] &&
+        !railStopGrid[idxOf(c + 1, r)] &&
+        !railStopGrid[idxOf(c, r + 1)] &&
+        !railStopGrid[idxOf(c + 1, r + 1)] &&
         !lotIdGrid[idxOf(c + 1, r)] &&
         !lotIdGrid[idxOf(c, r + 1)] &&
         !lotIdGrid[idxOf(c + 1, r + 1)] &&
@@ -1523,6 +1629,8 @@ export function generateProceduralCity(
         c + 1 < N &&
         !isWater[idxOf(c + 1, r)] &&
         !roadGrid[idxOf(c + 1, r)] &&
+        !railWaypointGrid[idxOf(c + 1, r)] &&
+        !railStopGrid[idxOf(c + 1, r)] &&
         !lotIdGrid[idxOf(c + 1, r)] &&
         zoneGrid[idxOf(c + 1, r)] === z &&
         hash2d(lot2x1Seed, c, r) < lot2x1Chance;
@@ -1545,6 +1653,8 @@ export function generateProceduralCity(
         r + 1 < N &&
         !isWater[idxOf(c, r + 1)] &&
         !roadGrid[idxOf(c, r + 1)] &&
+        !railWaypointGrid[idxOf(c, r + 1)] &&
+        !railStopGrid[idxOf(c, r + 1)] &&
         !lotIdGrid[idxOf(c, r + 1)] &&
         zoneGrid[idxOf(c, r + 1)] === z &&
         hash2d(lot1x2Seed, c, r) < lot1x2Chance;
@@ -1572,6 +1682,16 @@ export function generateProceduralCity(
 
   // POI placement onto road-adjacent lots matching zone preferences
   const poiGrid: Array<PoiType | null> = new Array(N * N).fill(null);
+  const railStopFacingGrid: Array<RailEdge | undefined> = new Array(N * N).fill(undefined);
+  const railStopLabelGrid: Array<string | undefined> = new Array(N * N).fill(undefined);
+  for (let i = 0; i < N * N; i++) {
+    const st = railStopGrid[i];
+    if (st) {
+      poiGrid[i] = st.poi;
+      railStopFacingGrid[i] = st.facing;
+      railStopLabelGrid[i] = st.label;
+    }
+  }
 
   const hasAdjacentRoad = (c: number, r: number) =>
     (c > 0 && Boolean(roadGrid[idxOf(c - 1, r)])) ||
@@ -1585,7 +1705,7 @@ export function generateProceduralCity(
       for (let r = 0; r < N; r++) {
         for (let c = 0; c < N; c++) {
           const i = idxOf(c, r);
-          if (isWater[i] || roadGrid[i] || poiGrid[i]) continue;
+          if (isWater[i] || roadGrid[i] || railWaypointGrid[i] || railStopGrid[i] || poiGrid[i]) continue;
           if (!zones.includes(zoneGrid[i])) continue;
           if (reqRoad && !hasAdjacentRoad(c, r)) continue;
           list.push(i);
@@ -1604,7 +1724,19 @@ export function generateProceduralCity(
       ['commercial', 'hood', 'projects', 'downtown', 'industrial', 'suburbs', 'park', 'waterfront'],
       false
     );
-    return fallback.length > 0 ? pick(fallback, rng) : idxOf(startLand[0], startLand[1]);
+    if (fallback.length > 0) return pick(fallback, rng);
+    const anyLand = tilesIdxFallback();
+    return anyLand >= 0 ? anyLand : idxOf(startLand[0], startLand[1]);
+  };
+
+  const tilesIdxFallback = (): number => {
+    for (let r = 0; r < N; r++) {
+      for (let c = 0; c < N; c++) {
+        const i = idxOf(c, r);
+        if (!isWater[i] && !railWaypointGrid[i] && !railStopGrid[i] && !poiGrid[i]) return i;
+      }
+    }
+    return -1;
   };
 
   const poiSchedule: Array<{ poi: PoiType; zones: ZoneType[] }> = [
@@ -1630,7 +1762,6 @@ export function generateProceduralCity(
     { poi: 'bank', zones: ['downtown'] },
     { poi: 'courthouse', zones: ['downtown'] },
     { poi: 'studio', zones: ['downtown', 'commercial'] },
-    { poi: 'transit_hub', zones: ['downtown', 'commercial'] },
     { poi: 'mansion', zones: ['suburbs'] },
     { poi: 'park', zones: ['park', 'suburbs'] },
     // Secondary district flavor POIs
@@ -1661,11 +1792,13 @@ export function generateProceduralCity(
     'park',
     'court',
     'mansion',
+    'transit_hub',
+    'rail_stop',
   ]);
 
   const isEligibleForGangTurf = (c: number, r: number): boolean => {
     const i = idxOf(c, r);
-    if (isWater[i] || roadGrid[i]) return false;
+    if (isWater[i] || roadGrid[i] || railWaypointGrid[i] || railStopGrid[i]) return false;
     const poi = poiGrid[i];
     if (poi && PROTECTED_POIS.has(poi)) return false;
     const z = zoneGrid[i];
@@ -1853,16 +1986,23 @@ export function generateProceduralCity(
         const meta = POI_ASSET_MAP[poi];
         assetKey = meta.assetKey;
         const shortDist = dDef.name.split(' ')[0];
+        const stopCustomLabel = railStopLabelGrid[i];
         label =
-          poi === 'home'
-            ? homeAptLabel
-            : poi === 'diner'
-              ? `${shortDist} Diner`
-              : poi === 'park'
-                ? `${shortDist} Park`
-                : poi === 'court'
-                  ? `${shortDist} Court`
-                  : meta.label;
+          stopCustomLabel
+            ? stopCustomLabel
+            : poi === 'home'
+              ? homeAptLabel
+              : poi === 'diner'
+                ? `${shortDist} Diner`
+                : poi === 'park'
+                  ? `${shortDist} Park`
+                  : poi === 'court'
+                    ? `${shortDist} Court`
+                    : poi === 'transit_hub'
+                      ? `${shortDist} Station`
+                      : poi === 'rail_stop'
+                        ? `${shortDist} Stop`
+                        : meta.label;
         height = meta.height;
         price = meta.price;
         rent = meta.rent;
@@ -2007,6 +2147,25 @@ export function generateProceduralCity(
         if (!owner && gangId) owner = gangId;
       }
 
+      const wp = railWaypointGrid[i];
+      const stopFacing = railStopFacingGrid[i];
+      const railAxisVal: 'row' | 'col' | undefined = wp
+        ? (wp.entry === 'w' || wp.entry === 'e') && (wp.exit === 'w' || wp.exit === 'e')
+          ? 'row'
+          : (wp.entry === 'n' || wp.entry === 's') && (wp.exit === 'n' || wp.exit === 's')
+            ? 'col'
+            : wp.entry === 'w' || wp.entry === 'e'
+              ? 'row'
+              : 'col'
+        : undefined;
+      const isRailTile = Boolean(wp);
+      const isRailTrestle = Boolean(wp && water && !bridgeOverWater);
+      const isRailCrossing = Boolean(wp && isRoad && !bridgeOverWater);
+      if (wp) {
+        wp.trestle = isRailTrestle;
+        wp.crossing = isRailCrossing;
+      }
+
       tiles.push({
         id,
         col: c,
@@ -2018,33 +2177,48 @@ export function generateProceduralCity(
         roadType,
         bridgeOverWater,
         isWater: water,
-        isWalkable,
-        isIndoor,
-        footTraffic,
-        visibility,
+        ...(isRailTile
+          ? {
+              rail: true,
+              railAxis: railAxisVal,
+              railEntry: wp!.entry,
+              railExit: wp!.exit,
+              ...(wp!.portal ? { railPortal: wp!.portal } : {}),
+              ...(isRailCrossing ? { railCrossing: true } : {}),
+              ...(isRailTrestle ? { railTrestle: true } : {}),
+            }
+          : {}),
+        ...(stopFacing ? { railStopFacing: stopFacing } : {}),
+        isWalkable: isRailTile && !water ? true : isWalkable,
+        isIndoor: isRailTile ? false : isIndoor,
+        footTraffic: poi === 'transit_hub' ? 84 : poi === 'rail_stop' ? 68 : footTraffic,
+        visibility: isRailTile && !isRoad ? 76 : visibility,
         heatLevel: heat,
-        turfOwnerId: gangId,
+        turfOwnerId: isRailTile || stopFacing ? null : gangId,
         poiType: poi,
         landmark: poi,
-        assetKey,
-        propKeys: propKeys.length > 0 ? propKeys : undefined,
+        assetKey: isRailTile && !isRoad && !water ? 'env_park_lot' : assetKey,
+        propKeys: isRailTile || stopFacing ? undefined : propKeys.length > 0 ? propKeys : undefined,
         rotation: ((c + r) % 4) as 0 | 1 | 2 | 3,
-        lotId: lotIdGrid[i],
-        lotWidth: lotWGrid[i],
-        lotHeight: lotHGrid[i],
-        isLotAnchor: Boolean(lotAnchorGrid[i]),
+        lotId: isRailTile ? undefined : lotIdGrid[i],
+        lotWidth: isRailTile ? 1 : lotWGrid[i],
+        lotHeight: isRailTile ? 1 : lotHGrid[i],
+        isLotAnchor: isRailTile ? true : Boolean(lotAnchorGrid[i]),
         elevation: Number(elevation[i].toFixed(2)),
-        label,
-        owner,
-        gangId,
-        price,
-        rent,
+        label:
+          isRailTile && !isRoad && !water && railPlan
+            ? `${railPlan.railLine.name ?? 'Rail'} Track`
+            : label,
+        owner: isRailTile ? 'city' : owner,
+        gangId: isRailTile || stopFacing ? null : gangId,
+        price: isRailTile ? 0 : price,
+        rent: isRailTile ? 0 : rent,
         heat,
         rep,
-        height,
+        height: isRailTile ? 0 : height,
         upgradeLevel: 0,
         isFront: false,
-        hasGraffiti: Boolean(gangId && rng() < 0.65),
+        hasGraffiti: isRailTile || stopFacing ? false : Boolean(gangId && rng() < 0.65),
         isHome: id === homeTileId,
         variant: Math.floor(rng() * 4),
       });
@@ -2111,6 +2285,32 @@ export function generateProceduralCity(
     settlementKind,
   });
 
+  // Sync final rail crossing & trestle metadata after biome/town shaping
+  let railLine: CityRailLine | null = railPlan ? railPlan.railLine : null;
+  if (railLine && railLine.waypoints) {
+    const byCoord = new Map<string, Tile>();
+    for (const t of tiles) byCoord.set(`${t.col},${t.row}`, t);
+    for (const wp of railLine.waypoints) {
+      const t = byCoord.get(`${wp.col},${wp.row}`);
+      if (!t) continue;
+      wp.trestle = Boolean(t.isWater && !t.bridgeOverWater);
+      wp.crossing = Boolean(t.isRoad && !t.bridgeOverWater);
+      if (wp.trestle) {
+        t.railTrestle = true;
+        delete t.railCrossing;
+      } else if (wp.crossing) {
+        t.railCrossing = true;
+        delete t.railTrestle;
+      } else {
+        delete t.railCrossing;
+        delete t.railTrestle;
+        if (!t.poiType && !t.isHome) {
+          t.label = `${railLine.name ?? 'Rail'} Track`;
+        }
+      }
+    }
+  }
+
   const finalRoads: RoadRecord[] = tiles
     .filter((t) => t.isRoad && t.roadType)
     .map((t) => ({
@@ -2133,13 +2333,629 @@ export function generateProceduralCity(
     geographyType: archetype,
     geographyLabel: GEOGRAPHY_LABELS[archetype],
     biome: resolvedBiome,
-    waterName: archetype === 'coastal_bay' || archetype === 'central_lake' ? bayName : riverName,
+    waterName: isDryCity ? '' : archetype === 'coastal_bay' || archetype === 'central_lake' ? bayName : riverName,
+    railLine,
     tiles,
     districts,
     pois: finalPois,
     roads: finalRoads,
     homeTileId,
   };
+}
+
+interface RailCellQuery {
+  isWater: boolean;
+  isRoad: boolean;
+  roadType: RoadType | null;
+  zone: ZoneType;
+  isProtected: boolean;
+}
+
+interface RailStationPlacement {
+  col: number;
+  row: number;
+  facing: RailEdge;
+  isMain: boolean;
+  label: string;
+  sPos: number;
+}
+
+interface PlannedRailResult {
+  railLine: CityRailLine;
+  waypoints: RailWaypoint[];
+  stations: RailStationPlacement[];
+}
+
+function oppositeEdge(e: RailEdge): RailEdge {
+  if (e === 'w') return 'e';
+  if (e === 'e') return 'w';
+  if (e === 'n') return 's';
+  return 'n';
+}
+
+function edgeBetween(fromCol: number, fromRow: number, toCol: number, toRow: number): RailEdge {
+  if (toCol > fromCol) return 'e';
+  if (toCol < fromCol) return 'w';
+  if (toRow > fromRow) return 's';
+  return 'n';
+}
+
+function borderEdgeForCell(c: number, r: number, N: number, fallback: RailEdge): RailEdge {
+  if (c === 0) return 'w';
+  if (c === N - 1) return 'e';
+  if (r === 0) return 'n';
+  if (r === N - 1) return 's';
+  return fallback;
+}
+
+/**
+ * Shared corridor planner supporting straight, L-bend, and S-curve rail lines,
+ * trackside Main Station + Platform Stops, and zero parallel road/corner overlap.
+ */
+function planRailCorridor(
+  N: number,
+  rng: () => number,
+  queryCell: (c: number, r: number) => RailCellQuery | null,
+  opts: {
+    archetype: GeographyArchetype;
+    settlementKind: 'city' | 'town';
+    forceRail?: boolean | null;
+    edgeRailHint?: {
+      axis: 'row' | 'col';
+      index: number;
+      preferredEdges?: Partial<Record<RailEdge, number>>;
+    } | null;
+    districtNameAt?: (c: number, r: number) => string;
+  }
+): PlannedRailResult | null {
+  let shouldHaveRail: boolean;
+  if (opts.forceRail === true) {
+    shouldHaveRail = true;
+  } else if (opts.forceRail === false) {
+    shouldHaveRail = false;
+  } else {
+    let prob =
+      opts.archetype === 'inland_corridor'
+        ? opts.settlementKind === 'city'
+          ? 0.9
+          : 0.55
+        : opts.settlementKind === 'city'
+          ? 0.74
+          : 0.4;
+    if (opts.edgeRailHint) {
+      prob = Math.max(prob, 0.85);
+    }
+    shouldHaveRail = rng() < prob;
+  }
+
+  if (!shouldHaveRail) return null;
+
+  interface CandidatePath {
+    shape: RailCorridorShape;
+    cells: Array<[number, number]>;
+    entryEdge: RailEdge;
+    entryCoord: number;
+    exitEdge: RailEdge;
+    exitCoord: number;
+  }
+
+  const candidates: CandidatePath[] = [];
+
+  // 1) Straight corridors (W->E and N->S)
+  for (let idx = 3; idx <= N - 4; idx++) {
+    const hCells: Array<[number, number]> = [];
+    const vCells: Array<[number, number]> = [];
+    for (let k = 0; k < N; k++) {
+      hCells.push([k, idx]);
+      vCells.push([idx, k]);
+    }
+    candidates.push({ shape: 'straight', cells: hCells, entryEdge: 'w', entryCoord: idx, exitEdge: 'e', exitCoord: idx });
+    candidates.push({ shape: 'straight', cells: vCells, entryEdge: 'n', entryCoord: idx, exitEdge: 's', exitCoord: idx });
+  }
+
+  // 2) L-bend corridors (entering one edge, turning 90 deg at (tc, tr) onto perpendicular edge)
+  const stepMin = 5;
+  const stepMax = N - 6;
+  for (let tc = stepMin; tc <= stepMax; tc += 2) {
+    for (let tr = stepMin; tr <= stepMax; tr += 2) {
+      // W -> S
+      {
+        const cells: Array<[number, number]> = [];
+        for (let c = 0; c <= tc; c++) cells.push([c, tr]);
+        for (let r = tr + 1; r < N; r++) cells.push([tc, r]);
+        candidates.push({ shape: 'l_bend', cells, entryEdge: 'w', entryCoord: tr, exitEdge: 's', exitCoord: tc });
+      }
+      // W -> N
+      {
+        const cells: Array<[number, number]> = [];
+        for (let c = 0; c <= tc; c++) cells.push([c, tr]);
+        for (let r = tr - 1; r >= 0; r--) cells.push([tc, r]);
+        candidates.push({ shape: 'l_bend', cells, entryEdge: 'w', entryCoord: tr, exitEdge: 'n', exitCoord: tc });
+      }
+      // N -> E
+      {
+        const cells: Array<[number, number]> = [];
+        for (let r = 0; r <= tr; r++) cells.push([tc, r]);
+        for (let c = tc + 1; c < N; c++) cells.push([c, tr]);
+        candidates.push({ shape: 'l_bend', cells, entryEdge: 'n', entryCoord: tc, exitEdge: 'e', exitCoord: tr });
+      }
+      // S -> E
+      {
+        const cells: Array<[number, number]> = [];
+        for (let r = N - 1; r >= tr; r--) cells.push([tc, r]);
+        for (let c = tc + 1; c < N; c++) cells.push([c, tr]);
+        candidates.push({ shape: 'l_bend', cells, entryEdge: 's', entryCoord: tc, exitEdge: 'e', exitCoord: tr });
+      }
+    }
+  }
+
+  // 3) S-curve corridors (entry edge -> bend 1 -> transverse jog -> bend 2 -> opposite edge)
+  const jogDeltas = [-6, -4, 4, 6];
+  for (let startCoord = 4; startCoord <= N - 5; startCoord += 2) {
+    for (const delta of jogDeltas) {
+      const endCoord = startCoord + delta;
+      if (endCoord < 3 || endCoord > N - 4) continue;
+      for (let pivot = 6; pivot <= N - 7; pivot += 3) {
+        // Horizontal S: W(startCoord) -> (pivot, startCoord) -> (pivot, endCoord) -> E(endCoord)
+        {
+          const cells: Array<[number, number]> = [];
+          for (let c = 0; c <= pivot; c++) cells.push([c, startCoord]);
+          const rStep = endCoord > startCoord ? 1 : -1;
+          for (let r = startCoord + rStep; r !== endCoord + rStep; r += rStep) cells.push([pivot, r]);
+          for (let c = pivot + 1; c < N; c++) cells.push([c, endCoord]);
+          candidates.push({ shape: 's_curve', cells, entryEdge: 'w', entryCoord: startCoord, exitEdge: 'e', exitCoord: endCoord });
+        }
+        // Vertical S: N(startCoord) -> (startCoord, pivot) -> (endCoord, pivot) -> S(endCoord)
+        {
+          const cells: Array<[number, number]> = [];
+          for (let r = 0; r <= pivot; r++) cells.push([startCoord, r]);
+          const cStep = endCoord > startCoord ? 1 : -1;
+          for (let c = startCoord + cStep; c !== endCoord + cStep; c += cStep) cells.push([c, pivot]);
+          for (let r = pivot + 1; r < N; r++) cells.push([endCoord, r]);
+          candidates.push({ shape: 's_curve', cells, entryEdge: 'n', entryCoord: startCoord, exitEdge: 's', exitCoord: endCoord });
+        }
+      }
+    }
+  }
+
+  interface ScoredCandidate extends CandidatePath {
+    score: number;
+    waypoints: RailWaypoint[];
+    industrialCount: number;
+    stationCands: Array<{ col: number; row: number; facing: RailEdge; sPos: number; score: number }>;
+  }
+
+  const scored: ScoredCandidate[] = [];
+
+  for (const cand of candidates) {
+    const M = cand.cells.length;
+    const pathSet = new Set(cand.cells.map(([c, r]) => `${c},${r}`));
+    const waypoints: RailWaypoint[] = [];
+    let valid = true;
+    let waterCount = 0;
+    let waterRun = 0;
+    let maxWaterRun = 0;
+    let crossingCount = 0;
+    let prevWasRoad = false;
+    let industrialCount = 0;
+    let score = 0;
+
+    for (let k = 0; k < M; k++) {
+      const [c, r] = cand.cells[k];
+      const cell = queryCell(c, r);
+      if (!cell || cell.isProtected) {
+        valid = false;
+        break;
+      }
+
+      const prev = k > 0 ? cand.cells[k - 1] : null;
+      const next = k < M - 1 ? cand.cells[k + 1] : null;
+      const exitEdge: RailEdge = next
+        ? edgeBetween(c, r, next[0], next[1])
+        : borderEdgeForCell(c, r, N, oppositeEdge(edgeBetween(prev![0], prev![1], c, r)));
+      const entryEdge: RailEdge = prev
+        ? edgeBetween(c, r, prev[0], prev[1])
+        : borderEdgeForCell(c, r, N, oppositeEdge(exitEdge));
+
+      if (entryEdge === exitEdge) {
+        valid = false;
+        break;
+      }
+      const isCurve = exitEdge !== oppositeEdge(entryEdge);
+
+      // Border portal cells must always rest on solid non-road ground
+      if ((k === 0 || k === M - 1) && (cell.isWater || cell.isRoad)) {
+        valid = false;
+        break;
+      }
+      // Curves cannot sit inside rivers or street intersections
+      if (isCurve && (cell.isWater || cell.isRoad)) {
+        valid = false;
+        break;
+      }
+
+      // Reject running along roads (only single-tile perpendicular road crossings allowed!)
+      if (cell.isRoad) {
+        if (prevWasRoad) {
+          valid = false;
+          break;
+        }
+        prevWasRoad = true;
+        crossingCount++;
+        if (crossingCount > 6) {
+          valid = false;
+          break;
+        }
+      } else {
+        prevWasRoad = false;
+      }
+
+      if (cell.isWater) {
+        waterCount++;
+        waterRun++;
+        if (waterRun > maxWaterRun) maxWaterRun = waterRun;
+        if (waterCount > 5 || maxWaterRun > 3) {
+          valid = false;
+          break;
+        }
+        if (opts.archetype === 'coastal_bay' && maxWaterRun >= 3) {
+          valid = false;
+          break;
+        }
+      } else {
+        waterRun = 0;
+      }
+
+      if (cell.zone === 'industrial' || cell.zone === 'waterfront') {
+        industrialCount++;
+        score += 3.5;
+      } else if (cell.zone === 'park' || cell.zone === 'meadow' || cell.zone === 'rural') {
+        score += 2.0;
+      } else if (cell.zone === 'commercial') {
+        score += 1.6;
+      } else if (cell.zone === 'downtown') {
+        score += 0.4;
+      } else if (cell.zone === 'suburbs') {
+        score -= 1.0;
+      }
+
+      waypoints.push({
+        col: c,
+        row: r,
+        entry: entryEdge,
+        exit: exitEdge,
+        curve: isCurve,
+        crossing: cell.isRoad,
+        trestle: cell.isWater,
+        ...(k === 0 ? { portal: 'start' as const } : k === M - 1 ? { portal: 'end' as const } : {}),
+      });
+    }
+
+    if (!valid) continue;
+
+    // Collect valid straight trackside station/platform candidates (never on curve/water/road/border)
+    const stationCands: ScoredCandidate['stationCands'] = [];
+    for (let k = 3; k <= M - 4; k++) {
+      const wp = waypoints[k];
+      if (wp.curve || wp.trestle || wp.crossing) continue;
+      // Also avoid putting a station platform right next to a curve so platforms hug straight track
+      if (waypoints[k - 1]?.curve || waypoints[k + 1]?.curve) continue;
+      const dirs: Array<[number, number, RailEdge]> =
+        wp.entry === 'w' || wp.entry === 'e'
+          ? [[0, -1, 's'], [0, 1, 'n']]
+          : [[-1, 0, 'e'], [1, 0, 'w']];
+      for (const [dc, dr, facing] of dirs) {
+        const sc = wp.col + dc;
+        const sr = wp.row + dr;
+        if (sc < 1 || sc >= N - 1 || sr < 1 || sr >= N - 1) continue;
+        if (pathSet.has(`${sc},${sr}`)) continue;
+        const adj = queryCell(sc, sr);
+        if (!adj || adj.isWater || adj.isRoad || adj.isProtected) continue;
+        // Prefer central commercial/downtown/hood spots with slight road accessibility nearby
+        const centerBonus = 1 - Math.abs(k / (M - 1) - 0.5) * 1.4;
+        const zScore =
+          adj.zone === 'commercial' || adj.zone === 'downtown'
+            ? 14
+            : adj.zone === 'hood' || adj.zone === 'industrial'
+              ? 10
+              : adj.zone === 'projects'
+                ? 7
+                : 3;
+        const nearRoad =
+          queryCell(sc + 1, sr)?.isRoad ||
+          queryCell(sc - 1, sr)?.isRoad ||
+          queryCell(sc, sr + 1)?.isRoad ||
+          queryCell(sc, sr - 1)?.isRoad;
+        const backSideBonus = facing === 's' || facing === 'e' ? 11 : 0;
+        stationCands.push({
+          col: sc,
+          row: sr,
+          facing,
+          sPos: k + 0.5,
+          score: zScore + centerBonus * 10 + (nearRoad ? 5 : 0) + backSideBonus,
+        });
+      }
+    }
+
+    if (stationCands.length === 0) continue;
+
+    score -= waterCount * 2.5;
+    score -= crossingCount * 1.4;
+    if (cand.entryCoord <= 2 || cand.entryCoord >= N - 3) score -= 8;
+    if (cand.exitCoord <= 2 || cand.exitCoord >= N - 3) score -= 8;
+
+    // Regional 3x3 seam alignment hint (exact edge alignment prioritized, plus axis fallback)
+    if (opts.edgeRailHint) {
+      const pref = opts.edgeRailHint.preferredEdges;
+      let edgeMatched = false;
+      if (pref) {
+        const entryTarget = pref[cand.entryEdge];
+        if (entryTarget !== undefined) {
+          const d = Math.abs(cand.entryCoord - entryTarget);
+          if (d === 0) score += 130;
+          else if (d <= 1) score += 68;
+          else if (d <= 2) score += 26;
+          edgeMatched = true;
+        }
+        const exitTarget = pref[cand.exitEdge];
+        if (exitTarget !== undefined) {
+          const d = Math.abs(cand.exitCoord - exitTarget);
+          if (d === 0) score += 130;
+          else if (d <= 1) score += 68;
+          else if (d <= 2) score += 26;
+          edgeMatched = true;
+        }
+      }
+      if (!edgeMatched) {
+        const hintAxis = opts.edgeRailHint.axis;
+        const candEntryAxis: 'row' | 'col' = cand.entryEdge === 'w' || cand.entryEdge === 'e' ? 'row' : 'col';
+        const candExitAxis: 'row' | 'col' = cand.exitEdge === 'w' || cand.exitEdge === 'e' ? 'row' : 'col';
+        if (candEntryAxis === hintAxis) {
+          const d = Math.abs(cand.entryCoord - opts.edgeRailHint.index);
+          if (d === 0) score += 85;
+          else if (d <= 1) score += 42;
+        } else if (candExitAxis === hintAxis) {
+          const d = Math.abs(cand.exitCoord - opts.edgeRailHint.index);
+          if (d === 0) score += 60;
+          else if (d <= 1) score += 28;
+        }
+      }
+    }
+
+    scored.push({
+      ...cand,
+      score,
+      waypoints,
+      industrialCount,
+      stationCands,
+    });
+  }
+
+  if (scored.length === 0) return null;
+
+  // Probabilistically choose shape variety: straight (~36%), l_bend (~34%), s_curve (~30%)
+  const shapeRoll = rng();
+  const preferredShape: RailCorridorShape =
+    shapeRoll < 0.36 ? 'straight' : shapeRoll < 0.70 ? 'l_bend' : 's_curve';
+  const shapePool = scored.filter((s) => s.shape === preferredShape);
+  const activePool = (shapePool.length > 0 ? shapePool : scored).sort((a, b) => b.score - a.score);
+  const topScore = activePool[0].score;
+  const topTier = activePool.filter((c) => c.score >= topScore - 7).slice(0, 6);
+  const chosen = topTier[Math.floor(rng() * topTier.length)] ?? activePool[0];
+
+  const isFreight =
+    opts.archetype === 'inland_corridor'
+      ? rng() < 0.72
+      : chosen.industrialCount >= 3
+        ? rng() < 0.72
+        : rng() < 0.54;
+  const kind: CityRailLine['kind'] = isFreight ? 'freight' : 'commuter';
+  const lineName = pick(isFreight ? RAIL_LINE_NAMES_FREIGHT : RAIL_LINE_NAMES_COMMUTER, rng);
+
+  // Pick Main Station + up to 2 spaced Platform Stops (cities)
+  const sortedStations = [...chosen.stationCands].sort((a, b) => b.score - a.score);
+  const mainSt = sortedStations[0];
+  const stations: RailStationPlacement[] = [];
+  const mainDist = opts.districtNameAt ? opts.districtNameAt(mainSt.col, mainSt.row).split(' ')[0] : 'Central';
+  stations.push({
+    col: mainSt.col,
+    row: mainSt.row,
+    facing: mainSt.facing,
+    isMain: true,
+    label: `${mainDist} Station`,
+    sPos: mainSt.sPos,
+  });
+
+  if (opts.settlementKind === 'city') {
+    const usedCoords = new Set<string>([`${mainSt.col},${mainSt.row}`]);
+    const stopPositions: number[] = [mainSt.sPos];
+    for (const sc of chosen.stationCands) {
+      if (stations.length >= 3) break;
+      if (usedCoords.has(`${sc.col},${sc.row}`)) continue;
+      if (stopPositions.some((p) => Math.abs(p - sc.sPos) < 6)) continue;
+      usedCoords.add(`${sc.col},${sc.row}`);
+      stopPositions.push(sc.sPos);
+      const dShort = opts.districtNameAt ? opts.districtNameAt(sc.col, sc.row).split(' ')[0] : 'District';
+      stations.push({
+        col: sc.col,
+        row: sc.row,
+        facing: sc.facing,
+        isMain: false,
+        label: `${dShort} Stop`,
+        sPos: sc.sPos,
+      });
+    }
+  }
+
+  stations.sort((a, b) => a.sPos - b.sPos);
+  const stops: RailStopRef[] = stations.map((s) => ({
+    tileId: `${s.col},${s.row}`,
+    col: s.col,
+    row: s.row,
+    label: s.label,
+    isMain: s.isMain,
+    sPos: s.sPos,
+  }));
+
+  const matchedExitHint = Boolean(
+    opts.edgeRailHint &&
+      (chosen.entryEdge === 'w' || chosen.entryEdge === 'e' ? 'row' : 'col') !== opts.edgeRailHint.axis &&
+      (chosen.exitEdge === 'w' || chosen.exitEdge === 'e' ? 'row' : 'col') === opts.edgeRailHint.axis
+  );
+  const primaryAxis: 'row' | 'col' = matchedExitHint
+    ? opts.edgeRailHint!.axis
+    : chosen.entryEdge === 'w' || chosen.entryEdge === 'e'
+      ? 'row'
+      : 'col';
+  const primaryIndex = matchedExitHint ? chosen.exitCoord : chosen.entryCoord;
+  return {
+    railLine: {
+      axis: primaryAxis,
+      index: primaryIndex,
+      kind,
+      name: lineName,
+      shape: chosen.shape,
+      entryEdge: chosen.entryEdge,
+      entryCoord: chosen.entryCoord,
+      exitEdge: chosen.exitEdge,
+      exitCoord: chosen.exitCoord,
+      waypoints: chosen.waypoints,
+      stationStopPos: mainSt.sPos,
+      stops,
+    },
+    waypoints: chosen.waypoints,
+    stations,
+  };
+}
+
+/**
+ * Probabilistically lays down or rerolls a straight / L-bend / S-curve rail corridor
+ * on an existing tile grid (used by DevTools rail toggle & reroll).
+ */
+export function applyProceduralRailCorridor(
+  tiles: Tile[],
+  N: number,
+  rng: () => number,
+  opts: {
+    archetype: GeographyArchetype;
+    settlementKind: 'city' | 'town';
+    homeTileId: string;
+    forceRail?: boolean | null;
+    edgeRailHint?: {
+      axis: 'row' | 'col';
+      index: number;
+      preferredEdges?: Partial<Record<RailEdge, number>>;
+    } | null;
+  }
+): CityRailLine | null {
+  // Always clear any previous rail flags & dynamic rail stops first so DevTools rerolls are clean
+  for (const t of tiles) {
+    if (t.rail) {
+      delete t.rail;
+      delete t.railAxis;
+      delete t.railEntry;
+      delete t.railExit;
+      delete t.railPortal;
+      delete t.railCrossing;
+      delete t.railTrestle;
+    }
+    if (t.railStopFacing) {
+      delete t.railStopFacing;
+      if (t.poiType === 'transit_hub' || t.poiType === 'rail_stop') {
+        t.poiType = null;
+        t.landmark = null;
+        t.assetKey = 'env_park_lot';
+        t.label = 'Cleared Platform Lot';
+      }
+    }
+  }
+
+  const byCoord = new Map<string, Tile>();
+  for (const t of tiles) byCoord.set(`${t.col},${t.row}`, t);
+  const PROTECTED_POIS = new Set<PoiType>(['home', 'courthouse', 'bank', 'clinic', 'mansion', 'precinct']);
+
+  const plan = planRailCorridor(
+    N,
+    rng,
+    (c, r) => {
+      const t = byCoord.get(`${c},${r}`);
+      if (!t) return null;
+      const isProt =
+        t.id === opts.homeTileId ||
+        t.isHome ||
+        Boolean(t.poiType && PROTECTED_POIS.has(t.poiType));
+      return {
+        isWater: Boolean(t.isWater),
+        isRoad: Boolean(t.isRoad && t.roadType !== 'alley' && t.roadType !== 'footpath'),
+        roadType: t.roadType,
+        zone: t.zoneType ?? t.zone,
+        isProtected: isProt,
+      };
+    },
+    {
+      archetype: opts.archetype,
+      settlementKind: opts.settlementKind,
+      forceRail: opts.forceRail,
+      edgeRailHint: opts.edgeRailHint,
+    }
+  );
+
+  if (!plan) return null;
+
+  for (const wp of plan.waypoints) {
+    const t = byCoord.get(`${wp.col},${wp.row}`);
+    if (!t) continue;
+    t.rail = true;
+    t.railAxis =
+      (wp.entry === 'w' || wp.entry === 'e') && (wp.exit === 'w' || wp.exit === 'e')
+        ? 'row'
+        : (wp.entry === 'n' || wp.entry === 's') && (wp.exit === 'n' || wp.exit === 's')
+          ? 'col'
+          : wp.entry === 'w' || wp.entry === 'e'
+            ? 'row'
+            : 'col';
+    t.railEntry = wp.entry;
+    t.railExit = wp.exit;
+    if (wp.portal) t.railPortal = wp.portal;
+    if (t.isWater && !t.bridgeOverWater) {
+      t.railTrestle = true;
+      wp.trestle = true;
+    } else if (t.isRoad) {
+      t.railCrossing = true;
+      wp.crossing = true;
+    } else {
+      t.isWalkable = true;
+      t.isIndoor = false;
+      t.height = 0;
+      t.lotId = undefined;
+      t.lotWidth = 1;
+      t.lotHeight = 1;
+      t.isLotAnchor = true;
+      t.poiType = null;
+      t.landmark = null;
+      t.assetKey = 'env_park_lot';
+      t.label = `${plan.railLine.name ?? 'Rail'} Track`;
+    }
+  }
+
+  for (const st of plan.stations) {
+    const t = byCoord.get(`${st.col},${st.row}`);
+    if (!t) continue;
+    const poi: PoiType = st.isMain ? 'transit_hub' : 'rail_stop';
+    const meta = POI_ASSET_MAP[poi];
+    t.poiType = poi;
+    t.landmark = poi;
+    t.assetKey = meta.assetKey;
+    t.height = meta.height;
+    t.owner = 'city';
+    t.price = 0;
+    t.rent = 0;
+    t.isWalkable = true;
+    t.railStopFacing = st.facing;
+    t.label = st.label;
+  }
+
+  return plan.railLine;
 }
 
 /**
@@ -2162,7 +2978,10 @@ export function applyCustomCityLabelsToState(prev: GameState, rollCityName = fal
         ? WATER_NAMES_POND
         : WATER_NAMES_RIVER;
   const waterPool = resolveNamePool(baseWaterList, cp.waterNames, cp.mode);
-  const nextWaterName = pick(waterPool, rng);
+  const nextWaterName =
+    labelToArch === 'inland_corridor' || prev.city.geographyType === 'inland_corridor'
+      ? ''
+      : pick(waterPool, rng);
 
   const usedDistricts = new Set<string>();
   const shuffledCustomDists = cp.districtNames.length > 0 ? shuffle([...cp.districtNames], rng) : [];

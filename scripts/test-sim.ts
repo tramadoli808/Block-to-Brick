@@ -81,12 +81,15 @@ import {
   devClearCheckpoint,
   devClearExtinction,
   devClearNpcTravel,
+  devForceLandlockedCluster,
   devGrantBoat,
   devMoveNpcCity,
+  devRerollActiveCityDry,
   devResetCataclysmCooldown,
   devSellBoat,
   devSpawnCataclysmEvent,
   devSwitchBoat,
+  devToggleActiveRail,
   devToggleRegionPlugin,
   devTravelToSector,
 } from '../src/game/devtools';
@@ -130,16 +133,20 @@ import {
   getActiveBoat,
   getActiveSectorKey,
   getCoastalLandSectors,
+  getCrossingOptions,
   getIncomingEdgeWaterProfiles,
   getNpcSectorKey,
   getPlayerCargoCapacity,
   getPlayerCargoUsed,
   getRegionBufferTiles,
   getSectorCommodityQuotes,
+  isAdjacentKeys,
   isNpcInActiveSector,
   isRecordInActiveSector,
+  isRegionLandlocked,
   isWaterSector,
   moveNpcToSector,
+  regionHasWater,
   REGION_BOAT_CATALOG,
   REGION_PLUGIN_ID,
   REGION_BUFFER_TILES,
@@ -665,7 +672,7 @@ test('custom packs support export/import JSON round-trip, pool overrides, 7+ gan
   assert.ok(['Vance', 'Mercer'].includes(rLast), `Expected custom override last name, got ${rLast}`);
 
   // New game uses custom city pools + 7 fixed custom gangs with real turf on map
-  const s = createNewGameState(5555);
+  const s = createNewGameState(5555, undefined, undefined, undefined, 'watered');
   assert.equal(s.city.name, 'Veridia Bay');
   assert.equal(s.city.waterName, 'Obsidian Reach');
   assert.equal(s.gangs.length, 7);
@@ -4294,6 +4301,180 @@ test('real homelessness: starter eviction, car/street/shelter/motel/couch, lease
   const afterSell2 = sellProperty(afterSell1, buyable2.id).state;
   assert.equal(afterSell2.player.homeTileId, '', 'Selling last owned home must not teleport player back to free starter apt');
   assert.equal(hasPermanentHome(afterSell2), false);
+});
+
+// 42. Landlocked Cities, Dry 3x3 Region Clusters & Procedural Rail Network
+test('landlocked cities, dry 3x3 clusters, boat gating, tsunami block, and probabilistic rail network', () => {
+  // 1) Forced landlocked run produces zero water tiles, zero waterfront zone, empty waterName, and dry 3x3 cluster
+  let dry = createNewGameState(717171, 'Midland', undefined, 2026, 'landlocked');
+  assert.equal(dry.city.geographyMode, 'landlocked');
+  assert.equal(dry.city.geographyType, 'Inland Corridor');
+  assert.equal(dry.city.waterName, '');
+  assert.equal(dry.tiles.some((t) => t.isWater), false, 'Landlocked city must have zero water tiles');
+  assert.equal(dry.tiles.some((t) => t.zoneType === 'waterfront'), false, 'Landlocked city must have zero waterfront tiles');
+
+  dry = devToggleRegionPlugin(dry, true);
+  assert.ok(dry.region);
+  const dryRegion = dry.region!;
+  assert.equal(dryRegion.isLandlocked, true);
+  assert.equal(regionHasWater(dry), false);
+  assert.equal(isRegionLandlocked(dry), true);
+  for (const key of Object.keys(dryRegion.sectors) as Array<keyof typeof dryRegion.sectors>) {
+    const sec = dryRegion.sectors[key];
+    assert.ok(sec.kind === 'city' || sec.kind === 'town', `Expected land-only sector for ${key}, got ${sec.kind}`);
+  }
+
+  // 2) Boat purchase rejected cleanly inside a landlocked region
+  dry.player.cash = 10000;
+  const boatRes = buyBoat(dry, 'jon_boat');
+  assert.equal(boatRes.ok, false, 'buyBoat must fail in a landlocked cluster');
+  assert.match(boatRes.msg, /landlocked|water/i);
+
+  // 3) Generate neighbor sector inside landlocked cluster -> still zero water tiles
+  const nbrKey = (Object.keys(dryRegion.sectors) as Array<keyof typeof dryRegion.sectors>).find(
+    (k) => k !== dryRegion.activeSectorKey
+  )!;
+  const nbrCity = generateSectorCity(dryRegion.sectors[nbrKey], dry.gangs.map((g) => g.id), dryRegion);
+  assert.equal(nbrCity.tiles.some((t) => t.isWater), false, 'Neighbor inside landlocked cluster must have zero water tiles');
+  assert.equal(nbrCity.geographyType, 'inland_corridor');
+
+  // 4) Auto mode spins produce a mix of landlocked and watered clusters (neither 0% nor 100%)
+  let dryClusters = 0;
+  for (let i = 0; i < 40; i++) {
+    let sample = createNewGameState(12000 + i * 37, undefined, undefined, 2026, 'auto');
+    sample = devToggleRegionPlugin(sample, true);
+    if (isRegionLandlocked(sample)) dryClusters++;
+  }
+  assert.ok(dryClusters > 0 && dryClusters < 40, `Expected mix of dry & watered clusters in 40 auto spins, got ${dryClusters} dry`);
+
+  // 5) Probabilistic curved/straight rail generation: cities & towns vary rail, never clip lots or roads parallel, and anchor trackside stations
+  let townWithRail = 0;
+  let townWithoutRail = 0;
+  let sawCrossing = false;
+  const shapesSeen = new Set<string>();
+  for (let i = 0; i < 42; i++) {
+    const tCity = generateProceduralCity(88000 + i * 19, GRID_SIZE, undefined, { settlementKind: 'town' });
+    if (tCity.railLine) {
+      townWithRail++;
+      if (tCity.railLine.shape) shapesSeen.add(tCity.railLine.shape);
+      const homeTile = tCity.tiles.find((t) => t.id === tCity.homeTileId);
+      assert.ok(!homeTile?.rail, 'Rail corridor must never run over homeTileId');
+      assert.equal(
+        tCity.tiles.some((t) => t.rail && ((t.lotWidth ?? 1) > 1 || (t.lotHeight ?? 1) > 1)),
+        false,
+        'Rail corridor must never clip into multi-tile building lots'
+      );
+      const wps = tCity.railLine.waypoints ?? [];
+      assert.ok(wps.length >= 12, 'Rail waypoints must span grid corridor');
+      assert.equal(wps[0].portal, 'start');
+      assert.equal(wps[wps.length - 1].portal, 'end');
+      for (let k = 1; k < wps.length; k++) {
+        assert.ok(!(wps[k - 1].crossing && wps[k].crossing), 'Rail must never run parallel down adjacent road tiles');
+      }
+      const mainStation = tCity.tiles.find((t) => t.poiType === 'transit_hub');
+      assert.ok(mainStation && mainStation.railStopFacing, 'Every active rail line must have a trackside transit_hub station');
+      if (tCity.tiles.some((t) => t.railCrossing)) sawCrossing = true;
+    } else {
+      townWithoutRail++;
+      assert.equal(tCity.tiles.some((t) => t.poiType === 'transit_hub'), false, 'Rail-less town must not spawn orphaned train station');
+    }
+  }
+  assert.ok(townWithRail > 0 && townWithoutRail > 0, `Expected towns to vary rail presence, got ${townWithRail} with / ${townWithoutRail} without`);
+  assert.ok(sawCrossing, 'Expected at least one rail crossing over a road');
+  assert.ok(shapesSeen.has('straight') && (shapesSeen.has('l_bend') || shapesSeen.has('s_curve')), `Expected varied corridor shapes, got ${Array.from(shapesSeen).join(',')}`);
+
+  // 5b) City-scale rail generation also produces L-bends & S-curves cleanly + stops array + regional rail travel
+  const cityShapes = new Set<string>();
+  let multiStopCity = false;
+  for (let i = 0; i < 24; i++) {
+    const cCity = generateProceduralCity(91000 + i * 29, GRID_SIZE, undefined, { forceRail: true, settlementKind: 'city' });
+    assert.ok(cCity.railLine);
+    if (cCity.railLine.shape) cityShapes.add(cCity.railLine.shape);
+    if ((cCity.railLine.stops?.length ?? 0) >= 2) multiStopCity = true;
+  }
+  assert.ok(cityShapes.has('l_bend') && cityShapes.has('s_curve'), `Expected both l_bend & s_curve in cities, got ${Array.from(cityShapes).join(',')}`);
+  assert.ok(multiStopCity, 'Expected full city rail lines to support inner-city stops alongside main station');
+
+  // 6) Edge rail hint strongly aligns entry or exit portal on requested axis/index
+  const hinted = generateProceduralCity(554433, GRID_SIZE, undefined, {
+    forceDry: true,
+    forceRail: true,
+    edgeRailHint: { axis: 'row', index: 12 },
+  });
+  assert.ok(hinted.railLine, 'forceRail=true must place a rail line');
+  assert.equal(hinted.railLine!.axis, 'row');
+  assert.ok(Math.abs(hinted.railLine!.index - 12) <= 2, `Expected aligned row near 12, got ${hinted.railLine!.index}`);
+
+  // 6b) Biome shaping across desert/forest/coastal/mixed settlements never overwrites rail corridors with rocks/mesas/woods
+  for (const bKind of ['desert', 'forest', 'coastal', 'mixed'] as const) {
+    for (const sKind of ['city', 'town'] as const) {
+      const bCity = generateProceduralCity(66000 + bKind.length * 37 + (sKind === 'town' ? 9 : 0), GRID_SIZE, undefined, {
+        biome: bKind,
+        settlementKind: sKind,
+        forceRail: true,
+      });
+      const badRailTile = bCity.tiles.find(
+        (t) =>
+          t.rail &&
+          (t.height !== 0 ||
+            (!t.isRoad && !t.isWater && t.assetKey !== 'env_park_lot'))
+      );
+      assert.equal(badRailTile, undefined, `Biome ${bKind} (${sKind}) overwrote a rail tile: ${badRailTile?.assetKey} h=${badRailTile?.height}`);
+      const stTiles = bCity.tiles.filter((t) => t.poiType === 'transit_hub' || t.poiType === 'rail_stop');
+      assert.ok(stTiles.length >= 1 && stTiles.every((s) => Boolean(s.railStopFacing)), `Biome ${bKind} (${sKind}) station/stop must retain railStopFacing`);
+    }
+  }
+
+  // 7) Turn-1 cross-sector rail planning populates unvisited neighbors & regional rail travel lands at destination station cleanly
+  let railRegState = createNewGameState(717171, 'Midland', undefined, 2026, 'landlocked');
+  railRegState = devToggleRegionPlugin(railRegState, true);
+  railRegState = devToggleActiveRail(railRegState, 'on').state;
+  const regObj = railRegState.region!;
+  const plannedRailNeighbors = REGION_SLOTS.filter((sl) => {
+    const s = regObj.sectors[sl.key];
+    return sl.key !== 'C' && s && !isWaterSector(s) && typeof s.hasRail === 'boolean';
+  });
+  assert.ok(plannedRailNeighbors.length === 8, 'Every non-water neighbor must receive Turn-1 deterministic hasRail assignment');
+  const railDestKey = REGION_SLOTS.map((sl) => sl.key).find((k) => {
+    if (!isAdjacentKeys(regObj.activeSectorKey, k)) return false;
+    const sec = regObj.sectors[k];
+    if (!sec || isWaterSector(sec)) return false;
+    return Boolean(sec.hasRail);
+  })!;
+  assert.ok(railDestKey, 'Expected pre-planned unvisited adjacent rail neighbor for Turn-1 rail travel');
+  railRegState.player.cash = 500;
+  const crossingOpts = getCrossingOptions(railRegState, railDestKey);
+  const railOpt = crossingOpts.find((o) => o.method === 'rail');
+  assert.ok(railOpt && railOpt.available, 'Regional rail option must be immediately available to pre-planned unvisited rail neighbor');
+  const railTravel = travelToNeighborSector(railRegState, railDestKey, 'rail', createRng(7), {
+    interactiveCheckpoint: false,
+    createNpcFn: createNpc,
+  });
+  assert.equal(railTravel.ok, true, railTravel.msg);
+  assert.equal(railTravel.state.region?.activeSectorKey, railDestKey);
+  assert.ok(railTravel.state.city.railLine, 'Destination rail sector must generate a live rail line matching its planned flag');
+  assert.equal(railTravel.state.region?.sectors.C.hasRail, true, 'Departed sector must preserve its hasRail flag');
+  const landedTile = railTravel.state.tiles.find(
+    (t) => t.col === railTravel.state.player.tileCol && t.row === railTravel.state.player.tileRow
+  );
+  assert.ok(landedTile, 'Player must arrive cleanly on a valid target tile after regional rail travel');
+
+  // 8) DevTools dry/rail actions behave cleanly on a watered city
+  let wet = createNewGameState(303030, undefined, undefined, 2026, 'watered');
+  wet = devToggleRegionPlugin(wet, true);
+  const forcedDry = devForceLandlockedCluster(wet);
+  assert.equal(forcedDry.ok, true);
+  assert.equal(regionHasWater(forcedDry.state), false);
+  const rerollDry = devRerollActiveCityDry(forcedDry.state);
+  assert.equal(rerollDry.ok, true);
+  assert.equal(rerollDry.state.tiles.some((t) => t.isWater), false);
+  const railOn = devToggleActiveRail(rerollDry.state, 'on');
+  assert.equal(railOn.ok, true);
+  assert.ok(railOn.state.city.railLine);
+  const railOff = devToggleActiveRail(railOn.state, 'off');
+  assert.equal(railOff.ok, true);
+  assert.equal(railOff.state.city.railLine, null);
+  assert.equal(railOff.state.tiles.some((t) => t.rail), false);
 });
 
 console.log('\nAll simulation tests passed!');

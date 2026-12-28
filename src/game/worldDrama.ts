@@ -517,6 +517,7 @@ export function tickLivingGangWars(
       t.landmark !== 'park' &&
       t.landmark !== 'court' &&
       t.landmark !== 'transit_hub' &&
+      t.landmark !== 'rail_stop' &&
       actorTiles.some((o) => Math.abs(t.col - o.col) + Math.abs(t.row - o.row) <= 2)
   );
 

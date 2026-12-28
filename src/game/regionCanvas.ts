@@ -255,6 +255,58 @@ function bakeGhostStamp(
     }
   }
 
+  // Paint ghost rail corridor & station pad across neighboring land sector stamps
+  if (!isWaterSector(sector) && sector.hasRail) {
+    const portals: Array<{ edge: 'n' | 's' | 'w' | 'e'; c: number; r: number }> = [];
+    if (sector.edgeRailCols?.n?.length) portals.push({ edge: 'n', c: sector.edgeRailCols.n[0], r: 0 });
+    if (sector.edgeRailCols?.s?.length) portals.push({ edge: 's', c: sector.edgeRailCols.s[0], r: gridSize - 1 });
+    if (sector.edgeRailRows?.w?.length) portals.push({ edge: 'w', c: 0, r: sector.edgeRailRows.w[0] });
+    if (sector.edgeRailRows?.e?.length) portals.push({ edge: 'e', c: gridSize - 1, r: sector.edgeRailRows.e[0] });
+
+    if (portals.length >= 2) {
+      const pA = portals[0];
+      const pB = portals[1];
+      const ax = baseX(pA.c, pA.r);
+      const ay = baseY(pA.c, pA.r) + halfH;
+      const bx = baseX(pB.c, pB.r);
+      const by = baseY(pB.c, pB.r) + halfH;
+      const isPerp =
+        ((pA.edge === 'n' || pA.edge === 's') && (pB.edge === 'w' || pB.edge === 'e')) ||
+        ((pB.edge === 'n' || pB.edge === 's') && (pA.edge === 'w' || pA.edge === 'e'));
+      const cornerC = pA.edge === 'n' || pA.edge === 's' ? pA.c : pB.c;
+      const cornerR = pA.edge === 'n' || pA.edge === 's' ? pB.r : pA.r;
+      const cx = baseX(cornerC, cornerR);
+      const cy = baseY(cornerC, cornerR) + halfH;
+
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = 'rgba(54, 48, 42, 0.72)';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      if (isPerp) ctx.quadraticCurveTo(cx, cy, bx, by);
+      else ctx.lineTo(bx, by);
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(138, 146, 158, 0.56)';
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      if (isPerp) ctx.quadraticCurveTo(cx, cy, bx, by);
+      else ctx.lineTo(bx, by);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Tiny ghost station platform marker along the corridor
+      const midX = isPerp ? (ax + 2 * cx + bx) * 0.25 : (ax + bx) * 0.5;
+      const midY = isPerp ? (ay + 2 * cy + by) * 0.25 : (ay + by) * 0.5;
+      ctx.fillStyle = 'rgba(111, 162, 212, 0.65)';
+      ctx.fillRect(Math.round(midX - 2.5), Math.round(midY - 2), 5, 4);
+      ctx.restore();
+    }
+  }
+
   // Paint snapshot turf & player-owned blocks from previously visited cities
   if (!isWaterSector(sector) && sector.snapshot && sector.snapshot.tilePatches.length > 0) {
     const gangColorMap = new Map<string, string>();
@@ -385,7 +437,10 @@ function getOrBakeStamp(
   const incomingWater = getIncomingEdgeWaterProfiles(region, sector);
   const snapCount = sector.snapshot?.tilePatches?.length ?? 0;
   const gangCount = sector.snapshot?.gangSummaries?.length ?? 0;
-  const adjKey = `${getAdjWaterMask(adjWater)}:${incomingWater.n ?? ''}:${incomingWater.e ?? ''}:${incomingWater.s ?? ''}:${incomingWater.w ?? ''}:${sector.lastVisitedTurn ?? 0}:${sector.crisisHint ?? ''}:${sector.policeSweepActive ? 1 : 0}:${snapCount}:${gangCount}`;
+  const railSig = sector.hasRail
+    ? `1:${sector.edgeRailCols?.n?.[0] ?? ''},${sector.edgeRailCols?.s?.[0] ?? ''},${sector.edgeRailRows?.w?.[0] ?? ''},${sector.edgeRailRows?.e?.[0] ?? ''}`
+    : '0';
+  const adjKey = `${getAdjWaterMask(adjWater)}:${incomingWater.n ?? ''}:${incomingWater.e ?? ''}:${incomingWater.s ?? ''}:${incomingWater.w ?? ''}:${sector.lastVisitedTurn ?? 0}:${sector.crisisHint ?? ''}:${sector.policeSweepActive ? 1 : 0}:${snapCount}:${gangCount}:${railSig}`;
   const existing = cache.stamps.get(sector.id);
   if (existing && existing.gridSize === gridSize && existing.adjKey === adjKey) return existing;
   const baked = bakeGhostStamp(sector, gridSize, adjWater, incomingWater, adjKey);
@@ -684,7 +739,7 @@ export function drawRegionGhostLayer(
       const biomeShort = sector.biome ? BIOME_META[sector.biome].shortLabel : '';
       const subText = isWaterSector(sector)
         ? `${sector.kind === 'ocean' ? 'Ocean' : 'Lake'} · ${sector.populationLabel}`
-        : `${biomeShort ? `${biomeShort} ` : ''}${sector.kind === 'city' ? 'City' : 'Town'} · Heat ${sector.heatLevel}${sector.policeSweepActive ? ' · Sweep' : ''}`;
+        : `${biomeShort ? `${biomeShort} ` : ''}${sector.kind === 'city' ? 'City' : 'Town'} · Heat ${sector.heatLevel}${sector.hasRail ? ' · Rail' : ''}${sector.policeSweepActive ? ' · Sweep' : ''}`;
 
       ctx.save();
       ctx.textAlign = 'center';
@@ -740,6 +795,115 @@ export function drawRegionGhostLayer(
       activeSector,
       sec
     );
+
+    // Cross-border rail connector stitch & animated pixel shuttle train when both cardinal neighbors carry rail
+    const isCardinal = Math.abs(rdx) + Math.abs(rdy) === 1;
+    if (isCardinal && activeSector?.hasRail && sec?.hasRail && !isWaterSector(activeSector) && !isWaterSector(sec)) {
+      const reach = Math.max(1.8, bufferTiles > 0 ? bufferTiles : 2.2);
+      let rc1 = 0;
+      let rr1 = 0;
+      let rc2 = 0;
+      let rr2 = 0;
+      let hasPair = false;
+      if (rdx === 0 && rdy === -1) {
+        const a = activeSector.edgeRailCols?.n?.[0];
+        const b = sec.edgeRailCols?.s?.[0] ?? a;
+        if (a !== undefined && b !== undefined) {
+          rc1 = a; rr1 = 0.6;
+          rc2 = b; rr2 = -reach;
+          hasPair = true;
+        }
+      } else if (rdx === 0 && rdy === 1) {
+        const a = activeSector.edgeRailCols?.s?.[0];
+        const b = sec.edgeRailCols?.n?.[0] ?? a;
+        if (a !== undefined && b !== undefined) {
+          rc1 = a; rr1 = gridSize - 1.6;
+          rc2 = b; rr2 = gridSize - 1 + reach;
+          hasPair = true;
+        }
+      } else if (rdx === -1 && rdy === 0) {
+        const a = activeSector.edgeRailRows?.w?.[0];
+        const b = sec.edgeRailRows?.e?.[0] ?? a;
+        if (a !== undefined && b !== undefined) {
+          rc1 = 0.6; rr1 = a;
+          rc2 = -reach; rr2 = b;
+          hasPair = true;
+        }
+      } else {
+        const a = activeSector.edgeRailRows?.e?.[0];
+        const b = sec.edgeRailRows?.w?.[0] ?? a;
+        if (a !== undefined && b !== undefined) {
+          rc1 = gridSize - 1.6; rr1 = a;
+          rc2 = gridSize - 1 + reach; rr2 = b;
+          hasPair = true;
+        }
+      }
+      if (hasPair) {
+        const rx1 = (rc1 - rr1) * halfW + camX;
+        const ry1 = (rc1 + rr1) * halfH + camY + halfH;
+        const rx2 = (rc2 - rr2) * halfW + camX;
+        const ry2 = (rc2 + rr2) * halfH + camY + halfH;
+        const alpha = Math.max(0.38, Math.min(0.92, hoveredSectorKey === slot.key ? 0.94 : zoomAlpha + 0.22));
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        // Ballast bed
+        ctx.strokeStyle = '#38322c';
+        ctx.lineWidth = Math.max(3, 6.5 * zoom);
+        ctx.beginPath();
+        ctx.moveTo(rx1, ry1);
+        ctx.lineTo(rx2, ry2);
+        ctx.stroke();
+
+        // Wooden sleepers/ties along seam
+        ctx.strokeStyle = '#5c4632';
+        ctx.lineWidth = Math.max(1.4, 3.6 * zoom);
+        ctx.setLineDash([Math.max(1.5, 2 * zoom), Math.max(2, 3 * zoom)]);
+        ctx.beginPath();
+        ctx.moveTo(rx1, ry1);
+        ctx.lineTo(rx2, ry2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Dual steel rails
+        const len = Math.hypot(rx2 - rx1, ry2 - ry1) || 1;
+        const nx = (-(ry2 - ry1) / len) * Math.max(0.8, 1.4 * zoom);
+        const ny = ((rx2 - rx1) / len) * Math.max(0.8, 1.4 * zoom);
+        ctx.strokeStyle = '#b4bcc6';
+        ctx.lineWidth = Math.max(0.8, 1.1 * zoom);
+        ctx.beginPath();
+        ctx.moveTo(rx1 + nx, ry1 + ny);
+        ctx.lineTo(rx2 + nx, ry2 + ny);
+        ctx.moveTo(rx1 - nx, ry1 - ny);
+        ctx.lineTo(rx2 - nx, ry2 - ny);
+        ctx.stroke();
+
+        // Animated pixel shuttle train gliding smoothly across the border seam
+        const rawPhase = ((now * 0.00014 + Math.abs(slot.dx * 0.29 + slot.dy * 0.17)) % 1);
+        const travelT = rawPhase < 0.5 ? rawPhase * 2 : 2 - rawPhase * 2;
+        const tx = rx1 + (rx2 - rx1) * travelT;
+        const ty = ry1 + (ry2 - ry1) * travelT;
+        const ux = (rx2 - rx1) / len;
+        const uy = (ry2 - ry1) / len;
+        const carLen = Math.max(3, 5.2 * zoom);
+        const carWid = Math.max(2, 3.2 * zoom);
+        for (let ci = -1; ci <= 1; ci++) {
+          const px = Math.round(tx + ux * ci * (carLen * 1.15) - carWid * 0.5);
+          const py = Math.round(ty + uy * ci * (carLen * 1.15) - carWid * 0.5);
+          ctx.fillStyle = ci === 1 ? '#36587a' : '#8a443a';
+          ctx.fillRect(px, py, Math.round(carWid), Math.round(carWid));
+        }
+        // Tiny warm pixel headlight at front of shuttle
+        const dirSign = rawPhase < 0.5 ? 1 : -1;
+        ctx.fillStyle = 'rgba(255, 240, 176, 0.85)';
+        ctx.fillRect(
+          Math.round(tx + ux * dirSign * carLen * 1.75 - 1),
+          Math.round(ty + uy * dirSign * carLen * 1.75 - 1),
+          Math.max(2, Math.round(2 * zoom)),
+          Math.max(2, Math.round(2 * zoom))
+        );
+        ctx.restore();
+      }
+    }
   }
 }
 

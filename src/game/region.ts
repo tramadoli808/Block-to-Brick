@@ -22,9 +22,11 @@ import type {
   Gang,
   GangId,
   Gender,
+  GeographyMode,
   Npc,
   NpcGroup,
   PendingCheckpoint,
+  RailEdge,
   RegionCargoLot,
   RegionCommodityId,
   RegionConnector,
@@ -229,6 +231,31 @@ export function isWaterSector(sector: RegionSector): boolean {
   return isWaterKind(sector.kind);
 }
 
+export function isDryGeographyType(val?: string | null): boolean {
+  return val === 'inland_corridor' || val === 'Inland Corridor';
+}
+
+export function regionHasWater(state: GameState): boolean {
+  if (!state.region || !state.region.sectors) {
+    return !isDryGeographyType(state.city.geographyType);
+  }
+  if (state.region.isLandlocked) return false;
+  return REGION_SLOTS.some((slot) => {
+    const s = state.region!.sectors[slot.key];
+    return Boolean(s && isWaterKind(s.kind));
+  });
+}
+
+export function isRegionLandlocked(state: GameState): boolean {
+  return !regionHasWater(state);
+}
+
+export function isCityDry(state: GameState): boolean {
+  if (isDryGeographyType(state.city.geographyType)) return true;
+  if (state.region?.isLandlocked) return true;
+  return false;
+}
+
 export function getSectorByKey(region: RegionState, key: RegionSectorKey): RegionSector {
   return region.sectors[key];
 }
@@ -384,11 +411,24 @@ export function ensureRegionState(state: GameState): RegionState {
       active.policeSweepActive = state.city.policeSweepActive;
       active.playerHeat = state.player.heat;
       active.crisisHint = state.city.activeCrisis?.kind ?? null;
+      active.hasRail = Boolean(state.city.railLine);
       if (state.tiles && state.tiles.length > 0 && !active.edgeRoadCols) {
         const roads = extractEdgeRoadCoords(state.tiles, state.city.gridSize || GRID_SIZE);
         active.edgeRoadCols = roads.cols;
         active.edgeRoadRows = roads.rows;
       }
+      if (state.tiles && state.tiles.length > 0 && !active.edgeRailCols) {
+        const rails = extractEdgeRailCoords(state.tiles, state.city.gridSize || GRID_SIZE);
+        active.edgeRailCols = rails.cols;
+        active.edgeRailRows = rails.rows;
+      }
+    }
+    const needsRailPlan = REGION_SLOTS.some((sl) => {
+      const s = state.region!.sectors[sl.key];
+      return s && !isWaterKind(s.kind) && (s.hasRail === undefined || (s.hasRail && !s.edgeRailCols && !s.edgeRailRows));
+    });
+    if (needsRailPlan) {
+      planRegionRailNetwork(state.region, state.city.gridSize || GRID_SIZE);
     }
     if (!state.player.sectorHomes) {
       state.player.sectorHomes = { [state.region.activeSectorKey]: state.player.homeTileId };
@@ -401,8 +441,21 @@ export function ensureRegionState(state: GameState): RegionState {
   const usedNames = new Set<string>([state.city.name]);
 
   const homeGeo = state.city.geographyType ?? 'horizontal_river';
-  const coastalHome = homeGeo === 'coastal_bay';
-  const lakeHome = homeGeo === 'central_lake';
+  const coastalHome = homeGeo === 'coastal_bay' || homeGeo === 'Coastal Harbor';
+  const lakeHome = homeGeo === 'central_lake' || homeGeo === 'Basin Lagoon';
+  const dryHome = isDryGeographyType(homeGeo);
+  const geoMode: GeographyMode = state.city.geographyMode ?? 'auto';
+
+  const isLandlocked =
+    geoMode === 'landlocked'
+      ? true
+      : geoMode === 'watered'
+        ? false
+        : coastalHome || lakeHome
+          ? false
+          : dryHome
+            ? rng() < 0.55
+            : rng() < 0.25;
 
   const slotPlan: Record<Exclude<RegionSectorKey, 'C'>, RegionSectorKind> = {
     NW: 'town',
@@ -415,7 +468,19 @@ export function ensureRegionState(state: GameState): RegionState {
     SE: 'ocean',
   };
 
-  if (coastalHome) {
+  if (isLandlocked) {
+    const landPool: RegionSectorKind[] =
+      rng() < 0.5
+        ? ['city', 'city', 'city', 'town', 'town', 'town', 'town', 'town']
+        : ['city', 'city', 'city', 'city', 'town', 'town', 'town', 'town'];
+    for (let i = landPool.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [landPool[i], landPool[j]] = [landPool[j], landPool[i]];
+    }
+    NEIGHBOR_SECTOR_KEYS.forEach((k, idx) => {
+      slotPlan[k as Exclude<RegionSectorKey, 'C'>] = landPool[idx];
+    });
+  } else if (coastalHome) {
     slotPlan.E = 'ocean';
     slotPlan.SE = 'ocean';
     slotPlan.S = 'ocean';
@@ -448,14 +513,17 @@ export function ensureRegionState(state: GameState): RegionState {
   }
 
   const sectors = {} as Record<RegionSectorKey, RegionSector>;
-  const geoChoices: GeographyArchetype[] = [
-    'horizontal_river',
-    'vertical_river',
-    'diagonal_river',
-    'coastal_bay',
-    'central_lake',
-    'split_confluence',
-  ];
+  const geoChoices: GeographyArchetype[] = isLandlocked
+    ? ['inland_corridor', 'inland_corridor', 'inland_corridor']
+    : [
+        'horizontal_river',
+        'vertical_river',
+        'diagonal_river',
+        'coastal_bay',
+        'central_lake',
+        'split_confluence',
+        'inland_corridor',
+      ];
 
   for (const slot of REGION_SLOTS) {
     if (slot.key === 'C') {
@@ -470,6 +538,7 @@ export function ensureRegionState(state: GameState): RegionState {
         geographyType: state.city.geographyType,
         biome: state.city.biome ?? 'temperate',
         waterName: state.city.waterName,
+        hasRail: Boolean(state.city.railLine),
         economy: state.city.economy,
         heatLevel: state.city.heatLevel,
         policeSweepActive: state.city.policeSweepActive,
@@ -552,6 +621,7 @@ export function ensureRegionState(state: GameState): RegionState {
     clusterSeed,
     activeSectorKey: 'C',
     bufferTiles: REGION_BUFFER_TILES,
+    isLandlocked,
     sectors,
     connectors: buildRegionConnectors(sectors, clusterSeed),
     travelCount: 0,
@@ -559,11 +629,18 @@ export function ensureRegionState(state: GameState): RegionState {
 
   if (state.tiles && state.tiles.length > 0) {
     const N = state.city.gridSize || GRID_SIZE;
-    region.sectors.C.edgeWaterProfiles = extractEdgeWaterProfiles(state.tiles, N);
+    region.sectors.C.edgeWaterProfiles = isLandlocked
+      ? { n: '0'.repeat(N), s: '0'.repeat(N), e: '0'.repeat(N), w: '0'.repeat(N) }
+      : extractEdgeWaterProfiles(state.tiles, N);
     const roads = extractEdgeRoadCoords(state.tiles, N);
     region.sectors.C.edgeRoadCols = roads.cols;
     region.sectors.C.edgeRoadRows = roads.rows;
+    const rails = extractEdgeRailCoords(state.tiles, N);
+    region.sectors.C.edgeRailCols = rails.cols;
+    region.sectors.C.edgeRailRows = rails.rows;
+    region.sectors.C.hasRail = Boolean(state.city.railLine);
   }
+  planRegionRailNetwork(region, state.city.gridSize || GRID_SIZE);
 
   if (!state.player.sectorHomes) {
     state.player.sectorHomes = { C: state.player.homeTileId };
@@ -571,6 +648,206 @@ export function ensureRegionState(state: GameState): RegionState {
 
   state.region = region;
   return region;
+}
+
+/**
+ * Deterministically assigns regional `hasRail` flags and preliminary border rail portal
+ * coordinates across unvisited 3x3 land sectors so cross-border tracks and rail crossings
+ * are immediately coherent and playable from Turn 1.
+ */
+export function planRegionRailNetwork(region: RegionState, gridSize = GRID_SIZE): void {
+  const N = Math.max(12, gridSize);
+  const findAt = (dx: number, dy: number): RegionSector | undefined => {
+    for (const slot of REGION_SLOTS) {
+      if (slot.dx === dx && slot.dy === dy) return region.sectors[slot.key];
+    }
+    return undefined;
+  };
+  const hasRealPortals = (sec: RegionSector): boolean =>
+    Boolean(
+      sec.edgeRailCols?.n?.length ||
+      sec.edgeRailCols?.s?.length ||
+      sec.edgeRailRows?.w?.length ||
+      sec.edgeRailRows?.e?.length
+    );
+
+  const activeSec = region.sectors[region.activeSectorKey];
+
+  // Pass 1: Decide which non-water unvisited sectors carry regional rail trunks
+  for (const slot of REGION_SLOTS) {
+    const sec = region.sectors[slot.key];
+    if (!sec) continue;
+    if (isWaterKind(sec.kind)) {
+      sec.hasRail = false;
+      sec.edgeRailCols = undefined;
+      sec.edgeRailRows = undefined;
+      continue;
+    }
+    if (sec.hasRail !== undefined) continue;
+
+    const secRng = makeSeededRng(hashSeed(sec.seed, 9137));
+    let prob =
+      sec.kind === 'city'
+        ? region.isLandlocked
+          ? 0.88
+          : 0.78
+        : region.isLandlocked
+          ? 0.56
+          : 0.44;
+
+    // Strongly continue active sector's real rail trunk across cardinal neighbor borders
+    if (activeSec?.hasRail && Math.abs(sec.dx - activeSec.dx) + Math.abs(sec.dy - activeSec.dy) === 1) {
+      const dr = sec.dy - activeSec.dy;
+      const dc = sec.dx - activeSec.dx;
+      const activeExitsToThis =
+        (dr === -1 && Boolean(activeSec.edgeRailCols?.n?.length)) ||
+        (dr === 1 && Boolean(activeSec.edgeRailCols?.s?.length)) ||
+        (dc === -1 && Boolean(activeSec.edgeRailRows?.w?.length)) ||
+        (dc === 1 && Boolean(activeSec.edgeRailRows?.e?.length));
+      if (activeExitsToThis) prob = 0.94;
+    }
+
+    sec.hasRail = secRng() < prob;
+  }
+
+  // Pass 2: Assign deterministic border portal coords outward from active/visited rail sectors
+  const orderedSlots = [...REGION_SLOTS].sort((a, b) => {
+    const da = Math.abs(a.dx - (activeSec?.dx ?? 0)) + Math.abs(a.dy - (activeSec?.dy ?? 0));
+    const db = Math.abs(b.dx - (activeSec?.dx ?? 0)) + Math.abs(b.dy - (activeSec?.dy ?? 0));
+    return da - db;
+  });
+
+  for (let pass = 0; pass < 2; pass++) {
+    for (const slot of orderedSlots) {
+      const sec = region.sectors[slot.key];
+      if (!sec || !sec.hasRail || isWaterKind(sec.kind)) continue;
+      if (sec.key === region.activeSectorKey || sec.snapshot || (pass === 0 && hasRealPortals(sec))) {
+        continue;
+      }
+
+      const secRng = makeSeededRng(hashSeed(sec.seed, 4219));
+      const nNbr = findAt(sec.dx, sec.dy - 1);
+      const sNbr = findAt(sec.dx, sec.dy + 1);
+      const wNbr = findAt(sec.dx - 1, sec.dy);
+      const eNbr = findAt(sec.dx + 1, sec.dy);
+
+      const incoming: Partial<Record<RailEdge, number>> = {};
+      if (nNbr?.hasRail && nNbr.edgeRailCols?.s?.length) incoming.n = nNbr.edgeRailCols.s[0];
+      if (sNbr?.hasRail && sNbr.edgeRailCols?.n?.length) incoming.s = sNbr.edgeRailCols.n[0];
+      if (wNbr?.hasRail && wNbr.edgeRailRows?.e?.length) incoming.w = wNbr.edgeRailRows.e[0];
+      if (eNbr?.hasRail && eNbr.edgeRailRows?.w?.length) incoming.e = eNbr.edgeRailRows.w[0];
+
+      const oppOf: Record<RailEdge, RailEdge> = { n: 's', s: 'n', w: 'e', e: 'w' };
+      const nbrByEdge: Record<RailEdge, RegionSector | undefined> = { n: nNbr, s: sNbr, w: wNbr, e: eNbr };
+      const incomingEdges = (Object.keys(incoming) as RailEdge[]);
+
+      const colsN: number[] = [];
+      const colsS: number[] = [];
+      const rowsW: number[] = [];
+      const rowsE: number[] = [];
+      const setEdge = (edge: RailEdge, coord: number) => {
+        const clamped = clamp(Math.round(coord), 3, N - 4);
+        if (edge === 'n') colsN.push(clamped);
+        else if (edge === 's') colsS.push(clamped);
+        else if (edge === 'w') rowsW.push(clamped);
+        else rowsE.push(clamped);
+      };
+
+      const defaultCoord = clamp(Math.round(N * (0.28 + secRng() * 0.44)), 3, N - 4);
+      if (incomingEdges.length >= 2) {
+        const e1 = incomingEdges[0];
+        const e2 = incomingEdges[1];
+        setEdge(e1, incoming[e1]!);
+        setEdge(e2, incoming[e2]!);
+      } else if (incomingEdges.length === 1) {
+        const e1 = incomingEdges[0];
+        const c1 = incoming[e1]!;
+        setEdge(e1, c1);
+        const opp = oppOf[e1];
+        const oppLandRail = nbrByEdge[opp] && !isWaterKind(nbrByEdge[opp]!.kind) && nbrByEdge[opp]!.hasRail;
+        if (oppLandRail) {
+          const drift = secRng() < 0.45 ? Math.round((secRng() - 0.5) * 6) : 0;
+          setEdge(opp, c1 + drift);
+        } else {
+          // Turn L-bend toward an adjacent land rail neighbor if available
+          const perpCandidates = (['n', 's', 'w', 'e'] as RailEdge[]).filter(
+            (ed) => ed !== e1 && ed !== opp && nbrByEdge[ed] && !isWaterKind(nbrByEdge[ed]!.kind) && nbrByEdge[ed]!.hasRail
+          );
+          const e2 = perpCandidates.length > 0 ? perpCandidates[0] : opp;
+          setEdge(e2, e2 === opp ? c1 : defaultCoord);
+        }
+      } else {
+        const horizScore = (wNbr?.hasRail ? 1 : 0) + (eNbr?.hasRail ? 1 : 0);
+        const vertScore = (nNbr?.hasRail ? 1 : 0) + (sNbr?.hasRail ? 1 : 0);
+        const useHoriz = horizScore > vertScore ? true : vertScore > horizScore ? false : secRng() < 0.55;
+        if (useHoriz) {
+          setEdge('w', defaultCoord);
+          setEdge('e', clamp(defaultCoord + (secRng() < 0.4 ? Math.round((secRng() - 0.5) * 6) : 0), 3, N - 4));
+        } else {
+          setEdge('n', defaultCoord);
+          setEdge('s', clamp(defaultCoord + (secRng() < 0.4 ? Math.round((secRng() - 0.5) * 6) : 0), 3, N - 4));
+        }
+      }
+
+      sec.edgeRailCols = { n: colsN, s: colsS };
+      sec.edgeRailRows = { w: rowsW, e: rowsE };
+    }
+  }
+}
+
+/** Extracts rail column/row indices along outer borders so neighboring sectors align rail tracks cleanly. */
+export function extractEdgeRailCoords(
+  tiles: Tile[],
+  gridSize: number
+): { cols: { n: number[]; s: number[] }; rows: { w: number[]; e: number[] } } {
+  const N = Math.max(1, gridSize);
+  const cols = { n: [] as number[], s: [] as number[] };
+  const rows = { w: [] as number[], e: [] as number[] };
+  for (let i = 0; i < N; i++) {
+    if (getTileAt(tiles, i, 0, N)?.rail) cols.n.push(i);
+    if (getTileAt(tiles, i, N - 1, N)?.rail) cols.s.push(i);
+    if (getTileAt(tiles, 0, i, N)?.rail) rows.w.push(i);
+    if (getTileAt(tiles, N - 1, i, N)?.rail) rows.e.push(i);
+  }
+  return { cols, rows };
+}
+
+export function getIncomingEdgeRailHint(
+  region: RegionState,
+  sector: RegionSector
+): { axis: 'row' | 'col'; index: number; preferredEdges: Partial<Record<RailEdge, number>> } | null {
+  const findAt = (dx: number, dy: number): RegionSector | undefined => {
+    for (const slot of REGION_SLOTS) {
+      if (slot.dx === dx && slot.dy === dy) return region.sectors[slot.key];
+    }
+    return undefined;
+  };
+  const preferredEdges: Partial<Record<RailEdge, number>> = {};
+  const candidates: Array<{ edge: RailEdge; axis: 'row' | 'col'; index: number; weight: number }> = [];
+
+  const checkNeighbor = (nbr: RegionSector | undefined, targetEdge: RailEdge, axis: 'row' | 'col', index: number | undefined) => {
+    if (!nbr || !nbr.hasRail || index === undefined) return;
+    preferredEdges[targetEdge] = index;
+    const isStrong = nbr.key === region.activeSectorKey || Boolean(nbr.snapshot);
+    candidates.push({ edge: targetEdge, axis, index, weight: isStrong ? 2 : 1 });
+  };
+
+  const wNbr = findAt(sector.dx - 1, sector.dy);
+  checkNeighbor(wNbr, 'w', 'row', wNbr?.edgeRailRows?.e?.[0]);
+  const eNbr = findAt(sector.dx + 1, sector.dy);
+  checkNeighbor(eNbr, 'e', 'row', eNbr?.edgeRailRows?.w?.[0]);
+  const nNbr = findAt(sector.dx, sector.dy - 1);
+  checkNeighbor(nNbr, 'n', 'col', nNbr?.edgeRailCols?.s?.[0]);
+  const sNbr = findAt(sector.dx, sector.dy + 1);
+  checkNeighbor(sNbr, 's', 'col', sNbr?.edgeRailCols?.n?.[0]);
+
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => b.weight - a.weight);
+  return {
+    axis: candidates[0].axis,
+    index: candidates[0].index,
+    preferredEdges,
+  };
 }
 
 export function extractEdgeWaterProfiles(
@@ -648,13 +925,19 @@ export function generateSectorCity(
   gangIds: GangId[],
   region?: RegionState
 ): GeneratedCity {
+  const dryCluster = Boolean(region?.isLandlocked || isDryGeographyType(sector.geographyType));
   const neighborWaterEdges =
-    region && sector.key !== 'C' ? getSectorNeighborWaterEdges(region, sector) : undefined;
+    region && sector.key !== 'C' && !dryCluster ? getSectorNeighborWaterEdges(region, sector) : undefined;
   const edgeWaterProfiles =
-    region && sector.key !== 'C' ? getIncomingEdgeWaterProfiles(region, sector) : undefined;
+    region && sector.key !== 'C' && !dryCluster ? getIncomingEdgeWaterProfiles(region, sector) : undefined;
+  const edgeRailHint =
+    region && sector.key !== 'C' ? getIncomingEdgeRailHint(region, sector) : null;
   const generated = generateProceduralCity(sector.seed, GRID_SIZE, gangIds, {
     settlementKind: sector.kind === 'town' ? 'town' : 'city',
     biome: sector.biome,
+    forceDry: dryCluster,
+    forceRail: sector.hasRail !== undefined ? sector.hasRail : undefined,
+    edgeRailHint,
     neighborWaterEdges,
     edgeWaterProfiles,
   });
@@ -972,6 +1255,7 @@ export function buyBoat(
   boatDefId: string
 ): { state: GameState; ok: boolean; msg: string } {
   if (!isRegionActive(prev)) return { state: prev, ok: false, msg: 'Boats require Neighboring Region plugin.' };
+  if (!regionHasWater(prev)) return { state: prev, ok: false, msg: 'No navigable water in this landlocked region.' };
   if (prev.prison) return { state: prev, ok: false, msg: 'Cannot register watercraft from County.' };
   const def = REGION_BOAT_CATALOG.find((b) => b.id === boatDefId);
   if (!def) return { state: prev, ok: false, msg: 'Boat model unavailable.' };
@@ -1258,6 +1542,29 @@ export function getCrossingOptions(state: GameState, targetKey: RegionSectorKey)
       available: true,
       note: 'Free crossing, adds a little wear & stress',
     });
+    if (active.hasRail && target.hasRail) {
+      const isCommuter = state.city.railLine?.kind === 'commuter';
+      const isDirectCardinal = Math.abs(active.dx - target.dx) + Math.abs(active.dy - target.dy) === 1;
+      const railCost = isCommuter ? 12 : 8;
+      const railRiskScale = isCommuter ? 0.38 : 0.44;
+      options.push({
+        method: 'rail',
+        label: isCommuter ? 'Regional Train' : 'Rail / Freight Hop',
+        cost: railCost,
+        riskPct: clamp(Math.round((heatBase * railRiskScale + wantedBoost * 0.42) * empScale), 2, 58),
+        available: state.player.cash >= railCost,
+        reason: state.player.cash < railCost ? `Need $${railCost}` : undefined,
+        note: activeCrisisKind === 'solar_emp'
+          ? 'Track signals dark — station-to-station clear run'
+          : isCommuter
+            ? isDirectCardinal
+              ? 'Direct border-to-border station express'
+              : 'Connecting regional passenger rail link'
+            : isDirectCardinal
+              ? 'Direct freight spur bypassing highway plate readers'
+              : 'Connecting freight spur bypassing highway stops',
+      });
+    }
     if (activeCoastal && targetCoastal) {
       options.push({
         method: 'charter_boat',
@@ -1504,12 +1811,26 @@ function buildSectorLocalGangsAndNpcs(
   return { gangs: localGangs, newNpcs };
 }
 
-function findArrivalTile(tiles: Tile[], fromKey: RegionSectorKey, toKey: RegionSectorKey, gridSize: number): Tile {
+function findArrivalTile(
+  tiles: Tile[],
+  fromKey: RegionSectorKey,
+  toKey: RegionSectorKey,
+  gridSize: number,
+  method?: RegionCrossingMethod
+): Tile {
   const sf = getSlotForKey(fromKey);
   const st = getSlotForKey(toKey);
   const dx = sf.dx - st.dx;
   const dy = sf.dy - st.dy;
   const mid = Math.floor(gridSize / 2);
+
+  if (method === 'rail') {
+    const station =
+      tiles.find((t) => t.poiType === 'transit_hub') ??
+      tiles.find((t) => t.poiType === 'rail_stop') ??
+      tiles.find((t) => t.rail && !t.isWater && t.isWalkable);
+    if (station) return station;
+  }
 
   const dock = tiles.find((t) => t.poiType === 'dock' || t.landmark === 'dock');
   if (dock && Math.abs(dx) === 1 && Math.abs(dy) === 1) return dock;
@@ -1572,6 +1893,10 @@ export function finalizeSectorArrival(
   const leaveRoads = extractEdgeRoadCoords(next.tiles, NLeave);
   leaving.edgeRoadCols = leaveRoads.cols;
   leaving.edgeRoadRows = leaveRoads.rows;
+  const leaveRails = extractEdgeRailCoords(next.tiles, NLeave);
+  leaving.edgeRailCols = leaveRails.cols;
+  leaving.edgeRailRows = leaveRails.rows;
+  leaving.hasRail = Boolean(next.city.railLine);
   leaving.heatLevel = next.city.heatLevel;
   leaving.economy = next.city.economy;
   leaving.policeSweepActive = next.city.policeSweepActive;
@@ -1647,6 +1972,7 @@ export function finalizeSectorArrival(
       name: target.name,
       seed: target.seed,
       biome: generated.biome,
+      railLine: target.snapshot.city.railLine !== undefined ? target.snapshot.city.railLine : generated.railLine ?? null,
       economy: target.economy,
       heatLevel: target.heatLevel,
       policeSweepActive: target.policeSweepActive,
@@ -1664,6 +1990,7 @@ export function finalizeSectorArrival(
       geographyType: generated.geographyType,
       biome: generated.biome,
       waterName: generated.waterName,
+      railLine: generated.railLine ?? null,
       economy: target.economy,
       heatLevel: target.heatLevel,
       policeSweepActive: target.policeSweepActive,
@@ -1737,34 +2064,42 @@ export function finalizeSectorArrival(
   const warrantFloor = next.player.wantedFugitive ? 42 : 0;
   next.player.heat = clamp(Math.max(warrantFloor, target.playerHeat), 0, 100);
 
-  const arrival = findArrivalTile(next.tiles, fromKey, targetKey, generated.gridSize);
+  const arrival = findArrivalTile(next.tiles, fromKey, targetKey, generated.gridSize, method);
   next.player.tileCol = arrival.col;
   next.player.tileRow = arrival.row;
 
+  const targetRails = extractEdgeRailCoords(next.tiles, generated.gridSize);
   region.activeSectorKey = targetKey;
   region.lastTravelTurn = next.turn;
   region.travelCount = (region.travelCount ?? 0) + 1;
   region.sectors[targetKey] = {
     ...target,
+    hasRail: Boolean(next.city.railLine),
+    edgeRailCols: targetRails.cols,
+    edgeRailRows: targetRails.rows,
     lastVisitedTurn: next.turn,
   };
+  planRegionRailNetwork(region, generated.gridSize);
 
+  const arrivalLineName = next.city.railLine?.name ?? 'regional train';
   const modeWord =
     method === 'drive'
       ? 'drove'
       : method === 'bus'
         ? 'rode the regional bus'
-        : method === 'ferry'
-          ? 'took the ferry'
-          : method === 'charter_boat'
-            ? boat ? 'piloted your boat' : 'chartered a boat'
-            : 'crossed on foot';
+        : method === 'rail'
+          ? `rode ${arrivalLineName}`
+          : method === 'ferry'
+            ? 'took the ferry'
+            : method === 'charter_boat'
+              ? boat ? 'piloted your boat' : 'chartered a boat'
+              : 'crossed on foot';
 
   const feedEntry: Omit<FeedEntry, 'id' | 'turn' | 'month' | 'year'> = {
     category: checkpointTriggered ? 'law' : 'life',
     sectorKey: targetKey,
     location: target.name,
-    title: `Arrived in ${target.name}`,
+    title: method === 'rail' ? `Train Arrived at ${arrival.label}` : `Arrived in ${target.name}`,
     body: `You ${modeWord} from ${leaving.name} into ${target.name} (${target.kind}). ${extraNote}`.trim(),
     deltas: [
       ...(fareCost > 0 ? [{ label: `-$${fareCost}`, tone: 'neg' as const }] : []),

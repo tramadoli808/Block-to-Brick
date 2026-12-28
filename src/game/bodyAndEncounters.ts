@@ -1677,7 +1677,8 @@ export function meetPersonAtVenue(
     factory: { role: 'Plant Shift Foreman', group: 'coworker' },
     dock: { role: 'Harbor Dockhand', group: 'homie' },
     strip_mall: { role: 'Strip Mall Regular', group: 'homie' },
-    transit_hub: { role: 'Metro Commuter', group: 'homie' },
+    transit_hub: { role: 'Station Commuter', group: 'homie' },
+    rail_stop: { role: 'Rail Commuter', group: 'homie' },
   };
   let meta = tile?.landmark ? roleMap[tile.landmark] : undefined;
   if (!meta) {

@@ -43,6 +43,7 @@ export type LandmarkType =
   | 'dock'
   | 'strip_mall'
   | 'transit_hub'
+  | 'rail_stop'
   | null;
 
 export type PoiType = Exclude<LandmarkType, null>;
@@ -492,6 +493,14 @@ export interface Tile {
   roadType: RoadType | null;
   bridgeOverWater?: boolean;
   isWater: boolean;
+  rail?: boolean;
+  railAxis?: 'row' | 'col';
+  railEntry?: 'n' | 's' | 'e' | 'w';
+  railExit?: 'n' | 's' | 'e' | 'w';
+  railPortal?: 'start' | 'end';
+  railStopFacing?: 'n' | 's' | 'e' | 'w';
+  railCrossing?: boolean;
+  railTrestle?: boolean;
   isWalkable: boolean;
   isIndoor: boolean;
   footTraffic: number;
@@ -1168,13 +1177,55 @@ export interface CityColorGradeOverride {
   customSpec?: CustomColorGradeSpec;
 }
 
+export type GeographyMode = 'auto' | 'landlocked' | 'watered';
+
+export type RailEdge = 'n' | 's' | 'e' | 'w';
+export type RailCorridorShape = 'straight' | 'l_bend' | 's_curve';
+
+export interface RailWaypoint {
+  col: number;
+  row: number;
+  entry: RailEdge;
+  exit: RailEdge;
+  curve?: boolean;
+  crossing?: boolean;
+  trestle?: boolean;
+  portal?: 'start' | 'end';
+}
+
+export interface RailStopRef {
+  tileId: string;
+  col: number;
+  row: number;
+  label: string;
+  isMain: boolean;
+  sPos: number;
+}
+
+export interface CityRailLine {
+  axis: 'row' | 'col';
+  index: number;
+  kind: 'freight' | 'commuter';
+  name?: string;
+  shape?: RailCorridorShape;
+  entryEdge?: RailEdge;
+  entryCoord?: number;
+  exitEdge?: RailEdge;
+  exitCoord?: number;
+  waypoints?: RailWaypoint[];
+  stationStopPos?: number;
+  stops?: RailStopRef[];
+}
+
 export interface CityMeta {
   name: string;
   seed: number;
   gridSize: number;
   geographyType?: string;
+  geographyMode?: GeographyMode;
   biome?: CityBiome;
   waterName?: string;
+  railLine?: CityRailLine | null;
   economy: number;
   heatLevel: number;
   bankApyPct: number; // monthly % basis scaled from news
@@ -1193,7 +1244,7 @@ export interface CityMeta {
 export type RegionSectorKey = 'NW' | 'N' | 'NE' | 'W' | 'C' | 'E' | 'SW' | 'S' | 'SE';
 export type RegionSectorKind = 'city' | 'town' | 'ocean' | 'lake';
 export type RegionConnectorKind = 'highway' | 'bridge' | 'ferry' | 'boat_lane' | 'woods' | 'shore';
-export type RegionCrossingMethod = 'drive' | 'bus' | 'walk' | 'ferry' | 'charter_boat';
+export type RegionCrossingMethod = 'drive' | 'bus' | 'rail' | 'walk' | 'ferry' | 'charter_boat';
 export type RegionSeaAction = 'lay_low' | 'dump_hot_evidence' | 'charter_around';
 
 export interface RegionTilePatch {
@@ -1312,6 +1363,10 @@ export interface RegionSector {
   /** Edge road coordinates along each outer border so highway/bridge connectors snap cleanly. */
   edgeRoadCols?: { n?: number[]; s?: number[] };
   edgeRoadRows?: { w?: number[]; e?: number[] };
+  /** Edge rail coordinates along each outer border so rail lines align between neighbors. */
+  hasRail?: boolean;
+  edgeRailCols?: { n?: number[]; s?: number[] };
+  edgeRailRows?: { w?: number[]; e?: number[] };
   snapshot?: RegionSectorSnapshot | null;
 }
 
@@ -1327,6 +1382,7 @@ export interface RegionState {
   clusterSeed: number;
   activeSectorKey: RegionSectorKey;
   bufferTiles: number;
+  isLandlocked?: boolean;
   sectors: Record<RegionSectorKey, RegionSector>;
   connectors: RegionConnector[];
   lastTravelTurn?: number;

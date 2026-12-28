@@ -1,6 +1,12 @@
 import { defaultBodyState, generateStreetEncounter } from './bodyAndEncounters';
 import { isCataclysmsEnabled } from './cityCrises';
-import { JOBS } from './data';
+import {
+  applyProceduralRailCorridor,
+  generateProceduralCity,
+  getFallbackHomeTileId,
+  type GeographyArchetype,
+} from './cityGenerator';
+import { GRID_SIZE, JOBS } from './data';
 import { advanceTurnState, createNpc } from './engine';
 import { getPairTreaty, setPairTreaty } from './gangPolitics';
 import { recordDeath } from './legacy';
@@ -11,17 +17,23 @@ import {
   REGION_BOAT_CATALOG,
   REGION_COMMODITIES,
   REGION_PLUGIN_ID,
+  buildRegionConnectors,
   ensureRegionState,
+  extractEdgeRailCoords,
   finalizeSectorArrival,
   getActiveBoat,
   getActiveSectorKey,
+  getIncomingEdgeRailHint,
   getNpcSectorKey,
   getPlayerCargoCapacity,
   getPlayerCargoUsed,
   getSectorDisplayName,
+  isDryGeographyType,
   isRegionActive,
   isWaterSector,
   moveNpcToSector,
+  planRegionRailNetwork,
+  regionHasWater,
   sellBoat,
   setActiveBoat,
 } from './region';
@@ -824,6 +836,146 @@ export function devTravelToSector(
   const rng = createRng(next.city.seed + next.turn * 7919 + targetKey.charCodeAt(0) * 31);
   const res = finalizeSectorArrival(next, fromKey, targetKey, 'drive', 0, 'Dev jump.', false, rng);
   return { state: res.state, ok: res.ok, msg: res.msg };
+}
+
+export function devForceLandlockedCluster(prev: GameState): { state: GameState; ok: boolean; msg: string } {
+  const next = cloneGameState(prev);
+  next.settings.enabledPlugins = {
+    ...(next.settings.enabledPlugins ?? {}),
+    [REGION_PLUGIN_ID]: true,
+  };
+  next.city.geographyMode = 'landlocked';
+  const region = ensureRegionState(next);
+  region.isLandlocked = true;
+  const rng = createRng(region.clusterSeed + next.turn * 31 + 19);
+  const landCityNames = ['Midland', 'Junction City', 'Crossroads', 'Plainview', 'Oakridge', 'Highland', 'Railhead', 'Mesa Ridge', 'Granite City', 'Red Rock'];
+  const landTownNames = ['Cedar Gap', 'Dusty Mill', 'Silo Creek', 'Pine Flat', 'Crosswind', 'Flatrock', 'Dry Hollow', 'Oak Bend'];
+  let converted = 0;
+
+  for (const key of Object.keys(region.sectors) as RegionSectorKey[]) {
+    const sec = region.sectors[key];
+    if (!sec) continue;
+    if (isWaterSector(sec)) {
+      const toCity = rng() < 0.45;
+      sec.kind = toCity ? 'city' : 'town';
+      sec.name = toCity
+        ? landCityNames[(converted + Math.floor(rng() * landCityNames.length)) % landCityNames.length]
+        : landTownNames[(converted + Math.floor(rng() * landTownNames.length)) % landTownNames.length];
+      sec.populationLabel = toCity ? `${Math.floor(180 + rng() * 480)}k` : `${Math.floor(6 + rng() * 22)}k`;
+      sec.vibe = toCity ? 'Inland metro & freight hub' : 'Dry rural strip & county road';
+      sec.waterName = undefined;
+      sec.biome = rng() < 0.4 ? 'desert' : rng() < 0.72 ? 'temperate' : 'forest';
+      sec.snapshot = null;
+      converted++;
+    }
+    if (key !== region.activeSectorKey) {
+      sec.geographyType = 'inland_corridor';
+      sec.waterName = undefined;
+      sec.edgeWaterProfiles = { n: '0'.repeat(GRID_SIZE), s: '0'.repeat(GRID_SIZE), e: '0'.repeat(GRID_SIZE), w: '0'.repeat(GRID_SIZE) };
+    }
+  }
+  region.connectors = buildRegionConnectors(region.sectors, region.clusterSeed);
+  planRegionRailNetwork(region, next.city.gridSize || GRID_SIZE);
+  if (next.city.activeCrisis?.kind === 'tsunami') {
+    next.city.activeCrisis = null;
+  }
+  const hasWaterNow = regionHasWater(next);
+  return {
+    state: next,
+    ok: !hasWaterNow,
+    msg: converted > 0
+      ? `Cluster locked dry: converted ${converted} water sector${converted === 1 ? '' : 's'} to land.`
+      : 'Cluster marked landlocked (already all land).',
+  };
+}
+
+export function devRerollActiveCityDry(prev: GameState): { state: GameState; ok: boolean; msg: string } {
+  const next = cloneGameState(prev);
+  const newSeed = Math.floor(100000 + Math.random() * 899999);
+  const gangIds = next.gangs.filter((g) => g.isActive !== false).map((g) => g.id);
+  const generated = generateProceduralCity(newSeed, next.city.gridSize || GRID_SIZE, gangIds, {
+    forceDry: true,
+    biome: next.city.biome === 'coastal' ? 'desert' : next.city.biome,
+  });
+  const homeTileId = getFallbackHomeTileId({ ...next, tiles: generated.tiles });
+  for (const t of generated.tiles) t.isHome = t.id === homeTileId;
+  next.tiles = generated.tiles;
+  next.districts = generated.districts;
+  next.pois = generated.pois;
+  next.roads = generated.roads;
+  next.city.seed = newSeed;
+  next.city.geographyType = generated.geographyLabel;
+  next.city.geographyMode = 'landlocked';
+  next.city.biome = generated.biome;
+  next.city.waterName = '';
+  next.city.railLine = generated.railLine ?? null;
+  if (next.city.activeCrisis?.kind === 'tsunami') next.city.activeCrisis = null;
+  next.player.homeTileId = homeTileId;
+  const ht = generated.tiles.find((t) => t.id === homeTileId) ?? generated.tiles[0];
+  if (ht) {
+    next.player.tileCol = ht.col;
+    next.player.tileRow = ht.row;
+  }
+  if (next.region) {
+    const activeKey = next.region.activeSectorKey;
+    const sec = next.region.sectors[activeKey];
+    if (sec) {
+      sec.seed = newSeed;
+      sec.geographyType = 'inland_corridor';
+      sec.biome = generated.biome;
+      sec.waterName = undefined;
+      sec.hasRail = Boolean(generated.railLine);
+      sec.edgeWaterProfiles = { n: '0'.repeat(generated.gridSize), s: '0'.repeat(generated.gridSize), e: '0'.repeat(generated.gridSize), w: '0'.repeat(generated.gridSize) };
+      const rails = extractEdgeRailCoords(generated.tiles, generated.gridSize);
+      sec.edgeRailCols = rails.cols;
+      sec.edgeRailRows = rails.rows;
+    }
+    planRegionRailNetwork(next.region, generated.gridSize);
+  }
+  return {
+    state: next,
+    ok: true,
+    msg: `Rerolled ${next.city.name} dry (0 water${generated.railLine ? ` · ${generated.railLine.kind} rail` : ' · no rail'}).`,
+  };
+}
+
+export function devToggleActiveRail(
+  prev: GameState,
+  mode: 'on' | 'off' | 'reroll'
+): { state: GameState; ok: boolean; msg: string } {
+  const next = cloneGameState(prev);
+  const N = next.city.gridSize || GRID_SIZE;
+  const rng = createRng(next.city.seed + Math.floor(Math.random() * 9973) + 17);
+  const arch: GeographyArchetype = isDryGeographyType(next.city.geographyType)
+    ? 'inland_corridor'
+    : 'horizontal_river';
+  const activeSec = next.region?.sectors[next.region.activeSectorKey];
+  const edgeRailHint = next.region && activeSec ? getIncomingEdgeRailHint(next.region, activeSec) : null;
+  const railLine = applyProceduralRailCorridor(next.tiles, N, rng, {
+    archetype: arch,
+    settlementKind: 'city',
+    homeTileId: next.player.homeTileId,
+    forceRail: mode === 'off' ? false : mode === 'on' ? true : null,
+    edgeRailHint,
+  });
+  next.city.railLine = railLine;
+  if (next.region) {
+    const sec = next.region.sectors[next.region.activeSectorKey];
+    if (sec) {
+      sec.hasRail = Boolean(railLine);
+      const rails = extractEdgeRailCoords(next.tiles, N);
+      sec.edgeRailCols = rails.cols;
+      sec.edgeRailRows = rails.rows;
+    }
+    planRegionRailNetwork(next.region, N);
+  }
+  return {
+    state: next,
+    ok: true,
+    msg: railLine
+      ? `${railLine.name ?? 'Rail'} (${railLine.kind}, ${railLine.axis} ${railLine.index}) active.`
+      : 'Removed rail line from active city.',
+  };
 }
 
 export function devGrantBoat(prev: GameState, boatDefId: string): { state: GameState; ok: boolean; msg: string } {

@@ -737,6 +737,12 @@ export const GEOGRAPHY_CITY_POOLS: Record<string, string[]> = {
     'Cedar Lake', 'Oak Basin', 'Westlake', 'Northlake', 'Parkside',
     'Meadowbrook', 'Willow Creek', 'Lakewood',
   ],
+  inland_corridor: [
+    'Midland', 'Junction City', 'Crossroads', 'Plainview', 'Oakridge',
+    'Highland', 'Railhead', 'Cedar Junction', 'Mesa Ridge', 'Granite City',
+    'Prairie View', 'Red Rock', 'Centerville', 'Ironwood', 'Heartland',
+    'Sunburst', 'Summit Park', 'Union City',
+  ],
 };
 
 export function generateRealisticCityName(

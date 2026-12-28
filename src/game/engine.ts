@@ -209,6 +209,7 @@ import type {
   Gang,
   GangId,
   Gender,
+  GeographyMode,
   HairStyle,
   MilestoneBanner,
   Npc,
@@ -625,7 +626,8 @@ export function createNewGameState(
   seed?: number,
   customCityName?: string,
   customGangs?: Gang[],
-  customStartYear?: number
+  customStartYear?: number,
+  geographyMode: GeographyMode = 'auto'
 ): GameState {
   const worldSeed = seed ?? Math.floor(Math.random() * 900000 + 100000);
   const rng = createRng(worldSeed);
@@ -662,7 +664,12 @@ export function createNewGameState(
       : generateProceduralGangs(rng, rollLeader, packs);
 
   const activeGangIds = gangs.filter((g) => g.isActive !== false).map((g) => g.id);
-  const generated = generateProceduralCity(worldSeed, GRID_SIZE, activeGangIds);
+  const wateredArchPool = ['horizontal_river', 'vertical_river', 'diagonal_river', 'coastal_bay', 'split_confluence', 'central_lake'] as const;
+  const preferredWatered = geographyMode === 'watered' ? pick([...wateredArchPool], rng) : undefined;
+  const generated = generateProceduralCity(worldSeed, GRID_SIZE, activeGangIds, {
+    forceDry: geographyMode === 'landlocked',
+    preferredGeography: preferredWatered,
+  });
   const { tiles, districts, pois, roads, homeTileId } = generated;
   const homeTile = tiles.find((t) => t.id === homeTileId) ?? tiles[0];
   const heritage = generateHeritage(rng);
@@ -680,8 +687,10 @@ export function createNewGameState(
       seed: worldSeed,
       gridSize: generated.gridSize,
       geographyType: generated.geographyLabel,
+      geographyMode,
       biome: generated.biome,
       waterName: generated.waterName,
+      railLine: generated.railLine ?? null,
       economy: 58,
       heatLevel: 20,
       bankApyPct: openerNews.modifier === 'rate_hike' ? 3 : 1,

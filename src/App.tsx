@@ -224,8 +224,10 @@ import {
   getActiveRegionExits,
   getActiveSectorKey,
   getBorderExitForTile,
+  getCrossingOptions,
   getNpcSectorKey,
   getSectorDisplayName,
+  isAdjacentKeys,
   isNpcInActiveSector,
   isRecordInActiveSector,
   isWaterSector,
@@ -288,6 +290,7 @@ import type {
   GameState,
   Gang,
   GangAccessory,
+  GeographyMode,
   GangId,
   Gender,
   HairStyle,
@@ -386,6 +389,8 @@ export default function App() {
   const [setupFacial, setSetupFacial] = useState<FacialHair>(state.player.facialHair);
   const [setupSkin, setSetupSkin] = useState<string>(state.player.skinTone);
   const [setupYear, setSetupYear] = useState<string>(() => String(state.timeline_year));
+  const [setupGeoMode, setSetupGeoMode] = useState<GeographyMode>(state.city.geographyMode ?? 'auto');
+  const [trainTriggerNonce, setTrainTriggerNonce] = useState(0);
   const [setupGangs, setSetupGangs] = useState<Gang[]>(() => state.gangs.map((g) => ({ ...g })));
   const [showGangEditor, setShowGangEditor] = useState(false);
 
@@ -755,8 +760,11 @@ export default function App() {
     }));
     const currentIds = state.gangs.map((g) => g.id).join('|');
     const nextIds = gangs.map((g) => g.id).join('|');
+    const needsGeoRebuild = (state.city.geographyMode ?? 'auto') !== setupGeoMode;
     const baseState =
-      currentIds !== nextIds ? createNewGameState(state.city.seed, cleanCity, gangs, cleanYear) : state;
+      currentIds !== nextIds || needsGeoRebuild
+        ? createNewGameState(state.city.seed, cleanCity, gangs, cleanYear, setupGeoMode)
+        : state;
 
     spawnNewLife({
       baseState,
@@ -791,7 +799,7 @@ export default function App() {
   const handleSurpriseMe = () => {
     const freshSeed = Math.floor(100000 + Math.random() * 899999);
     const rng = createRng(freshSeed + Date.now() % 9973);
-    const freshWorld = createNewGameState(freshSeed);
+    const freshWorld = createNewGameState(freshSeed, undefined, undefined, undefined, setupGeoMode);
 
     const gRoll = rng();
     const gender: Gender = gRoll < 0.46 ? 'man' : gRoll < 0.92 ? 'woman' : 'non-binary';
@@ -892,7 +900,7 @@ export default function App() {
 
   const handleWipeNewCity = () => {
     stopTransit();
-    const fresh = createNewGameState();
+    const fresh = createNewGameState(undefined, undefined, undefined, undefined, setupGeoMode);
     const freshHome = fresh.player.homeTileId || getFallbackHomeTileId(fresh);
     const freshTile = fresh.tiles.find((t) => t.id === freshHome);
     setState(fresh);
@@ -1781,6 +1789,9 @@ export default function App() {
         row: res.state.player.tileRow,
         nonce: Date.now(),
       });
+      if (method === 'rail') {
+        setTrainTriggerNonce((n) => n + 1);
+      }
       setToast(res.msg);
       playSfx(res.checkpointTriggered ? 'ambush' : 'coin', state.settings.muted);
       window.setTimeout(() => setRegionFade(false), 140);
@@ -1788,6 +1799,7 @@ export default function App() {
   };
 
   const handleResolveCheckpoint = (choice: CheckpointChoice) => {
+    const chkMethod = state.pendingCheckpoint?.method;
     const res = resolveRegionCheckpoint(state, choice, undefined, createNpc);
     if (!res.ok) {
       setToast(res.msg);
@@ -1806,6 +1818,9 @@ export default function App() {
           row: res.state.player.tileRow,
           nonce: Date.now(),
         });
+        if (chkMethod === 'rail') {
+          setTrainTriggerNonce((n) => n + 1);
+        }
         setToast(res.msg);
         playSfx('coin', state.settings.muted);
         window.setTimeout(() => setRegionFade(false), 140);
@@ -1969,6 +1984,22 @@ export default function App() {
                 >
                   Roll
                 </button>
+              </div>
+              <div className="mt-1.5 flex items-center gap-1">
+                {(['auto', 'landlocked', 'watered'] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setSetupGeoMode(m)}
+                    className={`h-7 flex-1 border px-1.5 text-[10px] font-medium transition-colors ${
+                      setupGeoMode === m
+                        ? 'border-[#d6a754] bg-[#211a10] text-[#ecebe4]'
+                        : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3] hover:text-[#ecebe4]'
+                    }`}
+                  >
+                    {m === 'auto' ? 'Auto (~25% Dry)' : m === 'landlocked' ? 'Landlocked' : 'Watered'}
+                  </button>
+                ))}
               </div>
             </div>
 
@@ -3483,34 +3514,127 @@ export default function App() {
                 </button>
               )}
 
-              {activePoi === 'transit_hub' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (state.player.cash < 5) return setToast('Metro fare is $5.');
-                    const otherHub =
-                      state.pois.find((p) => (p.poiType === 'transit_hub' || p.poiType === 'bank') && p.tileId !== selectedTile.id) ??
-                      state.pois[0];
-                    if (!otherHub) return;
-                    playSfx('milestone', state.settings.muted);
-                    setState((prev) => ({
-                      ...prev,
-                      player: {
-                        ...prev.player,
-                        cash: prev.player.cash - 5,
-                        tileCol: otherHub.col,
-                        tileRow: otherHub.row,
-                      },
-                    }));
-                    setSelectedTileId(otherHub.tileId);
-                    setFocusRequest({ col: otherHub.col, row: otherHub.row, nonce: Date.now() });
-                    setToast(`Metro express to ${otherHub.label} ($5)`);
-                  }}
-                  className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#6fa2d4] bg-[#141d26] text-[11px] text-[#ecebe4]"
-                >
-                  <Crosshair className="h-3.5 w-3.5 text-[#6fa2d4]" /> Express Rail Transfer ($5)
-                </button>
-              )}
+              {(activePoi === 'transit_hub' || activePoi === 'rail_stop') && (() => {
+                const rail = state.city.railLine;
+                const stops = rail?.stops ?? [];
+                const otherStops = stops.filter((st) => st.tileId !== selectedTile.id);
+                const legacyFallback =
+                  otherStops.length === 0
+                    ? state.pois.find(
+                        (p) => (p.poiType === 'transit_hub' || p.poiType === 'rail_stop' || p.poiType === 'bank') && p.tileId !== selectedTile.id
+                      ) ?? null
+                    : null;
+                const regionalDepartures =
+                  regionEnabled && state.region
+                    ? REGION_SLOTS.filter((sl) => isAdjacentKeys(state.region!.activeSectorKey, sl.key))
+                        .map((sl) => {
+                          const sec = state.region!.sectors[sl.key];
+                          const quote = sec && !isWaterSector(sec)
+                            ? getCrossingOptions(state, sl.key).find((o) => o.method === 'rail' && o.available)
+                            : undefined;
+                          return sec && quote ? { sec, quote } : null;
+                        })
+                        .filter((x): x is NonNullable<typeof x> => Boolean(x))
+                    : [];
+                const shapeLabel =
+                  rail?.shape === 'l_bend'
+                    ? 'L-Bend'
+                    : rail?.shape === 's_curve'
+                      ? 'S-Curve'
+                      : 'Through-Line';
+
+                return (
+                  <div className="col-span-2 space-y-1.5 border border-[#4a7ba7]/60 bg-[#121922] p-2">
+                    <div className="flex items-center justify-between gap-2 text-[10px]">
+                      <span className="font-semibold text-[#ecebe4] truncate">
+                        {rail?.name ?? 'City Rail Transit'}
+                      </span>
+                      <span className="text-[#9896a3] whitespace-nowrap">
+                        {rail ? `${rail.kind === 'commuter' ? 'Commuter' : 'Freight'} · ${shapeLabel}` : 'Platform'}
+                      </span>
+                    </div>
+
+                    {otherStops.length > 0 && (
+                      <div className="space-y-1">
+                        {otherStops.map((stop) => (
+                          <button
+                            key={stop.tileId}
+                            type="button"
+                            onClick={() => {
+                              if (state.player.cash < 5) return setToast('Rail fare is $5.');
+                              playSfx('milestone', state.settings.muted);
+                              setState((prev) => ({
+                                ...prev,
+                                player: {
+                                  ...prev.player,
+                                  cash: prev.player.cash - 5,
+                                  tileCol: stop.col,
+                                  tileRow: stop.row,
+                                },
+                              }));
+                              setSelectedTileId(stop.tileId);
+                              setFocusRequest({ col: stop.col, row: stop.row, nonce: Date.now() });
+                              setToast(`Rode ${rail?.name ?? 'rail'} to ${stop.label} ($5)`);
+                            }}
+                            className="flex h-8 w-full items-center justify-between gap-2 border border-[#2d455e] bg-[#0d1218] px-2 text-[10px] text-[#ecebe4] hover:border-[#6fa2d4]"
+                          >
+                            <span className="flex items-center gap-1.5 truncate">
+                              <Crosshair className="h-3 w-3 shrink-0 text-[#6fa2d4]" />
+                              <span className="truncate">Ride to {stop.label}</span>
+                            </span>
+                            <span className="shrink-0 font-semibold text-[#d6a754] tabular-nums whitespace-nowrap">$5</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {otherStops.length === 0 && legacyFallback && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (state.player.cash < 5) return setToast('Metro fare is $5.');
+                          playSfx('milestone', state.settings.muted);
+                          setState((prev) => ({
+                            ...prev,
+                            player: {
+                              ...prev.player,
+                              cash: prev.player.cash - 5,
+                              tileCol: legacyFallback.col,
+                              tileRow: legacyFallback.row,
+                            },
+                          }));
+                          setSelectedTileId(legacyFallback.tileId);
+                          setFocusRequest({ col: legacyFallback.col, row: legacyFallback.row, nonce: Date.now() });
+                          setToast(`Metro express to ${legacyFallback.label} ($5)`);
+                        }}
+                        className="flex h-8 w-full items-center justify-center gap-1 border border-[#6fa2d4] bg-[#141d26] text-[10px] text-[#ecebe4]"
+                      >
+                        <Crosshair className="h-3.5 w-3.5 text-[#6fa2d4]" /> Express Rail Transfer ($5)
+                      </button>
+                    )}
+
+                    {regionalDepartures.length > 0 && (
+                      <div className="space-y-1 border-t border-[#262632] pt-1.5">
+                        <div className="text-[10px] text-[#9896a3]">Regional Rail Departures</div>
+                        {regionalDepartures.map(({ sec, quote }) => (
+                          <button
+                            key={sec.key}
+                            type="button"
+                            disabled={Boolean(state.prison && state.prison.monthsLeft > 0) || state.player.cash < quote.cost}
+                            onClick={() => handleRegionTravel(sec.key, 'rail')}
+                            className="flex h-8 w-full items-center justify-between gap-2 border border-[#3a4a38] bg-[#101610] px-2 text-[10px] text-[#ecebe4] hover:border-[#4fb477] disabled:opacity-40"
+                          >
+                            <span className="truncate">Train to {sec.name} ({sec.key})</span>
+                            <span className="shrink-0 font-semibold text-[#d6a754] tabular-nums whitespace-nowrap">
+                              ${quote.cost} · Risk {quote.riskPct}%
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               {!selectedTile.isRoad && !selectedTile.isWater && selectedTile.isWalkable && (
                 <button
@@ -4089,6 +4213,8 @@ export default function App() {
                 focusRequest={focusRequest}
                 citySeed={state.city.seed}
                 cityBiome={state.city.biome}
+                railLine={state.city.railLine ?? null}
+                trainTriggerNonce={trainTriggerNonce}
                 onSelectTile={(id) => {
                   setSelectedTileId(id);
                   playSfx('click', state.settings.muted);
@@ -6413,15 +6539,26 @@ export default function App() {
         onSyncCustomGangs={handleSyncCustomGangs}
         onCustomPacksChanged={handleCustomPacksChanged}
         onTriggerCrisis={(kind) => {
+          const isDry =
+            state.city.geographyType === 'inland_corridor' ||
+            state.city.geographyType === 'Inland Corridor' ||
+            Boolean(state.region?.isLandlocked);
           setState((prev) => (kind ? triggerManualCrisis(prev, kind) : clearCityCrisis(prev)));
           playSfx(kind ? 'ambush' : 'click', state.settings.muted);
-          setToast(kind ? `${CRISIS_META[kind].title} triggered.` : 'City crisis cleared.');
+          setToast(
+            kind
+              ? kind === 'tsunami' && isDry
+                ? `${CRISIS_META[kind].title} manually forced (inland city override).`
+                : `${CRISIS_META[kind].title} triggered.`
+              : 'City crisis cleared.'
+          );
         }}
         onDevUpdateState={(next) => setState(next)}
         onDevFocusTile={(col, row) => {
           setSelectedTileId(`${col},${row}`);
           setFocusRequest({ col, row, nonce: Date.now() });
         }}
+        onSendTrain={() => setTrainTriggerNonce((n) => n + 1)}
       />
 
       {/* PINNED + NEXT TURN & BOTTOM 5-TAB NAV */}

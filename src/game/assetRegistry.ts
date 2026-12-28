@@ -461,7 +461,7 @@ export const ASSET_REGISTRY: Record<string, AssetDefinition> = {
   poi_transit_hub: {
     key: 'poi_transit_hub',
     category: 'poi',
-    label: 'Metro Rail Transit Hub',
+    label: 'Central Train Station',
     poiHint: 'transit_hub',
     procedural: {
       shape: 'plaza',
@@ -472,7 +472,24 @@ export const ASSET_REGISTRY: Record<string, AssetDefinition> = {
       strokeColor: '#6fa2d4',
       groundColor: '#222b36',
       accentColor: '#6fa2d4',
-      tag: 'RAIL',
+      tag: 'STATION',
+    },
+  },
+  poi_rail_stop: {
+    key: 'poi_rail_stop',
+    category: 'poi',
+    label: 'Rail Platform Stop',
+    poiHint: 'rail_stop',
+    procedural: {
+      shape: 'plaza',
+      baseColor: '#181c22',
+      topColor: '#35404e',
+      leftColor: '#242c36',
+      rightColor: '#1a2028',
+      strokeColor: '#8ba8c4',
+      groundColor: '#242a32',
+      accentColor: '#d6a754',
+      tag: 'STOP',
     },
   },
   poi_clinic_medical: {

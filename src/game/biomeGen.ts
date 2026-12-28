@@ -226,6 +226,12 @@ export function pickCityBiome(
     if (roll < 0.78) return 'mixed';
     return 'temperate';
   }
+  if (geographyType === 'inland_corridor') {
+    if (roll < 0.34) return 'desert';
+    if (roll < 0.64) return 'temperate';
+    if (roll < 0.84) return 'forest';
+    return 'mixed';
+  }
   // Rivers & confluences: even variety across all 5 biomes
   if (roll < 0.24) return 'temperate';
   if (roll < 0.46) return 'desert';
@@ -461,7 +467,7 @@ export function applyBiomeAndSettlementShaping(
   const ruralPool = getBiomeRuralPool(biome);
 
   for (const t of tiles) {
-    if (t.isWater || t.isHome) continue;
+    if (t.isWater || t.isHome || t.rail || t.railStopFacing) continue;
     const nearWater = hasAdjWater(t.col, t.row);
     const nearRoad = hasAdjRoad(t.col, t.row);
     const dist = Math.hypot(t.col - mid, t.row - mid);
@@ -492,8 +498,8 @@ export function applyBiomeAndSettlementShaping(
         continue;
       }
 
-      // Outer town ring: thin spare side streets so countryside breathes
-      if (t.isRoad && !isProtectedPoi) {
+      // Outer town ring: thin spare side streets so countryside breathes (keep rail crossings intact)
+      if (t.isRoad && !isProtectedPoi && !t.rail) {
         if (hVal < 0.72) {
           t.isRoad = false;
           t.roadType = null;
@@ -506,16 +512,17 @@ export function applyBiomeAndSettlementShaping(
 
       if (isProtectedPoi) continue;
 
-      // Place authentic rural buildings along roads or outskirts
-      if (nearRoad && hVal < 0.34 && dist < coreRadius + 4.4) {
+      // Place authentic rural buildings along roads or outskirts (never on rail corridor)
+      if (!t.rail && nearRoad && hVal < 0.34 && dist < coreRadius + 4.4) {
         const structKey = ruralPool[Math.floor(hash2d(citySeed + 227, t.col, t.row) * ruralPool.length)];
         applyRuralStructure(t, structKey);
-      } else if (hVal > 0.88 && dist < coreRadius + 5.2) {
+      } else if (!t.rail && hVal > 0.88 && dist < coreRadius + 5.2) {
         const structKey = ruralPool[Math.floor(hash2d(citySeed + 313, t.col, t.row) * ruralPool.length)];
         applyRuralStructure(t, structKey);
       } else {
         const oz = chooseOutskirtZone(biome, t.col, t.row, citySeed, nearWater);
         applyOpenTerrainTile(t, oz, nVal, hVal);
+        if (t.rail) t.label = 'Rail Corridor';
       }
       continue;
     }
@@ -557,12 +564,13 @@ export function applyBiomeAndSettlementShaping(
     if (isOuterEdge && biome !== 'temperate' && !t.turfOwnerId && (t.zone === 'suburbs' || t.zone === 'industrial' || t.zone === 'hood')) {
       const pocketThreshold = biome === 'desert' ? 0.50 : biome === 'forest' ? 0.54 : biome === 'mixed' ? 0.56 : 0.62;
       if (nVal > pocketThreshold) {
-        if (nearRoad && hVal < 0.24) {
+        if (!t.rail && nearRoad && hVal < 0.24) {
           const structKey = ruralPool[Math.floor(hash2d(citySeed + 193, t.col, t.row) * ruralPool.length)];
           applyRuralStructure(t, structKey);
         } else {
           const oz = chooseOutskirtZone(biome, t.col, t.row, citySeed, nearWater);
           applyOpenTerrainTile(t, oz, nVal, hVal);
+          if (t.rail) t.label = 'Rail Corridor';
         }
       }
     }

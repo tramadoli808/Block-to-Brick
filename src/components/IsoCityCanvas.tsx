@@ -44,7 +44,7 @@ import {
   getBiomeStructureSprite,
   type BiomeGroundKind,
 } from '../game/biomeSprites';
-import type { CityBiome, RegionSectorKey, RegionState } from '../game/types';
+import type { CityBiome, CityRailLine, RegionSectorKey, RegionState } from '../game/types';
 import {
   PIXEL_HILL_FAR_H,
   PIXEL_HILL_NEAR_H,
@@ -72,6 +72,14 @@ import {
 } from '../game/pixelLotAndPropSprites';
 import { getPixelBuildingSprite } from '../game/pixelBuildingSprites';
 import { ambientAudio } from '../game/ambientAudio';
+import {
+  buildNormalizedWaypoints,
+  drawBakedRailAndPlatforms,
+  drawBrickPortalArchTop,
+  drawCrossbuckSignalsLive,
+  drawIso3DTrain,
+  type CrossingSignalCoord,
+} from '../game/railRenderer';
 import {
   buildTerritorySignature,
   computeTerritoryOverlay,
@@ -125,6 +133,8 @@ interface IsoCityCanvasProps {
   focusRequest: { col: number; row: number; nonce: number } | null;
   citySeed?: number;
   cityBiome?: CityBiome;
+  railLine?: CityRailLine | null;
+  trainTriggerNonce?: number;
   onSelectTile: (tileId: string) => void;
   regionEnabled?: boolean;
   region?: RegionState;
@@ -174,8 +184,10 @@ interface IsoStaticCache {
   baseKey: string;
   bakedZoom: number;
   groundCanvas: HTMLCanvasElement;
-  buildingsCanvas: HTMLCanvasElement;
-  emissiveCanvas: HTMLCanvasElement | null;
+  buildingsBackCanvas: HTMLCanvasElement;
+  buildingsFrontCanvas: HTMLCanvasElement;
+  emissiveBackCanvas: HTMLCanvasElement | null;
+  emissiveFrontCanvas: HTMLCanvasElement | null;
   originX: number;
   originY: number;
   logicalW: number;
@@ -191,6 +203,7 @@ interface IsoStaticCache {
   fireCoords: Array<{ sx: number; cy: number; h: number; bw: number }>;
   patrolCoords: Array<{ sx: number; sy: number }>;
   lampGlowCoords: Array<{ sx: number; sy: number }>;
+  crossingCoords: CrossingSignalCoord[];
 }
 
 const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
@@ -211,6 +224,8 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
   focusRequest,
   citySeed = 1,
   cityBiome,
+  railLine = null,
+  trainTriggerNonce = 0,
   onSelectTile,
   regionEnabled = false,
   region,
@@ -240,6 +255,10 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
   );
 
   const roadRuns = useMemo(() => buildRoadRuns(tiles, gridSize), [tiles, gridSize]);
+  const railWaypoints = useMemo(
+    () => buildNormalizedWaypoints(railLine, gridSize, tiles),
+    [railLine, gridSize, tiles]
+  );
 
   const gangMap = useMemo(() => {
     const m = new Map<GangId, Gang>();
@@ -278,7 +297,14 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
             (t.isFront ? 1 : 0) |
             (t.hasGraffiti ? 2 : 0) |
             (t.isHome ? 4 : 0) |
-            (t.heat >= 70 ? 8 : 0)),
+            (t.heat >= 70 ? 8 : 0) |
+            (t.rail ? 256 : 0) |
+            (t.railCrossing ? 512 : 0) |
+            (t.railTrestle ? 1024 : 0) |
+            (t.railPortal === 'start' ? 2048 : t.railPortal === 'end' ? 4096 : 0) |
+            (t.railStopFacing ? t.railStopFacing.charCodeAt(0) << 13 : 0) |
+            (t.railEntry ? t.railEntry.charCodeAt(0) << 17 : 0) |
+            (t.railExit ? t.railExit.charCodeAt(0) << 21 : 0)),
         16777619
       );
       h = Math.imul(h ^ Math.round(t.height * 10), 16777619);
@@ -308,6 +334,31 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
 
   const staticCacheRef = useRef<IsoStaticCache | null>(null);
   const lampSpriteRef = useRef<{ tod: string; canvas: HTMLCanvasElement } | null>(null);
+  const trainStateRef = useRef<{
+    headPos: number;
+    dir: 1 | -1;
+    maxSpeed: number;
+    curSpeed: number;
+    carCount: number;
+    pauseTimer: number;
+    dwellTimer: number;
+    dwelledStops: Set<string>;
+    seedKey: string;
+    lastTrigger: number;
+    forceRun: boolean;
+  }>({
+    headPos: 2,
+    dir: 1,
+    maxSpeed: 1.5,
+    curSpeed: 1.2,
+    carCount: 4,
+    pauseTimer: 0,
+    dwellTimer: 0,
+    dwelledStops: new Set(),
+    seedKey: '',
+    lastTrigger: 0,
+    forceRun: false,
+  });
 
   // Memoize outer border edges & cluster centroids; only recompute when turf ownership or diplomacy actually changes
   const territoryCacheRef = useRef<TerritoryOverlayData | null>(null);
@@ -640,7 +691,10 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
 
       const zoomKey = Math.round(zoom * 100);
       const activeCrisisKey = crisisKind ?? 'none';
-      const baseKey = `${dpr}:${cityBiome ?? 'temperate'}:${regionWaterMaskKey}:${timeOfDay}:${activeCrisisKey}:${showTerritories ? 1 : 0}:${settings.ambientTraffic}:${settings.colorBlindPatterns ? 1 : 0}:${pixelOn ? 1 : 0}:${pixelLightingAo ? 1 : 0}:${selectedTileId ?? ''}:${policeSweepActive ? 1 : 0}:${player.tileCol},${player.tileRow},${player.prisonMonths > 0 ? 1 : 0}:${territoryOverlay.signature}:${tileVisualHash}:${memorialKey}:${districts.length}:${pendingAmbush?.tileId ?? ''}`;
+      const railSig = railLine
+        ? `${railLine.kind}:${railLine.shape ?? railLine.axis}:${railLine.index}:${railWaypoints.length}:${railLine.entryEdge ?? ''}${railLine.entryCoord ?? ''}:${railLine.exitEdge ?? ''}${railLine.exitCoord ?? ''}`
+        : 'norail';
+      const baseKey = `${dpr}:${cityBiome ?? 'temperate'}:${regionWaterMaskKey}:${railSig}:${timeOfDay}:${activeCrisisKey}:${showTerritories ? 1 : 0}:${settings.ambientTraffic}:${settings.colorBlindPatterns ? 1 : 0}:${pixelOn ? 1 : 0}:${pixelLightingAo ? 1 : 0}:${selectedTileId ?? ''}:${policeSweepActive ? 1 : 0}:${player.tileCol},${player.tileRow},${player.prisonMonths > 0 ? 1 : 0}:${territoryOverlay.signature}:${tileVisualHash}:${memorialKey}:${districts.length}:${pendingAmbush?.tileId ?? ''}`;
       const cacheKey = `${zoomKey}:${baseKey}`;
 
       let cache = staticCacheRef.current;
@@ -664,6 +718,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
       const fireCoords: IsoStaticCache['fireCoords'] = [];
       const patrolCoords: IsoStaticCache['patrolCoords'] = [];
       const lampGlowCoords: IsoStaticCache['lampGlowCoords'] = [];
+      let crossingCoords: IsoStaticCache['crossingCoords'] = [];
 
       // O(N) diagonal painter's order helper (used only during infrequent cache bakes)
       const visitDiagonal = (fn: (tile: Tile) => void) => {
@@ -704,31 +759,45 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
         const gCanvas = document.createElement('canvas');
         gCanvas.width = Math.max(1, Math.floor(logicalW * cacheScale));
         gCanvas.height = Math.max(1, Math.floor(logicalH * cacheScale));
-        const bCanvas = document.createElement('canvas');
-        bCanvas.width = gCanvas.width;
-        bCanvas.height = gCanvas.height;
-        const eCanvas = pixelOn && isLitTime ? document.createElement('canvas') : null;
-        if (eCanvas) {
-          eCanvas.width = gCanvas.width;
-          eCanvas.height = gCanvas.height;
+        const bBackCanvas = document.createElement('canvas');
+        bBackCanvas.width = gCanvas.width;
+        bBackCanvas.height = gCanvas.height;
+        const bFrontCanvas = document.createElement('canvas');
+        bFrontCanvas.width = gCanvas.width;
+        bFrontCanvas.height = gCanvas.height;
+        const eBackCanvas = pixelOn && isLitTime ? document.createElement('canvas') : null;
+        const eFrontCanvas = pixelOn && isLitTime ? document.createElement('canvas') : null;
+        if (eBackCanvas) {
+          eBackCanvas.width = gCanvas.width;
+          eBackCanvas.height = gCanvas.height;
+        }
+        if (eFrontCanvas) {
+          eFrontCanvas.width = gCanvas.width;
+          eFrontCanvas.height = gCanvas.height;
         }
 
         const gCtx = gCanvas.getContext('2d');
-        const bCtx = bCanvas.getContext('2d');
-        const eCtx = eCanvas ? eCanvas.getContext('2d') : null;
-        if (!gCtx || !bCtx) return;
+        const bBackCtx = bBackCanvas.getContext('2d');
+        const bFrontCtx = bFrontCanvas.getContext('2d');
+        const eBackCtx = eBackCanvas ? eBackCanvas.getContext('2d') : null;
+        const eFrontCtx = eFrontCanvas ? eFrontCanvas.getContext('2d') : null;
+        if (!gCtx || !bBackCtx || !bFrontCtx) return;
 
         gCtx.setTransform(cacheScale, 0, 0, cacheScale, 0, 0);
-        bCtx.setTransform(cacheScale, 0, 0, cacheScale, 0, 0);
-        if (eCtx) eCtx.setTransform(cacheScale, 0, 0, cacheScale, 0, 0);
+        bBackCtx.setTransform(cacheScale, 0, 0, cacheScale, 0, 0);
+        bFrontCtx.setTransform(cacheScale, 0, 0, cacheScale, 0, 0);
+        if (eBackCtx) eBackCtx.setTransform(cacheScale, 0, 0, cacheScale, 0, 0);
+        if (eFrontCtx) eFrontCtx.setTransform(cacheScale, 0, 0, cacheScale, 0, 0);
 
         cache = {
           key: cacheKey,
           baseKey,
           bakedZoom: zoom,
           groundCanvas: gCanvas,
-          buildingsCanvas: bCanvas,
-          emissiveCanvas: eCanvas,
+          buildingsBackCanvas: bBackCanvas,
+          buildingsFrontCanvas: bFrontCanvas,
+          emissiveBackCanvas: eBackCanvas,
+          emissiveFrontCanvas: eFrontCanvas,
           originX,
           originY,
           logicalW,
@@ -744,6 +813,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
           fireCoords,
           patrolCoords,
           lampGlowCoords,
+          crossingCoords,
         };
         staticCacheRef.current = cache;
 
@@ -1399,7 +1469,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
               ? 0.92
               : 0.72;
         visitDiagonal((tile) => {
-          if (tile.isRoad || (tile.isWater && !tile.bridgeOverWater) || tile.bridgeOverWater) return;
+          if (tile.isRoad || (tile.isWater && !tile.bridgeOverWater) || tile.bridgeOverWater || tile.rail) return;
           const asset = tileAssets.get(tile.id) ?? getAsset(tile.assetKey, tile.zoneType ?? tile.zone, tile.poiType ?? tile.landmark);
           const proc = asset.procedural;
           if (proc.shape === 'court' || proc.shape === 'park' || proc.shape === 'dock' || proc.shape === 'hill') {
@@ -1431,13 +1501,51 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
         });
       }
 
-      // Switch bake target to buildings offscreen canvas (keeps ambient cars cleanly behind tall roofs!)
-      const bBakeCtx = cache.buildingsCanvas.getContext('2d');
-      const eBakeCtx = cache.emissiveCanvas ? cache.emissiveCanvas.getContext('2d') : null;
-      if (bBakeCtx) ctx = bBakeCtx;
+      // PASS A.75: Baked isometric curved/straight rail tracks, trestles, grade crossings, raised station platforms & portal mouths
+      crossingCoords = drawBakedRailAndPlatforms(
+        ctx,
+        tiles,
+        railLine,
+        gridSize,
+        camX,
+        camY,
+        halfW,
+        halfH,
+        zoom,
+        timeOfDay,
+        visitDiagonal
+      );
+      if (cache) cache.crossingCoords = crossingCoords;
+
+      // Split baked structures into Back (behind rail, drawn before train) & Front (foreground south/east + portal tops, drawn after train)
+      const bBackBakeCtx = cache.buildingsBackCanvas.getContext('2d');
+      const bFrontBakeCtx = cache.buildingsFrontCanvas.getContext('2d');
+      const eBackBakeCtx = cache.emissiveBackCanvas ? cache.emissiveBackCanvas.getContext('2d') : null;
+      const eFrontBakeCtx = cache.emissiveFrontCanvas ? cache.emissiveFrontCanvas.getContext('2d') : null;
+      const isTileInFrontOfRail = (bc: number, br: number, isPortal: boolean): boolean => {
+        if (isPortal) return true;
+        if (railWaypoints.length === 0) return false;
+        const bDiff = bc - br;
+        const bSum = bc + br;
+        for (let wi = 0; wi < railWaypoints.length; wi++) {
+          const wp = railWaypoints[wi];
+          if (Math.abs(wp.col - wp.row - bDiff) <= 1.25) {
+            const dSum = bSum - (wp.col + wp.row);
+            if (dSum > 0 && dSum <= 7.0) return true;
+          }
+        }
+        return false;
+      };
 
       // PASS B: Structures, POIs, props, upgrades, murals, ambush & player beacons
       visitDiagonal((tile) => {
+        const inFrontOfRail = isTileInFrontOfRail(tile.col, tile.row, Boolean(tile.railPortal));
+        if (inFrontOfRail && bFrontBakeCtx) {
+          ctx = bFrontBakeCtx;
+        } else if (bBackBakeCtx) {
+          ctx = bBackBakeCtx;
+        }
+        const eBakeCtx = inFrontOfRail ? eFrontBakeCtx : eBackBakeCtx;
         const sx = (tile.col - tile.row) * halfW + camX;
         const sy = (tile.col + tile.row) * halfH + camY;
 
@@ -1510,6 +1618,13 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
           return;
         }
         if (tile.isWater && !tile.bridgeOverWater) {
+          return;
+        }
+        // Keep rail corridor tiles clear of buildings, and bake brick arch portals strictly onto Front layer over train
+        if (tile.rail) {
+          if (tile.railPortal && bFrontBakeCtx) {
+            drawBrickPortalArchTop(bFrontBakeCtx, tile, camX, camY, halfW, halfH, zoom, timeOfDay);
+          }
           return;
         }
 
@@ -1954,6 +2069,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
 
       });
 
+      if (bFrontBakeCtx) ctx = bFrontBakeCtx;
       // Macro District Floating Labels when zoomed out or comfortably framed
       if (districts.length > 0 && zoom <= 0.92) {
         ctx.font = `600 ${clamp(Math.round(9.5 * zoom + 2), 8, 12)}px "JetBrains Mono", monospace`;
@@ -2162,24 +2278,196 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
           }
         }
 
-        // 3. BLIT cached buildings, POIs, props, tags & floating labels
+        // 2b. BLIT rear buildings & stations (north/west of the rail so train never drives under rear buildings!)
         ctx.save();
         if (settings.pixelArtRoads) {
           ctx.imageSmoothingEnabled = false;
         }
         ctx.drawImage(
-          cache.buildingsCanvas,
+          cache.buildingsBackCanvas,
           drawX,
           drawY,
           cache.logicalW * cacheZoomScale,
           cache.logicalH * cacheZoomScale
         );
-        // 3b. Emissive dusk/night window, storefront & streetlamp glow pass (0-rebake toggle!)
-        if (pixelWindowGlow && isLitTime && cache.emissiveCanvas) {
+        if (pixelWindowGlow && isLitTime && cache.emissiveBackCanvas) {
           ctx.globalCompositeOperation = 'lighter';
           ctx.globalAlpha = timeOfDay === 'night' ? 0.56 : 0.36;
           ctx.drawImage(
-            cache.emissiveCanvas,
+            cache.emissiveBackCanvas,
+            drawX,
+            drawY,
+            cache.logicalW * cacheZoomScale,
+            cache.logicalH * cacheZoomScale
+          );
+        }
+        ctx.restore();
+
+        // 2c. Animated true-isometric 3D multi-car train + realistic station dwell & approach crossing lights
+        let trainActiveNow = false;
+        let activeHeadS = 0;
+        const tsRef = trainStateRef.current;
+        if (trainTriggerNonce !== tsRef.lastTrigger) {
+          tsRef.lastTrigger = trainTriggerNonce;
+          tsRef.pauseTimer = 0;
+          tsRef.dwellTimer = 0;
+          tsRef.dwelledStops = new Set();
+          tsRef.forceRun = true;
+          tsRef.curSpeed = Math.max(0.75, tsRef.maxSpeed * 0.65);
+          tsRef.headPos = tsRef.dir === 1 ? 0.15 : Math.max(0.2, railWaypoints.length - 0.15);
+        }
+        if (railLine && railWaypoints.length >= 2 && (settings.ambientTraffic !== 'low' || tsRef.forceRun) && !isGridOut) {
+          const ts = tsRef;
+          const M = railWaypoints.length;
+          const isCommuter = railLine.kind === 'commuter';
+          const carCount = isCommuter ? 4 : 6;
+          const carSpacing = 0.82;
+          const tailOffset = (carCount - 1) * carSpacing + 0.6;
+          const mainStopS = railLine.stationStopPos ?? M * 0.5;
+          const seedKey = `${citySeed}:${railLine.axis}:${railLine.index}:${railLine.kind}:${railLine.shape ?? ''}:${M}`;
+          if (ts.seedKey !== seedKey) {
+            ts.seedKey = seedKey;
+            ts.dir = (citySeed % 2 === 0 ? 1 : -1) as 1 | -1;
+            ts.maxSpeed = isCommuter ? 1.55 : 1.12;
+            ts.curSpeed = ts.maxSpeed * 0.85;
+            ts.carCount = carCount;
+            ts.headPos = clamp(
+              ts.dir === 1 ? mainStopS - 1.8 : mainStopS + 1.8,
+              0.8,
+              Math.max(1.2, M - 0.8)
+            );
+            ts.pauseTimer = 0;
+            ts.dwellTimer = 0;
+            ts.dwelledStops = new Set();
+            ts.forceRun = false;
+          }
+
+          const dtSec = dt / 1000;
+          if (!prefersReducedMotion) {
+            if (ts.pauseTimer > 0) {
+              ts.pauseTimer = Math.max(0, ts.pauseTimer - dtSec);
+            } else if (ts.dwellTimer > 0) {
+              ts.dwellTimer = Math.max(0, ts.dwellTimer - dtSec);
+              ts.curSpeed = 0;
+            } else {
+              // Check upcoming station/stop dwell
+              const stopTargets: Array<{ key: string; sPos: number; dwellSec: number }> = [];
+              if (railLine.stops && railLine.stops.length > 0) {
+                for (const st of railLine.stops) {
+                  if (!isCommuter && !st.isMain) continue;
+                  stopTargets.push({
+                    key: st.tileId,
+                    sPos: st.sPos,
+                    dwellSec: st.isMain ? (isCommuter ? 2.8 : 1.5) : 1.8,
+                  });
+                }
+              } else if (railLine.stationStopPos !== undefined) {
+                stopTargets.push({
+                  key: 'main',
+                  sPos: railLine.stationStopPos,
+                  dwellSec: isCommuter ? 2.8 : 1.5,
+                });
+              }
+
+              let nearestAheadDist = Infinity;
+              let nearestStop: { key: string; sPos: number; dwellSec: number } | null = null;
+              for (const st of stopTargets) {
+                if (ts.dwelledStops.has(st.key)) continue;
+                const d = (st.sPos - ts.headPos) * ts.dir;
+                if (d >= -0.08 && d < nearestAheadDist) {
+                  nearestAheadDist = d;
+                  nearestStop = st;
+                }
+              }
+
+              if (nearestStop && nearestAheadDist <= 0.14) {
+                ts.headPos = nearestStop.sPos;
+                ts.dwelledStops.add(nearestStop.key);
+                ts.dwellTimer = nearestStop.dwellSec;
+                ts.curSpeed = 0;
+              } else {
+                const targetSpeed =
+                  nearestStop && nearestAheadDist < 2.2
+                    ? Math.max(0.32, ts.maxSpeed * (nearestAheadDist / 2.2))
+                    : ts.maxSpeed;
+                ts.curSpeed += (targetSpeed - ts.curSpeed) * Math.min(1, dtSec * 3.5);
+                ts.headPos += ts.dir * ts.curSpeed * dtSec;
+
+                const passedEnd =
+                  ts.dir === 1 ? ts.headPos - tailOffset > M + 0.25 : ts.headPos + tailOffset < -0.25;
+                if (passedEnd) {
+                  ts.dir = (ts.dir === 1 ? -1 : 1) as 1 | -1;
+                  ts.headPos = ts.dir === 1 ? -0.1 : M + 0.1;
+                  ts.curSpeed = ts.maxSpeed * 0.55;
+                  ts.dwelledStops = new Set();
+                  ts.forceRun = false;
+                  ts.pauseTimer = 14 + (Math.abs(citySeed) % 9);
+                }
+              }
+            }
+          } else {
+            // Reduced motion: showcase train neatly docked at the main station platform
+            ts.pauseTimer = 0;
+            ts.headPos = mainStopS;
+          }
+
+          if (ts.pauseTimer <= 0) {
+            trainActiveNow = true;
+            activeHeadS = ts.headPos;
+            drawIso3DTrain(
+              ctx,
+              railWaypoints,
+              railLine,
+              ts.headPos,
+              ts.dir,
+              camX,
+              camY,
+              halfW,
+              halfH,
+              zoom,
+              viewW,
+              viewH,
+              timeOfDay,
+              isGridOut,
+              prefersReducedMotion,
+              now
+            );
+          }
+        }
+
+        if (cache.crossingCoords.length > 0) {
+          drawCrossbuckSignalsLive(
+            ctx,
+            cache.crossingCoords,
+            trainActiveNow,
+            activeHeadS,
+            camX,
+            camY,
+            cacheZoomScale,
+            zoom,
+            now,
+            isGridOut
+          );
+        }
+
+        // 3. BLIT foreground buildings, brick tunnel portals, tags & floating district labels
+        ctx.save();
+        if (settings.pixelArtRoads) {
+          ctx.imageSmoothingEnabled = false;
+        }
+        ctx.drawImage(
+          cache.buildingsFrontCanvas,
+          drawX,
+          drawY,
+          cache.logicalW * cacheZoomScale,
+          cache.logicalH * cacheZoomScale
+        );
+        // 3b. Emissive dusk/night foreground window & storefront glow pass
+        if (pixelWindowGlow && isLitTime && cache.emissiveFrontCanvas) {
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.globalAlpha = timeOfDay === 'night' ? 0.56 : 0.36;
+          ctx.drawImage(
+            cache.emissiveFrontCanvas,
             drawX,
             drawY,
             cache.logicalW * cacheZoomScale,
@@ -2681,6 +2969,9 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
     territoryOverlay,
     getTileGeom,
     centerWholeCity,
+    cityBiome,
+    railLine,
+    trainTriggerNonce,
     regionEnabled,
     region,
     regionExits,

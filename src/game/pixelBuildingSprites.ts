@@ -439,7 +439,7 @@ export function resolveBuildingMaterial(
     if (cityBiome === 'coastal' && !poi && v === 2) return 'seafoam_stucco';
     return v % 3 === 2 && !poi ? 'limestone' : 'glass_steel';
   }
-  if (poi === 'clinic' || poi === 'transit_hub' || assetKey.includes('project_midrise_02') || assetKey.includes('courtyard')) {
+  if (poi === 'clinic' || poi === 'transit_hub' || poi === 'rail_stop' || assetKey.includes('project_midrise_02') || assetKey.includes('courtyard')) {
     return cityBiome === 'desert' && !poi && v === 3 ? 'adobe_sand' : 'concrete';
   }
   if (poi === 'factory' || poi === 'autoshop' || poi === 'stash_house' || assetKey.includes('industrial') || assetKey.includes('waterfront')) {
@@ -520,6 +520,7 @@ function getPoiAwningColor(poi: PoiType | null, isFront: boolean): string | null
     case 'laundromat': return '#487da3';
     case 'gas_station': return '#3d875a';
     case 'transit_hub': return '#4f7aa6';
+    case 'rail_stop': return '#b88b3a';
     case 'home': return '#8c6b35';
     default: return null;
   }
@@ -802,10 +803,12 @@ export function getPixelBuildingSprite(key: PixelBuildingKey): PixelBuildingResu
 
   // Draw main building block (or specialized landmark/service silhouette)
   const plazaAccent =
-    key.shape === 'plaza' && (key.poi === 'gas_station' || key.poi === 'transit_hub')
+    key.shape === 'plaza' && (key.poi === 'gas_station' || key.poi === 'transit_hub' || key.poi === 'rail_stop')
       ? key.poi === 'gas_station'
         ? '#4fb477'
-        : '#6fa2d4'
+        : key.poi === 'rail_stop'
+          ? '#d6a754'
+          : '#6fa2d4'
       : null;
 
   let highestRoofY = baseCenterY - wallH;

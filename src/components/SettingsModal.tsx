@@ -74,6 +74,7 @@ interface SettingsModalProps {
   onTriggerCrisis?: (kind: CityCrisisKind | null) => void;
   onDevUpdateState?: (next: GameState) => void;
   onDevFocusTile?: (col: number, row: number) => void;
+  onSendTrain?: () => void;
 }
 
 interface PoolFieldEditorProps {
@@ -145,6 +146,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onTriggerCrisis,
   onDevUpdateState,
   onDevFocusTile,
+  onSendTrain,
 }) => {
   const fileRef = useRef<HTMLInputElement | null>(null);
   const packFileRef = useRef<HTMLInputElement | null>(null);
@@ -1775,6 +1777,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               onStatus={(msg) => setStatusMsg(msg)}
               onCloseAfterSpawn={onClose}
               onWipeNewCity={onWipeNewCity}
+              onSendTrain={onSendTrain}
             />
           )}
         </div>

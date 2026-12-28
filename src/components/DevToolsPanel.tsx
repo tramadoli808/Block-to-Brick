@@ -35,11 +35,13 @@ import {
   devClearNpcTravel,
   devClearTrial,
   devForceAutoEvent,
+  devForceLandlockedCluster,
   devGrantBoat,
   devMoveNpcCity,
   devPaintTurf,
   devPatchPlayer,
   devReleasePrison,
+  devRerollActiveCityDry,
   devResetCataclysmCooldown,
   devSellBoat,
   devSendToPrison,
@@ -53,6 +55,7 @@ import {
   devSpawnEncounter,
   devSwitchBoat,
   devTeleportTo,
+  devToggleActiveRail,
   devToggleRegionPlugin,
   devTravelToSector,
   devTriggerTrial,
@@ -74,6 +77,7 @@ import {
   getSectorDisplayName,
   isRegionActive,
   isWaterSector,
+  regionHasWater,
 } from '../game/region';
 import { cloneGameState } from '../game/utils';
 import type {
@@ -98,6 +102,7 @@ interface DevToolsPanelProps {
   onStatus: (msg: string) => void;
   onCloseAfterSpawn: () => void;
   onWipeNewCity: () => void;
+  onSendTrain?: () => void;
 }
 
 const SLOTS: DevSnapshotSlot[] = [1, 2, 3];
@@ -124,6 +129,7 @@ export const DevToolsPanel: React.FC<DevToolsPanelProps> = ({
   onStatus,
   onCloseAfterSpawn,
   onWipeNewCity,
+  onSendTrain,
 }) => {
   const [subTab, setSubTab] = useState<DevSubTab>('player');
   const [snapshots, setSnapshots] = useState<Partial<Record<DevSnapshotSlot, DevSnapshotRecord>>>(() => loadDevSnapshots());
@@ -1308,10 +1314,91 @@ export const DevToolsPanel: React.FC<DevToolsPanelProps> = ({
               )}
             </section>
 
+            {/* Geography & Procedural Rail Controls */}
+            <section className="space-y-2 border border-[#262632] bg-[#0a0a0c] p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-[11px] font-semibold text-[#d8d4c8]">Geography & Rail</h4>
+                <span className="text-[10px] text-[#9896a3] tabular-nums">
+                  {regionHasWater(state) ? 'Watered cluster' : 'Landlocked (0 water)'}
+                  {' · '}
+                  {state.city.railLine
+                    ? `${state.city.railLine.name ?? 'Rail'} (${state.city.railLine.kind}${state.city.railLine.shape ? ` · ${state.city.railLine.shape.replace('_', '-')}` : ''}${state.city.railLine.stops?.length ? ` · ${state.city.railLine.stops.length} stops` : ''})`
+                    : 'No rail line'}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const res = devForceLandlockedCluster(state);
+                    commit(res.state, res.msg);
+                  }}
+                  className={chipBtn}
+                >
+                  Force Landlocked Cluster
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const res = devRerollActiveCityDry(state);
+                    commit(res.state, res.msg);
+                  }}
+                  className={chipBtn}
+                >
+                  Reroll Active City Dry
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const res = devToggleActiveRail(state, 'on');
+                    commit(res.state, res.msg);
+                  }}
+                  className={chipBtn}
+                >
+                  Rail On
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const res = devToggleActiveRail(state, 'off');
+                    commit(res.state, res.msg);
+                  }}
+                  className={chipBtn}
+                >
+                  Rail Off
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const res = devToggleActiveRail(state, 'reroll');
+                    commit(res.state, res.msg);
+                  }}
+                  className={chipBtn}
+                >
+                  Reroll Rail
+                </button>
+                {onSendTrain && state.city.railLine && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSendTrain();
+                      onStatus('Dispatched train onto active rail line.');
+                      onCloseAfterSpawn();
+                    }}
+                    className="h-7 border border-[#d6a754] bg-[#211a10] px-2 text-[10px] font-semibold text-[#ecebe4] hover:border-[#ecebe4]"
+                  >
+                    Send Train Now
+                  </button>
+                )}
+              </div>
+            </section>
+
             {/* Watercraft / Boats */}
             <section className="space-y-2 border border-[#262632] bg-[#0a0a0c] p-3">
               <div className="flex items-center justify-between">
-                <h4 className="text-[11px] font-semibold text-[#d8d4c8]">Watercraft ({boats.length} owned)</h4>
+                <h4 className="text-[11px] font-semibold text-[#d8d4c8]">
+                  Watercraft ({boats.length} owned){!regionHasWater(state) ? ' · inland cluster' : ''}
+                </h4>
                 <span className="text-[10px] text-[#9896a3]">Grant skips cash cost</span>
               </div>
               <div className="flex flex-wrap gap-1.5">

@@ -332,13 +332,18 @@ export function fortifyAllPropertiesState(prev: GameState): { state: GameState; 
 function rollCataclysmKind(state: GameState, rng: () => number): CityCrisisKind {
   const biome = state.city.biome ?? 'temperate';
   const chaos = state.city.chaosScore ?? 14;
-  const weights: Array<{ kind: CityCrisisKind; w: number }> = [
-    { kind: 'tsunami', w: biome === 'coastal' ? 0.36 : 0.14 },
+  const isDry =
+    state.city.geographyType === 'inland_corridor' ||
+    state.city.geographyType === 'Inland Corridor' ||
+    Boolean(state.region?.isLandlocked);
+  const rawWeights: Array<{ kind: CityCrisisKind; w: number }> = [
+    { kind: 'tsunami', w: isDry ? 0 : biome === 'coastal' ? 0.36 : 0.14 },
     { kind: 'zombie', w: 0.22 + (chaos >= 60 ? 0.06 : 0) },
     { kind: 'quake', w: biome === 'coastal' || biome === 'desert' ? 0.25 : 0.22 },
     { kind: 'solar_emp', w: 0.22 },
     { kind: 'asteroid', w: 0.12 },
   ];
+  const weights = rawWeights.filter((item) => item.w > 0);
   const total = weights.reduce((s, item) => s + item.w, 0);
   let r = rng() * total;
   for (const item of weights) {

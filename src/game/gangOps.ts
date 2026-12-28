@@ -253,6 +253,7 @@ export function isClaimableOpenTile(t: Tile): boolean {
       t.landmark !== 'bank' &&
       t.landmark !== 'park' &&
       t.landmark !== 'transit_hub' &&
+      t.landmark !== 'rail_stop' &&
       t.landmark !== 'clinic'
   );
 }
@@ -339,7 +340,8 @@ export function runGangOperation(
           t.landmark !== 'precinct' &&
           t.landmark !== 'courthouse' &&
           t.landmark !== 'bank' &&
-          t.landmark !== 'transit_hub'
+          t.landmark !== 'transit_hub' &&
+          t.landmark !== 'rail_stop'
       );
       const rivalTiles = allRivalTiles.filter((t) => {
         const rg = next.gangs.find((g) => g.id === t.gangId && g.isActive);
@@ -881,7 +883,8 @@ export function runGangOperation(
         t.landmark !== 'precinct' &&
         t.landmark !== 'courthouse' &&
         t.landmark !== 'bank' &&
-        t.landmark !== 'transit_hub'
+        t.landmark !== 'transit_hub' &&
+        t.landmark !== 'rail_stop'
     );
     const rivals = allRivals.filter((t) => {
       const rg = next.gangs.find((g) => g.id === t.gangId && g.isActive);
