@@ -171,9 +171,14 @@ import {
   upgradePropertyAction,
 } from '../src/game/uiActions';
 import {
+  CATACLYSMS_PLUGIN_ID,
+  CATACLYSM_KINDS,
+  clearCataclysmIfDisabled,
   clearCityCrisis,
   fortifyAllPropertiesState,
   fortifySinglePropertyState,
+  isCataclysmKind,
+  isCataclysmsEnabled,
   tickCityCrisis,
   triggerManualCrisis,
 } from '../src/game/cityCrises';
@@ -3801,6 +3806,154 @@ test('neighboring region finale: plugin-off parity, multi-sector isolation, npc 
   offAgain.pendingCheckpoint = null;
   assert.equal(isNpcInActiveSector(offAgain, offAgain.npcs[0]), true);
   assert.equal(isRecordInActiveSector(offAgain, neighborKey), true);
+});
+
+test('39. Ultra-rare cataclysms plugin, EMP lockouts, drama events & asteroid extinction', () => {
+  let s = createNewGameState(9191);
+  const noopFeed = () => {};
+  const noopBanner = () => {};
+  const getActiveCrisisKind = (st: typeof s) => st.city.activeCrisis?.kind;
+
+  // 1) Plugin defaults OFF; natural spawn blocked when disabled
+  assert.equal(isCataclysmsEnabled(s), false, 'cataclysms plugin must default to disabled');
+  assert.equal(CATACLYSM_KINDS.length, 5);
+  assert.equal(isCataclysmKind('asteroid'), true);
+  assert.equal(isCataclysmKind('riot'), false);
+  s.turn = 40;
+  s.city.chaosScore = 20;
+  s.settings.crisisFrequency = 'chaotic';
+  // Force roll 0.0 (would trigger cataclysm if enabled)
+  tickCityCrisis(s, () => 0.0, noopFeed, noopBanner);
+  assert.equal(
+    isCataclysmKind(getActiveCrisisKind(s)),
+    false,
+    'Natural cataclysm must never spawn when plugin is disabled'
+  );
+
+  // Enable plugin: gated before turn 12 and within 36-turn cooldown
+  s.city.activeCrisis = null;
+  s.settings.enabledPlugins[CATACLYSMS_PLUGIN_ID] = true;
+  assert.equal(isCataclysmsEnabled(s), true);
+  s.turn = 5;
+  tickCityCrisis(s, () => 0.0, noopFeed, noopBanner);
+  assert.equal(isCataclysmKind(getActiveCrisisKind(s)), false, 'Natural cataclysm must not spawn before turn 12');
+  s.city.activeCrisis = null;
+  s.turn = 20;
+  s.city.lastCataclysmTurn = 10;
+  tickCityCrisis(s, () => 0.0, noopFeed, noopBanner);
+  assert.equal(isCataclysmKind(getActiveCrisisKind(s)), false, 'Natural cataclysm must obey 36-turn cooldown');
+
+  // 2) Manual trigger + disabling plugin clears active cataclysm
+  s = triggerManualCrisis(s, 'tsunami', 'Test tsunami');
+  assert.equal(s.city.activeCrisis?.kind, 'tsunami');
+  s.settings.enabledPlugins[CATACLYSMS_PLUGIN_ID] = false;
+  s = clearCataclysmIfDisabled(s);
+  assert.equal(s.city.activeCrisis, null, 'Disabling cataclysms plugin must clear active cataclysm');
+
+  // Re-enable for multi-turn survival tests
+  s.settings.enabledPlugins[CATACLYSMS_PLUGIN_ID] = true;
+
+  // 3) Tsunami survival ops & tick
+  s = triggerManualCrisis(s, 'tsunami');
+  s.player.cash = 500;
+  s = executeLifeActivity(s, 'sandbag_block');
+  assert.ok(getTurnActionCount(s, 'life:sandbag_block') >= 1, 'sandbag_block should record turn action');
+  s = executeLifeActivity(s, 'salvage_flood');
+  assert.ok(getTurnActionCount(s, 'life:salvage_flood') >= 1, 'salvage_flood should record turn action');
+  s = executeLifeActivity(s, 'rescue_locals');
+  assert.ok(getTurnActionCount(s, 'life:rescue_locals') >= 1, 'rescue_locals should record turn action');
+  tickCityCrisis(s, createRng(7), noopFeed, noopBanner);
+
+  // 4) Zombie survival ops & tick
+  s = triggerManualCrisis(s, 'zombie');
+  s = executeLifeActivity(s, 'clear_infected');
+  assert.ok(getTurnActionCount(s, 'life:clear_infected') >= 1, 'clear_infected should record turn action');
+  s = executeLifeActivity(s, 'scavenge_meds');
+  assert.ok(getTurnActionCount(s, 'life:scavenge_meds') >= 1, 'scavenge_meds should record turn action');
+  tickCityCrisis(s, createRng(13), noopFeed, noopBanner);
+
+  // 5) Quake survival ops & tick
+  s = triggerManualCrisis(s, 'quake');
+  s = executeLifeActivity(s, 'excavate_shop');
+  assert.ok(getTurnActionCount(s, 'life:excavate_shop') >= 1, 'excavate_shop should record turn action');
+  s = executeLifeActivity(s, 'aid_rubble');
+  assert.ok(getTurnActionCount(s, 'life:aid_rubble') >= 1, 'aid_rubble should record turn action');
+  tickCityCrisis(s, createRng(19), noopFeed, noopBanner);
+
+  // 6) Solar EMP bank lockout, electronic relationship lockout & survival ops
+  s = triggerManualCrisis(s, 'solar_emp');
+  s.player.cash = 400;
+  s.player.bank = 400;
+  const empDep = bankTransferAction(s, 'deposit', 100);
+  assert.equal(empDep.player.cash, 400, 'EMP must block bank deposits');
+  assert.equal(empDep.player.bank, 400, 'EMP must block bank deposits');
+  const empWd = bankTransferAction(s, 'withdraw', 100);
+  assert.equal(empWd.player.bank, 400, 'EMP must block bank withdrawals');
+  const contact = s.npcs.find((n) => n.alive)!;
+  const empBackup = getRelationshipActionRule(s, contact, 'call_backup');
+  assert.equal(empBackup.enabled, false, 'EMP must disable call_backup');
+  assert.ok((empBackup.reason ?? '').toLowerCase().includes('solar'), 'EMP lock reason must mention solar storm');
+  s = executeLifeActivity(s, 'crack_atm');
+  assert.ok(getTurnActionCount(s, 'life:crack_atm') >= 1, 'crack_atm should record turn action');
+  s = executeLifeActivity(s, 'flip_radios');
+  assert.ok(getTurnActionCount(s, 'life:flip_radios') >= 1, 'flip_radios should record turn action');
+  s = executeLifeActivity(s, 'sell_generators');
+  assert.ok(getTurnActionCount(s, 'life:sell_generators') >= 1, 'sell_generators should record turn action');
+
+  // 7) All 5 cataclysm worldDrama templates resolve cleanly
+  const dramaCases: Array<[string, string]> = [
+    ['crisis_tsunami_levee', 'sandbag_levee'],
+    ['crisis_zombie_bitten', 'barricade_clinic'],
+    ['crisis_quake_collapse', 'dig_clerk'],
+    ['crisis_emp_faraday', 'cash_swap'],
+    ['crisis_asteroid_final', 'rooftop_vigil'],
+  ];
+  for (const [templateId, choiceId] of dramaCases) {
+    const testState = cloneGameState(s);
+    const deltas: Array<{ label: string; tone: 'pos' | 'neg' | 'neutral' | 'heat' | 'gold' | 'blue' | 'purple' }> = [];
+    const outcome = resolveWorldDramaChoice(
+      testState,
+      {
+        id: `test_${templateId}`,
+        templateId,
+        title: templateId,
+        location: 'Downtown',
+        category: 'news',
+        body: 'Test event',
+        choices: [{ id: choiceId, label: 'Go', preview: '', risk: 'low' }],
+      },
+      choiceId,
+      createRng(42),
+      deltas
+    );
+    assert.ok(outcome && outcome.length > 0, `Drama template ${templateId} must resolve with message`);
+  }
+
+  // 8) Asteroid 2-month omen -> unavoidable extinction wipeout
+  s = triggerManualCrisis(s, 'asteroid');
+  assert.equal(s.city.activeCrisis?.kind, 'asteroid');
+  assert.equal(s.city.activeCrisis?.monthsLeft, 2, 'Asteroid must start with 2-month countdown');
+  s = executeLifeActivity(s, 'end_days_party');
+  assert.ok(getTurnActionCount(s, 'life:end_days_party') >= 1, 'end_days_party should record turn action');
+  s = executeLifeActivity(s, 'settle_scores');
+  assert.ok(getTurnActionCount(s, 'life:settle_scores') >= 1, 'settle_scores should record turn action');
+
+  // Month 1 warning omen — still alive
+  tickCityCrisis(s, createRng(23), noopFeed, noopBanner);
+  assert.equal(s.player.dead, false, 'Player should still be alive on month-1 asteroid omen');
+  assert.equal(s.city.activeCrisis?.monthsLeft, 1);
+
+  // Month 0 impact — total unavoidable extinction
+  tickCityCrisis(s, createRng(29), noopFeed, noopBanner);
+  assert.equal(s.player.dead, true, 'Asteroid impact must kill player');
+  assert.equal(s.player.worldExtinct, true, 'Asteroid impact must mark worldExtinct');
+  assert.equal(s.npcs.every((n) => !n.alive), true, 'Asteroid impact must kill all NPCs');
+  assert.equal(s.gangs.every((g) => !g.isActive), true, 'Asteroid impact must deactivate all gangs');
+  assert.equal(s.city.activeCrisis, null);
+
+  // Same-timeline & Heir restart helpers must clear worldExtinct flag
+  const freshSame = sameTimelineNewRun(s);
+  assert.equal(freshSame.player.worldExtinct, false, 'sameTimelineNewRun must reset worldExtinct to false');
 });
 
 console.log('\nAll simulation tests passed!');

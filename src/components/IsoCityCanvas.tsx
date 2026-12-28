@@ -575,8 +575,16 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
       const { tileW, tileH } = getTileGeom();
       const halfW = tileW / 2;
       const halfH = tileH / 2;
-      const screenCamX = camRef.current.x;
-      const screenCamY = camRef.current.y;
+      const prefersReducedMotion =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const tremorPhase = crisisKind === 'quake' && !prefersReducedMotion ? now % 4800 : 9999;
+      const tremorEnv = tremorPhase < 820 ? (1 - tremorPhase / 820) * 1.8 : 0;
+      const tremorX = tremorEnv > 0 ? Math.sin(now * 0.085) * tremorEnv : 0;
+      const tremorY = tremorEnv > 0 ? Math.cos(now * 0.112) * tremorEnv * 0.75 : 0;
+      const screenCamX = camRef.current.x + tremorX;
+      const screenCamY = camRef.current.y + tremorY;
       const zoom = camRef.current.zoom;
       if (regionEnabled && region) {
         drawRegionGhostLayer(
@@ -607,7 +615,8 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
       const pixelColorGradeStrength = pixelOn
         ? Math.max(0, Math.min(100, settings.pixelColorGradeStrength ?? 35))
         : 0;
-      const isLitTime = crisisKind !== 'blackout' && (timeOfDay === 'dusk' || timeOfDay === 'night');
+      const isGridOut = crisisKind === 'blackout' || crisisKind === 'solar_emp';
+      const isLitTime = !isGridOut && (timeOfDay === 'dusk' || timeOfDay === 'night');
 
       const regionWaterEdges =
         regionEnabled && region
@@ -1007,9 +1016,9 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
             }
           }
 
-          // Streetlamp soft night glow (suppressed completely during Blackout crisis)
+          // Streetlamp soft night glow (suppressed completely during Blackout / Solar EMP crisis)
           if (
-            crisisKind !== 'blackout' &&
+            !isGridOut &&
             settings.ambientTraffic === 'on' &&
             timeOfDay !== 'day' &&
             tile.roadType === 'arterial' &&
@@ -1382,14 +1391,13 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
       // Baked onto groundCanvas after all ground/road/water tiles so tall towers cast
       // crisp shade across adjacent streets & neighboring pads while keeping cars & roofs readable!
       if (pixelLightingAo) {
-        const shadowAlphaScale =
-          crisisKind === 'blackout'
-            ? 0.65
-            : timeOfDay === 'day'
-              ? 1.0
-              : timeOfDay === 'dusk'
-                ? 0.92
-                : 0.72;
+        const shadowAlphaScale = isGridOut
+          ? 0.65
+          : timeOfDay === 'day'
+            ? 1.0
+            : timeOfDay === 'dusk'
+              ? 0.92
+              : 0.72;
         visitDiagonal((tile) => {
           if (tile.isRoad || (tile.isWater && !tile.bridgeOverWater) || tile.bridgeOverWater) return;
           const asset = tileAssets.get(tile.id) ?? getAsset(tile.assetKey, tile.zoneType ?? tile.zone, tile.poiType ?? tile.landmark);
@@ -1460,14 +1468,13 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
 
             for (const pk of tile.propKeys) {
               if (pk === 'prop_streetlight') {
-                const mode: LampLightMode =
-                  crisisKind === 'blackout'
-                    ? 'blackout'
-                    : timeOfDay === 'night'
-                      ? 'night'
-                      : timeOfDay === 'dusk'
-                        ? 'dusk'
-                        : 'day';
+                const mode: LampLightMode = isGridOut
+                  ? 'blackout'
+                  : timeOfDay === 'night'
+                    ? 'night'
+                    : timeOfDay === 'dusk'
+                      ? 'dusk'
+                      : 'day';
                 const spr = getPixelStreetlightSprite(mode, propLod);
                 const sw = Math.max(4, Math.round(7.5 * zoom));
                 const sh = Math.max(8, Math.round(14 * zoom));
@@ -1711,7 +1718,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
             lotScale,
             variant: tile.variant & 3,
             timeOfDay,
-            blackout: crisisKind === 'blackout',
+            blackout: isGridOut,
             isPlayerOwned: tile.owner === 'player',
             upgradeLevel: tile.upgradeLevel,
             isFront: tile.isFront,
@@ -1792,7 +1799,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
             proc.accentColor ?? roofStroke,
             0.7
           );
-          if (zoom >= 0.52 && crisisKind !== 'blackout') {
+          if (zoom >= 0.52 && !isGridOut) {
             const rows = Math.max(2, Math.floor(h / (6 * zoom)));
             for (let wy = 0; wy < rows; wy++) {
               const py = cy - h + (4 + wy * 5.2) * zoom;
@@ -1938,9 +1945,9 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
           memorialCoords.push({ sx: sx - camX, cy: cy - camY, bw });
         }
         if (
-          (crisisKind === 'riot' || crisisKind === 'armageddon') &&
+          (crisisKind === 'riot' || crisisKind === 'armageddon' || crisisKind === 'asteroid') &&
           (tile.zone === 'commercial' || tile.zone === 'hood' || tile.zone === 'projects') &&
-          (tile.col * 7 + tile.row * 13) % (crisisKind === 'armageddon' ? 6 : 11) === 0
+          (tile.col * 7 + tile.row * 13) % (crisisKind === 'asteroid' ? 5 : crisisKind === 'armageddon' ? 6 : 11) === 0
         ) {
           fireCoords.push({ sx: sx - camX, cy: cy - camY, h: effH, bw });
         }
@@ -2146,12 +2153,11 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
             if (cx < -30 || cx > viewW + 30 || cy < -30 || cy > viewH + 30) continue;
             ctx.fillStyle = car.color;
             ctx.fillRect(cx - 2.1 * zoom, cy - 1.4 * zoom, 4.2 * zoom, 2.8 * zoom);
-            ctx.fillStyle =
-              crisisKind === 'blackout'
-                ? 'rgba(255,244,200,0.85)'
-                : timeOfDay === 'day'
-                  ? 'rgba(255,250,230,0.28)'
-                  : 'rgba(255,244,200,0.58)';
+            ctx.fillStyle = isGridOut
+              ? 'rgba(255,244,200,0.85)'
+              : timeOfDay === 'day'
+                ? 'rgba(255,250,230,0.28)'
+                : 'rgba(255,244,200,0.58)';
             ctx.fillRect(cx + car.dir * 2.3 * zoom, cy - 1 * zoom, 1.9 * zoom, 1.9 * zoom);
           }
         }
@@ -2215,7 +2221,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
             ctx.fill();
           }
         }
-        if (cache.barberCoords.length > 0 && crisisKind !== 'blackout') {
+        if (cache.barberCoords.length > 0 && !isGridOut) {
           const stripe = Math.floor(now * 0.008) % 3;
           ctx.fillStyle = stripe === 0 ? '#d9534f' : stripe === 1 ? '#ecebe4' : '#4a7ba7';
           for (const b of cache.barberCoords) {
@@ -2303,16 +2309,39 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
         }
       }
 
+      // Animated cataclysm atmospheric overlay pass (tsunami surge, zombie spores, EMP shimmer)
+      if (crisisKind === 'tsunami' && cache && cache.waterCoords.length > 0 && zoom >= 0.4) {
+        const surgeAlpha = 0.14 + 0.08 * Math.sin(now * 0.004);
+        ctx.fillStyle = `rgba(68, 168, 212, ${surgeAlpha.toFixed(2)})`;
+        const pStep = Math.max(2, Math.round(zoom * 2.2));
+        for (let i = 0; i < cache.waterCoords.length; i++) {
+          const w = cache.waterCoords[i];
+          const sx = (w.col - w.row) * halfW + camX;
+          const sy = (w.col + w.row) * halfH + camY;
+          if (sx + tileW < -40 || sx - tileW > viewW + 40 || sy + tileH < -40 || sy > viewH + 40) continue;
+          const drift = Math.sin(now * 0.005 + w.col * 0.8 + w.row * 0.6) * 4 * zoom;
+          ctx.fillRect(sx - 10 * zoom + drift, sy + halfH - 2 * zoom, 20 * zoom, pStep);
+        }
+      } else if (crisisKind === 'zombie') {
+        for (let si = 0; si < 22; si++) {
+          const phase = ((now * (0.00012 + (si % 4) * 0.00004) + si * 0.37) % 1);
+          const sx = ((si * 97 + Math.sin(now * 0.001 + si) * 28) % Math.max(1, rect.width));
+          const sy = rect.height * (0.15 + phase * 0.78);
+          ctx.fillStyle = `rgba(156, 208, 78, ${(0.22 + 0.2 * Math.sin(now * 0.003 + si)).toFixed(2)})`;
+          ctx.fillRect(sx, sy, 3, 3);
+        }
+      } else if (crisisKind === 'solar_emp') {
+        const shAlpha = 0.06 + 0.04 * Math.sin(now * 0.003);
+        ctx.fillStyle = `rgba(92, 232, 198, ${shAlpha.toFixed(3)})`;
+        ctx.fillRect(0, 0, rect.width, rect.height * 0.26);
+      }
+
       // Subtle cached atmospheric tint & vignette before the unoccluded player beacon
       drawTimeOfDayTint(ctx, rect.width, rect.height, timeOfDay, crisisKind);
 
       // Interactive Beta Pixel City post-blit Color Grade pass (grades both ghosts & active city uniformly, 0 cache rebuilds)
       if (pixelOn && pixelColorGradeStrength > 0) {
         const gt = gradeTransitionRef.current;
-        const prefersReducedMotion =
-          typeof window !== 'undefined' &&
-          typeof window.matchMedia === 'function' &&
-          window.matchMedia('(prefers-reduced-motion: reduce)').matches;
         if (!gt.initialized || prefersReducedMotion) {
           gt.fromPreset = pixelColorGradePreset;
           gt.toPreset = pixelColorGradePreset;

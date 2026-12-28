@@ -1180,6 +1180,9 @@ export function getCrossingOptions(state: GameState, targetKey: RegionSectorKey)
   const wantedBoost = state.player.wantedFugitive ? 32 : 0;
   const sweepBoost = active.policeSweepActive || target.policeSweepActive ? 14 : 0;
   const heatBase = Math.round(state.player.heat * 0.38 + sweepBoost + cargoHeat * 0.65);
+  const activeCrisisKind = state.city.activeCrisis?.kind;
+  const empScale = activeCrisisKind === 'solar_emp' ? 0.35 : 1;
+  const tsunamiSeaPenalty = activeCrisisKind === 'tsunami' ? (ownedBoat ? 6 : 14) : 0;
 
   const boatCost = ownedBoat ? 15 : 85;
   const boatRiskScale = ownedBoat ? Math.max(0.06, 0.16 * (1 - ownedBoat.riskReduction / 100)) : 0.16;
@@ -1191,16 +1194,16 @@ export function getCrossingOptions(state: GameState, targetKey: RegionSectorKey)
         method: 'ferry',
         label: 'Public Ferry',
         cost: 25,
-        riskPct: clamp(Math.round(heatBase * 0.45 + wantedBoost * 0.4), 2, 52),
+        riskPct: clamp(Math.round(heatBase * 0.45 * empScale + wantedBoost * 0.4 + tsunamiSeaPenalty), 2, 68),
         available: state.player.cash >= 25,
         reason: state.player.cash < 25 ? 'Need $25' : undefined,
-        note: 'Cheap harbor crossing out to the channel',
+        note: tsunamiSeaPenalty > 0 ? 'Heavy tsunami swell across the channel' : 'Cheap harbor crossing out to the channel',
       },
       {
         method: 'charter_boat',
         label: ownedBoat ? `Launch ${ownedBoat.name.split(' ').slice(-1)[0]}` : 'Charter Boat',
         cost: boatCost,
-        riskPct: clamp(Math.round(heatBase * boatRiskScale + wantedBoost * (ownedBoat ? 0.08 : 0.18)), 1, 25),
+        riskPct: clamp(Math.round(heatBase * boatRiskScale * empScale + wantedBoost * (ownedBoat ? 0.08 : 0.18) + Math.round(tsunamiSeaPenalty * 0.5)), 1, 35),
         available: state.player.cash >= boatCost,
         reason: state.player.cash < boatCost ? `Need $${boatCost}` : undefined,
         note: ownedBoat ? 'Owned slip — fuel only, low patrol profile' : 'Private hull, skips harbor checkpoints',
@@ -1214,16 +1217,16 @@ export function getCrossingOptions(state: GameState, targetKey: RegionSectorKey)
       method: 'ferry',
       label: 'Public Ferry',
       cost: 25,
-      riskPct: clamp(Math.round(heatBase * 0.55 + wantedBoost * 0.55), 3, 66),
+      riskPct: clamp(Math.round(heatBase * 0.55 * empScale + wantedBoost * 0.55 + tsunamiSeaPenalty), 3, 72),
       available: state.player.cash >= 25,
       reason: state.player.cash < 25 ? 'Need $25' : undefined,
-      note: 'Crosses water straight to the pier',
+      note: tsunamiSeaPenalty > 0 ? 'Choppy tsunami surf along pier lanes' : 'Crosses water straight to the pier',
     });
     options.push({
       method: 'charter_boat',
       label: boatLabel,
       cost: boatCost,
-      riskPct: clamp(Math.round(heatBase * boatRiskScale + wantedBoost * (ownedBoat ? 0.1 : 0.2)), 1, 28),
+      riskPct: clamp(Math.round(heatBase * boatRiskScale * empScale + wantedBoost * (ownedBoat ? 0.1 : 0.2) + Math.round(tsunamiSeaPenalty * 0.45)), 1, 35),
       available: state.player.cash >= boatCost,
       reason: state.player.cash < boatCost ? `Need $${boatCost}` : undefined,
       note: ownedBoat ? 'Owned hull — saves charter fees & dodges patrol cutters' : 'Bypasses bridge stops & highway plates',
@@ -1233,25 +1236,25 @@ export function getCrossingOptions(state: GameState, targetKey: RegionSectorKey)
       method: 'drive',
       label: hasCar ? 'Drive Out' : 'Drive (No Car)',
       cost: hasCar ? 10 : 0,
-      riskPct: clamp(Math.round(heatBase * 0.78 + wantedBoost * 0.75), 4, 80),
+      riskPct: clamp(Math.round((heatBase * 0.78 + wantedBoost * 0.75) * empScale), 2, 80),
       available: hasCar && state.player.cash >= 10,
       reason: !hasCar ? 'No vehicle' : state.player.cash < 10 ? 'Need $10 gas' : undefined,
-      note: 'Fast highway crossing in your whip',
+      note: activeCrisisKind === 'solar_emp' ? 'Plate scanners fried by EMP storm' : 'Fast highway crossing in your whip',
     });
     options.push({
       method: 'bus',
       label: 'Regional Bus',
       cost: 15,
-      riskPct: clamp(Math.round(heatBase * 0.5 + wantedBoost * 0.5), 3, 64),
+      riskPct: clamp(Math.round((heatBase * 0.5 + wantedBoost * 0.5) * empScale), 2, 64),
       available: state.player.cash >= 15,
       reason: state.player.cash < 15 ? 'Need $15' : undefined,
-      note: 'Steady line, lighter profile than hot plates',
+      note: activeCrisisKind === 'solar_emp' ? 'Cameras dark along expressway' : 'Steady line, lighter profile than hot plates',
     });
     options.push({
       method: 'walk',
       label: 'Walk / Hitch',
       cost: 0,
-      riskPct: clamp(Math.round(heatBase * 0.65 + wantedBoost * 0.55), 5, 72),
+      riskPct: clamp(Math.round((heatBase * 0.65 + wantedBoost * 0.55) * empScale), 3, 72),
       available: true,
       note: 'Free crossing, adds a little wear & stress',
     });
@@ -1260,7 +1263,7 @@ export function getCrossingOptions(state: GameState, targetKey: RegionSectorKey)
         method: 'charter_boat',
         label: boatLabel,
         cost: boatCost,
-        riskPct: clamp(Math.round(heatBase * boatRiskScale + wantedBoost * (ownedBoat ? 0.1 : 0.2)), 1, 28),
+        riskPct: clamp(Math.round(heatBase * boatRiskScale * empScale + wantedBoost * (ownedBoat ? 0.1 : 0.2) + Math.round(tsunamiSeaPenalty * 0.45)), 1, 35),
         available: state.player.cash >= boatCost,
         reason: state.player.cash < boatCost ? `Need $${boatCost}` : undefined,
         note: ownedBoat ? 'Runs your boat along the shoreline' : 'Runs the waterline to skip highway checkpoints',

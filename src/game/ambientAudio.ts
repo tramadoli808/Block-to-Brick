@@ -316,7 +316,7 @@ class AmbientAudioEngine {
 
     if (!active) return;
 
-    const isBlackout = sc.crisisKind === 'blackout';
+    const isBlackout = sc.crisisKind === 'blackout' || sc.crisisKind === 'solar_emp';
     const isNight = sc.timeOfDay === 'night';
     const isDusk = sc.timeOfDay === 'dusk';
 
@@ -353,7 +353,7 @@ class AmbientAudioEngine {
 
     const nowMs = performance.now();
     const sc = this.scene;
-    const isBlackout = sc.crisisKind === 'blackout';
+    const isBlackout = sc.crisisKind === 'blackout' || sc.crisisKind === 'solar_emp';
 
     // 1) Harbor Foghorn & Dock Timber Creak
     if ((sc.dockWeight > 0.14 || sc.waterWeight > 0.35) && nowMs >= this.nextFoghornAt) {
@@ -375,20 +375,31 @@ class AmbientAudioEngine {
       this.triggerCourtBounceCluster(ctx, Math.min(1, sc.courtWeight));
     }
 
-    // 4) Distant City Siren Echo (night, crackdown, riot, armageddon, or high chaos)
+    // 4) Distant City Siren Echo (night, crackdown, riot, armageddon, or cataclysms)
     const highAlert =
       sc.timeOfDay === 'night' ||
       sc.policeSweepActive ||
       sc.crisisKind === 'crackdown' ||
       sc.crisisKind === 'riot' ||
-      sc.crisisKind === 'armageddon';
+      sc.crisisKind === 'armageddon' ||
+      sc.crisisKind === 'tsunami' ||
+      sc.crisisKind === 'zombie' ||
+      sc.crisisKind === 'quake' ||
+      sc.crisisKind === 'asteroid';
     if (highAlert && nowMs >= this.nextSirenAt) {
-      const freqWait =
-        sc.crisisKind === 'riot' || sc.crisisKind === 'armageddon' || sc.policeSweepActive
-          ? 9000 + Math.random() * 8000
-          : 18000 + Math.random() * 16000;
+      const intense =
+        sc.crisisKind === 'riot' ||
+        sc.crisisKind === 'armageddon' ||
+        sc.crisisKind === 'asteroid' ||
+        sc.crisisKind === 'zombie' ||
+        sc.crisisKind === 'tsunami' ||
+        sc.crisisKind === 'quake' ||
+        sc.policeSweepActive;
+      const freqWait = intense
+        ? 8500 + Math.random() * 7500
+        : 18000 + Math.random() * 16000;
       this.nextSirenAt = nowMs + freqWait;
-      this.triggerDistantSiren(ctx, sc.policeSweepActive || sc.crisisKind === 'riot' ? 1.0 : 0.6);
+      this.triggerDistantSiren(ctx, intense ? 1.0 : 0.6);
     }
   }
 

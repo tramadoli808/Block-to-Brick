@@ -502,6 +502,27 @@ export function toggleTattooAction(prev: GameState, removing: boolean, cost: num
 }
 
 export function bankTransferAction(prev: GameState, mode: 'deposit' | 'withdraw', amount: number): GameState {
+  if (prev.city.activeCrisis?.kind === 'solar_emp') {
+    const next = cloneGameState(prev);
+    next.banners.unshift({
+      id: uid('bn'),
+      title: 'Bank Grid Down (EMP)',
+      detail: 'ATMs & wires fried by geomagnetic storm — cash only.',
+      tone: 'purple',
+    });
+    next.feed.unshift({
+      id: uid('f'),
+      turn: next.turn,
+      month: next.month,
+      year: next.timeline_year,
+      category: 'money',
+      title: 'Bank Network Offline (EMP Storm)',
+      location: 'First Civic Bank',
+      body: 'Dead terminals and fried routing servers froze all deposits and ATM withdrawals until power systems recover.',
+      deltas: [{ label: 'EMP LOCKOUT', tone: 'purple' }],
+    });
+    return next;
+  }
   const next = cloneGameState(prev);
   if (mode === 'deposit') {
     const amt = Math.min(next.player.cash, amount);

@@ -262,6 +262,118 @@ function resolveCrisisPalette(timeOfDay: TimeOfDay, crisisKind?: CityCrisisKind 
       },
     };
   }
+  if (ck === 'tsunami') {
+    return {
+      key: `${timeOfDay}:tsunami`,
+      pal: {
+        ...base,
+        bands:
+          timeOfDay === 'day'
+            ? ['#1a2f40', '#244154', '#2f5369', '#3d667d', '#4f7a91', '#6b94a8']
+            : ['#07121b', '#0d1f2d', '#142e40', '#1c3e54', '#26506b', '#336580'],
+        horizonGlow: 'rgba(62, 152, 196, 0.26)',
+        cloudTop: '#4e6f82',
+        cloudMid: '#2d4656',
+        cloudShade: '#182834',
+        skylineFar: '#122431',
+        skylineNear: '#0b1822',
+        windowWarm: '#9cd6f0',
+        windowCool: '#68b0d6',
+        windowChance: base.windowChance * 0.55,
+        starAlpha: 0,
+        tintColor: 'rgba(18, 56, 82, 0.22)',
+        vignetteColor: 'rgba(5, 16, 28, 0.52)',
+      },
+    };
+  }
+  if (ck === 'zombie') {
+    return {
+      key: `${timeOfDay}:zombie`,
+      pal: {
+        ...base,
+        bands:
+          timeOfDay === 'day'
+            ? ['#2b3321', '#3b452b', '#4d5837', '#616c44', '#768253', '#8c9665']
+            : ['#0b1008', '#151d0e', '#202b15', '#2e3c1e', '#3e4f28', '#506335'],
+        horizonGlow: 'rgba(132, 178, 72, 0.22)',
+        cloudTop: '#647348',
+        cloudMid: '#3f4a2b',
+        cloudShade: '#212816',
+        skylineFar: '#1c2414',
+        skylineNear: '#10160b',
+        windowWarm: '#b8d96e',
+        windowCool: '#7fa148',
+        windowChance: base.windowChance * 0.25,
+        starAlpha: timeOfDay === 'day' ? 0 : 0.35,
+        tintColor: 'rgba(42, 62, 22, 0.22)',
+        vignetteColor: 'rgba(12, 18, 8, 0.56)',
+      },
+    };
+  }
+  if (ck === 'quake') {
+    return {
+      key: `${timeOfDay}:quake`,
+      pal: {
+        ...base,
+        bands:
+          timeOfDay === 'day'
+            ? ['#4a3d2e', '#5e4d3a', '#746048', '#8c7457', '#a48967', '#bda27d']
+            : ['#1a140f', '#292018', '#3a2d21', '#4f3d2c', '#66503a', '#7e6448'],
+        horizonGlow: 'rgba(202, 152, 92, 0.24)',
+        cloudTop: '#8f775c',
+        cloudMid: '#63513e',
+        cloudShade: '#362b21',
+        skylineFar: '#2b221a',
+        skylineNear: '#17120e',
+        windowWarm: '#ffd285',
+        windowCool: '#d4a668',
+        windowChance: base.windowChance * 0.45,
+        starAlpha: timeOfDay === 'day' ? 0 : 0.2,
+        tintColor: 'rgba(92, 68, 42, 0.20)',
+        vignetteColor: 'rgba(26, 18, 12, 0.52)',
+      },
+    };
+  }
+  if (ck === 'solar_emp') {
+    return {
+      key: `${timeOfDay}:solar_emp`,
+      pal: {
+        ...base,
+        bands: ['#080414', '#120824', '#1d0d38', '#2a1550', '#3a2166', '#214266'],
+        horizonGlow: 'rgba(116, 224, 198, 0.22)',
+        cloudTop: '#362259',
+        cloudMid: '#201336',
+        cloudShade: '#10091c',
+        skylineFar: '#0a0614',
+        skylineNear: '#05030b',
+        windowChance: 0,
+        starAlpha: 0.9,
+        tintColor: 'rgba(32, 16, 56, 0.26)',
+        vignetteColor: 'rgba(8, 4, 18, 0.58)',
+      },
+    };
+  }
+  if (ck === 'asteroid') {
+    return {
+      key: `${timeOfDay}:asteroid`,
+      pal: {
+        ...base,
+        bands: ['#140404', '#2a0707', '#4a100c', '#731e10', '#a63814', '#db6c1e'],
+        horizonGlow: 'rgba(255, 134, 42, 0.42)',
+        cloudTop: '#9c4e2e',
+        cloudMid: '#612516',
+        cloudShade: '#2e0d0a',
+        skylineFar: '#240c0a',
+        skylineNear: '#120505',
+        windowWarm: '#ffae52',
+        windowCool: '#ff5d38',
+        windowChance: base.windowChance * 0.85,
+        starAlpha: 0.55,
+        tintColor: 'rgba(156, 44, 16, 0.24)',
+        vignetteColor: 'rgba(32, 6, 4, 0.56)',
+      },
+    };
+  }
   return { key: `${timeOfDay}:none`, pal: base };
 }
 
@@ -306,7 +418,18 @@ function getOrBuildSkyBackdrop(w: number, h: number, timeOfDay: TimeOfDay, crisi
   }
 
   // Subtle dark lower ground base under the isometric city diamond
-  octx.fillStyle = crisisKind === 'blackout' ? '#04050a' : timeOfDay === 'day' ? '#172334' : timeOfDay === 'dusk' ? '#140b1a' : '#060710';
+  octx.fillStyle =
+    crisisKind === 'blackout' || crisisKind === 'solar_emp'
+      ? '#04050a'
+      : crisisKind === 'asteroid'
+        ? '#120605'
+        : crisisKind === 'zombie'
+          ? '#0c1208'
+          : timeOfDay === 'day'
+            ? '#172334'
+            : timeOfDay === 'dusk'
+              ? '#140b1a'
+              : '#060710';
   octx.fillRect(0, skyHeight, cw, ch - skyHeight);
 
   SKY_CACHE.key = key;
@@ -569,7 +692,7 @@ export function drawPixelSkybox(
   ctx.drawImage(slCache.farCanvas, farX, layerY);
   ctx.drawImage(slCache.nearCanvas, nearX, layerY);
 
-  if (timeOfDay !== 'day' && crisisKind !== 'blackout') {
+  if (timeOfDay !== 'day' && crisisKind !== 'blackout' && crisisKind !== 'solar_emp') {
     ctx.fillStyle = '#ff5757';
     for (const b of SKYLINE) {
       if (!b.spire) continue;
@@ -582,14 +705,91 @@ export function drawPixelSkybox(
     }
   }
 
-  // Rising embers during Riots / Armageddon
-  if (crisisKind === 'armageddon' || crisisKind === 'riot') {
-    const count = crisisKind === 'armageddon' ? 18 : 8;
+  // Geomagnetic aurora ribbons during Solar Flare / EMP Storm
+  if (crisisKind === 'solar_emp') {
+    const ribbonCols = Math.ceil(width / (PIX * 2));
+    for (let i = 0; i < ribbonCols; i++) {
+      const rx = i * PIX * 2;
+      const wave1 = Math.sin(i * 0.19 + now * 0.0014) * 18 + Math.cos(i * 0.07 - now * 0.0009) * 12;
+      const ry = Math.round((height * 0.22 + wave1) / PIX) * PIX;
+      const hBlocks = 3 + Math.round(2 + Math.sin(i * 0.31 + now * 0.0021) * 2);
+      ctx.globalAlpha = 0.18 + 0.12 * Math.sin(i * 0.25 + now * 0.0018);
+      ctx.fillStyle = i % 3 === 0 ? '#a87dff' : i % 3 === 1 ? '#4de8b8' : '#63b6ff';
+      ctx.fillRect(rx, ry, PIX * 2, hBlocks * PIX);
+      ctx.globalAlpha = 0.12;
+      ctx.fillStyle = '#d4ffea';
+      ctx.fillRect(rx, ry + hBlocks * PIX, PIX * 2, PIX * 2);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // Slanting rain squalls during Mega-Tsunami Flood
+  if (crisisKind === 'tsunami') {
+    ctx.fillStyle = 'rgba(170, 220, 245, 0.36)';
+    for (let i = 0; i < 42; i++) {
+      const t = (now * (0.00095 + (i % 5) * 0.00012) + hash01(i * 11.7)) % 1;
+      const rx = Math.round((((hash01(i * 4.3) - t * 0.28 + 2) % 1) * width) / PIX) * PIX;
+      const ry = Math.round((t * height) / PIX) * PIX;
+      ctx.fillRect(rx, ry, PIX, PIX * 2);
+      ctx.fillRect(rx - PIX, ry + PIX * 2, PIX, PIX * 2);
+    }
+  }
+
+  // Drifting olive bio-spores during Zombie Outbreak
+  if (crisisKind === 'zombie') {
+    for (let i = 0; i < 24; i++) {
+      const p = (now * (0.00009 + (i % 4) * 0.00003) + hash01(i * 23.1)) % 1;
+      const sx = Math.round(((hash01(i * 9.7) + Math.sin(now * 0.001 + i) * 0.04 + 1) % 1 * width) / PIX) * PIX;
+      const sy = Math.round((height * (0.12 + p * 0.78)) / PIX) * PIX;
+      ctx.globalAlpha = 0.25 + 0.3 * Math.sin(now * 0.003 + i * 2.1);
+      ctx.fillStyle = i % 3 === 0 ? '#c4e66b' : '#7ea844';
+      ctx.fillRect(sx, sy, PIX, PIX);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // Rising seismic dust motes during Major Earthquake
+  if (crisisKind === 'quake') {
+    for (let i = 0; i < 22; i++) {
+      const life = (now * (0.00014 + (i % 3) * 0.00004) + hash01(i * 17.9)) % 1;
+      const dx = Math.round((width * hash01(i * 6.3) + Math.sin(now * 0.0018 + i) * 16) / PIX) * PIX;
+      const dy = Math.round((height * (0.94 - life * 0.65)) / PIX) * PIX;
+      ctx.globalAlpha = (1 - life) * 0.38;
+      ctx.fillStyle = i % 2 === 0 ? '#d9be94' : '#a38762';
+      ctx.fillRect(dx, dy, PIX, PIX);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // Blazing pixel comet & jagged fire tail during Extinction Asteroid
+  if (crisisKind === 'asteroid') {
+    const cx = Math.round((width * 0.72 + Math.sin(now * 0.0005) * 6) / PIX) * PIX;
+    const cy = Math.round((height * 0.22 + Math.cos(now * 0.0006) * 4) / PIX) * PIX;
+    // Jagged fire tail angled down-left toward the city
+    for (let step = 28; step >= 1; step--) {
+      const tx = cx + step * PIX * 1.4;
+      const ty = cy - step * PIX * 0.75;
+      const wobble = Math.round(Math.sin(now * 0.012 + step * 0.8)) * PIX;
+      const spread = Math.max(1, Math.round(step / 5)) * PIX;
+      ctx.globalAlpha = Math.max(0.12, 1 - step / 30) * 0.68;
+      ctx.fillStyle = step < 7 ? '#fff3a8' : step < 15 ? '#ff9d2e' : '#cc3818';
+      ctx.fillRect(tx, ty + wobble, spread + PIX, spread);
+    }
+    ctx.globalAlpha = 1;
+    // Comet glowing halo & rocky burning core
+    drawPixelDisc(ctx, cx, cy, 8, 'rgba(255, 118, 36, 0.25)');
+    drawPixelDisc(ctx, cx, cy, 5, '#ff7326');
+    drawPixelDisc(ctx, cx, cy, 3, '#fff0b3');
+  }
+
+  // Rising embers during Riots / Armageddon / Asteroid
+  if (crisisKind === 'armageddon' || crisisKind === 'riot' || crisisKind === 'asteroid') {
+    const count = crisisKind === 'asteroid' ? 28 : crisisKind === 'armageddon' ? 18 : 8;
     for (let i = 0; i < count; i++) {
       const life = ((now * (0.00018 + (i % 4) * 0.00004) + hash01(i * 19.3)) % 1);
       const ex = Math.round((width * hash01(i * 7.1) + Math.sin(now * 0.002 + i) * 14) / PIX) * PIX;
       const ey = Math.round((height * (0.95 - life * 0.72)) / PIX) * PIX;
-      ctx.globalAlpha = (1 - life) * (crisisKind === 'armageddon' ? 0.8 : 0.55);
+      ctx.globalAlpha = (1 - life) * (crisisKind === 'asteroid' ? 0.92 : crisisKind === 'armageddon' ? 0.8 : 0.55);
       ctx.fillStyle = i % 3 === 0 ? '#ffd257' : '#ff6a2b';
       ctx.fillRect(ex, ey, PIX, PIX);
     }

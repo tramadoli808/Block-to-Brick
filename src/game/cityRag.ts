@@ -12,6 +12,11 @@ export type RagPhotoTheme =
   | 'blackout'
   | 'crackdown'
   | 'armageddon'
+  | 'tsunami'
+  | 'zombie'
+  | 'quake'
+  | 'solar_emp'
+  | 'asteroid'
   | 'memorial'
   | 'turf'
   | 'economy'
@@ -127,6 +132,31 @@ export function buildCityRagEdition(state: GameState): CityRagEdition {
       headline = `FIRES & LOOTING ERUPT${epiDist ? ` NEAR ${epiDist.toUpperCase()}` : ''}`;
       subhead = crisis.summary;
       caption = 'Smoke rises over shuttered storefronts while sirens echo past dusk.';
+    } else if (crisis.kind === 'tsunami') {
+      kicker = 'MEGA-FLOOD EXTRA';
+      headline = 'WALL OF WATER BREACHES HARBOR SEAWALL';
+      subhead = crisis.summary;
+      caption = 'Surge crests over piers and low-lying industrial blocks as crews scramble inland.';
+    } else if (crisis.kind === 'zombie') {
+      kicker = 'BIO-QUARANTINE ALERT';
+      headline = 'THE DEAD WALK: LOCK DOORS & LOAD IRON';
+      subhead = crisis.summary;
+      caption = 'Infected packs swarm barricaded alleys while pharmacy shutters fall.';
+    } else if (crisis.kind === 'quake') {
+      kicker = 'SEISMIC DISPATCH';
+      headline = 'CITY SHATTERS AS MAJOR QUAKE STRIKES';
+      subhead = crisis.summary;
+      caption = `Rubble spills across avenues near ${epiDist ?? 'Downtown'} under persistent aftershocks.`;
+    } else if (crisis.kind === 'solar_emp') {
+      kicker = 'GRID COLLAPSE EDITION';
+      headline = 'SOLAR FLARE FRIES BANKS, PHONES & CARS';
+      subhead = crisis.summary;
+      caption = 'Violet auroras crackle above a blacked-out skyline; cash rules the streets.';
+    } else if (crisis.kind === 'asteroid') {
+      kicker = 'FINAL EDITION · SKYFIRE';
+      headline = crisis.monthsLeft <= 1 ? 'IMPACT IMMINENT: SAY YOUR GOODBYES' : 'COMET BOUND FOR DIRECT CITY IMPACT';
+      subhead = crisis.summary;
+      caption = 'The burning sky hangs overhead as every avenue turns into a last night alive.';
     } else {
       kicker = 'CITYWIDE EMERGENCY';
       headline = 'ARMAGEDDON WATCH: ALL SECTORS ON EDGE';
@@ -134,7 +164,9 @@ export function buildCityRagEdition(state: GameState): CityRagEdition {
       caption = 'Emergency dispatchers report nonstop alerts on every frequency.';
     }
     paragraphs.push(
-      `City officials confirmed the ${crisis.title.toLowerCase()} remains active for at least ${crisis.monthsLeft} more month${crisis.monthsLeft === 1 ? '' : 's'}, pushing district stress and patrol activity to extreme highs.`
+      crisis.kind === 'asteroid'
+        ? `Emergency sirens remain locked on full broadcast. Astronomers confirm zero chance of deflection — impact countdown reads ${crisis.monthsLeft} month${crisis.monthsLeft === 1 ? '' : 's'} remaining.`
+        : `City officials confirmed the ${crisis.title.toLowerCase()} remains active for at least ${crisis.monthsLeft} more month${crisis.monthsLeft === 1 ? '' : 's'}, pushing district stress and patrol activity to extreme highs.`
     );
     paragraphs.push(
       topNews

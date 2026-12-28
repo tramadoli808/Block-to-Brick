@@ -28,6 +28,11 @@ export type RadioDuckReason =
   | 'blackout'
   | 'crackdown'
   | 'armageddon'
+  | 'tsunami'
+  | 'zombie'
+  | 'quake'
+  | 'solar_emp'
+  | 'asteroid'
   | 'prison'
   | 'combat'
   | 'trial'
@@ -475,6 +480,11 @@ class RadioEngine {
     else if (params.hasTrial) reason = 'trial';
     else if (params.inPrison) reason = 'prison';
     else if (params.hasModal) reason = 'modal';
+    else if (params.crisisKind === 'asteroid') reason = 'asteroid';
+    else if (params.crisisKind === 'solar_emp') reason = 'solar_emp';
+    else if (params.crisisKind === 'zombie') reason = 'zombie';
+    else if (params.crisisKind === 'tsunami') reason = 'tsunami';
+    else if (params.crisisKind === 'quake') reason = 'quake';
     else if (params.crisisKind === 'armageddon') reason = 'armageddon';
     else if (params.crisisKind === 'blackout') reason = 'blackout';
     else if (params.crisisKind === 'crackdown') reason = 'crackdown';
@@ -582,6 +592,31 @@ class RadioEngine {
       case 'modal':
         duck = 0.68;
         freq = 6800;
+        tc = 0.22;
+        break;
+      case 'asteroid':
+        duck = 0.78;
+        freq = 5400;
+        tc = 0.2;
+        break;
+      case 'solar_emp':
+        duck = 0.42;
+        freq = 1600;
+        tc = 0.22;
+        break;
+      case 'zombie':
+        duck = 0.76;
+        freq = 3600;
+        tc = 0.3;
+        break;
+      case 'tsunami':
+        duck = 0.78;
+        freq = 2900;
+        tc = 0.32;
+        break;
+      case 'quake':
+        duck = 0.8;
+        freq = 3800;
         tc = 0.22;
         break;
       case 'armageddon':

@@ -20,7 +20,8 @@ export const DeathScreen: React.FC<DeathScreenProps> = ({
   onSameTimeline,
   onWipeNewCity,
 }) => {
-  const candidates = getEligibleHeirs(state);
+  const isExtinct = Boolean(state.player.worldExtinct);
+  const candidates = isExtinct ? [] : getEligibleHeirs(state);
   const hasBloodline = candidates.some((c) => c.tier === 'child' || c.tier === 'family');
 
   return (
@@ -51,7 +52,9 @@ export const DeathScreen: React.FC<DeathScreenProps> = ({
             seed={state.player.name}
           />
         </div>
-        <p className="text-[11px] text-[#b23a3a]">Memorial Mural Painted · {state.city.name}</p>
+        <p className="text-[11px] text-[#b23a3a]">
+          {isExtinct ? 'Extinction Impact · City Obliterated' : `Memorial Mural Painted · ${state.city.name}`}
+        </p>
         <h1 className="font-pixel mt-1 text-4xl text-[#ecebe4]">{formatPersonName(state.player)}</h1>
         <p className="mt-1 text-xs text-[#9896a3]">
           {state.timeline_year - state.player.ageYears}–{state.timeline_year} · Gen {state.player.timelineGen}
@@ -110,19 +113,23 @@ export const DeathScreen: React.FC<DeathScreenProps> = ({
           </div>
         )}
 
-        <div className="mt-5 grid grid-cols-1 gap-2 sm:grid-cols-2">
-          <button
-            type="button"
-            onClick={onSameTimeline}
-            className="flex min-h-11 flex-col items-center justify-center border border-[#c8963e] bg-[#211a10] px-2 py-1.5 text-xs font-semibold text-[#d8d4c8] hover:bg-[#2d2316]"
-          >
-            <span>Start Fresh Stranger (+5–10 yrs)</span>
-            <span className="font-normal text-[9px] text-[#9896a3]">New unrelated parents · keeps city turf</span>
-          </button>
+        <div className={isExtinct ? 'mt-5' : 'mt-5 grid grid-cols-1 gap-2 sm:grid-cols-2'}>
+          {!isExtinct && (
+            <button
+              type="button"
+              onClick={onSameTimeline}
+              className="flex min-h-11 flex-col items-center justify-center border border-[#c8963e] bg-[#211a10] px-2 py-1.5 text-xs font-semibold text-[#d8d4c8] hover:bg-[#2d2316]"
+            >
+              <span>Start Fresh Stranger (+5–10 yrs)</span>
+              <span className="font-normal text-[9px] text-[#9896a3]">New unrelated parents · keeps city turf</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onWipeNewCity}
-            className="flex min-h-11 items-center justify-center gap-1.5 border border-[#d8d4c8] bg-[#d8d4c8] px-2 text-xs font-semibold text-[#0a0a0c] hover:bg-[#ecebe4]"
+            className={`flex min-h-11 items-center justify-center gap-1.5 border border-[#d8d4c8] bg-[#d8d4c8] px-2 text-xs font-semibold text-[#0a0a0c] hover:bg-[#ecebe4] ${
+              isExtinct ? 'w-full' : ''
+            }`}
           >
             <RotateCcw className="h-3.5 w-3.5" />
             New City (Fresh Seed)

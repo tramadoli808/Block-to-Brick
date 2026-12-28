@@ -230,6 +230,9 @@ function getBaseRelationshipActionRule(
       }
       return { visible: false, enabled: false, reason: 'Inside County' };
     }
+    if (state.city.activeCrisis?.kind === 'solar_emp' && (action === 'talk' || action === 'ask_cash')) {
+      return { visible: true, enabled: false, label: action === 'talk' ? 'Phone Call' : 'Ask Commissary', reason: 'Grid fried by solar storm' };
+    }
     if (action === 'talk') return { visible: true, enabled: true, label: 'Phone Call' };
     if (action === 'compliment') return { visible: true, enabled: true, label: 'Write Letter' };
     if (action === 'ask_cash') {
@@ -254,6 +257,8 @@ function getBaseRelationshipActionRule(
     }
     return { visible: false, enabled: false, reason: 'Locked in county' };
   }
+
+  const empOut = state.city.activeCrisis?.kind === 'solar_emp';
 
   // NPC locked in County (player is free)
   if (npcJailed) {
@@ -297,6 +302,9 @@ function getBaseRelationshipActionRule(
   if (regionOn) {
     if (action === 'wire_cash') {
       if (isHere || isBaby || isKid || isStreetTeen) return { visible: false, enabled: false };
+      if (empOut) {
+        return { visible: true, enabled: false, label: 'Wire $75', reason: 'Grid fried by solar storm' };
+      }
       return {
         visible: true,
         enabled: p.cash + p.bank >= 75,
@@ -306,6 +314,9 @@ function getBaseRelationshipActionRule(
     }
     if (action === 'invite_city') {
       if (isHere || npc.age < 16) return { visible: false, enabled: false };
+      if (empOut) {
+        return { visible: true, enabled: false, label: 'Invite Here ($60)', reason: 'Grid fried by solar storm' };
+      }
       return {
         visible: true,
         enabled: npc.grudge !== 'blood' && p.cash + p.bank >= 60,
@@ -325,11 +336,17 @@ function getBaseRelationshipActionRule(
   }
 
   const normalRule = getFreeWorldRelationshipRule(state, npc, action, baseLabel);
+  if (empOut && action === 'call_backup' && normalRule.visible) {
+    return { ...normalRule, enabled: false, reason: 'Grid fried by solar storm' };
+  }
   if (regionOn && !isHere) {
     const remoteCityName = getSectorDisplayName(state, npc.sectorKey);
     if (PHYSICAL_ONLY_ACTIONS.has(action)) {
       if (!normalRule.visible) return normalRule;
       return { ...normalRule, enabled: false, reason: `In ${remoteCityName}` };
+    }
+    if (empOut && normalRule.visible && (action === 'talk' || action === 'compliment' || action === 'gift' || action === 'ask_cash' || action === 'intro' || action === 'argue' || action === 'hush_money' || action === 'contract_hit')) {
+      return { ...normalRule, enabled: false, reason: 'Grid fried by solar storm' };
     }
     if (action === 'talk' && normalRule.visible) {
       return { ...normalRule, label: npc.age < 15 ? 'Video Call' : 'Call / Check In' };

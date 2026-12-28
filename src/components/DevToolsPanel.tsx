@@ -552,10 +552,24 @@ export const DevToolsPanel: React.FC<DevToolsPanelProps> = ({
                     key={ck}
                     type="button"
                     onClick={() => onTriggerCrisis(ck)}
-                    className={`h-8 border px-2.5 text-[10px] font-semibold ${
+                    className={`h-8 whitespace-nowrap border px-2.5 text-[10px] font-semibold ${
                       state.city.activeCrisis?.kind === ck
                         ? 'border-[#d6a754] bg-[#211a10] text-[#ecebe4]'
                         : 'border-[#262632] bg-[#18181f] text-[#9896a3] hover:text-[#ecebe4]'
+                    }`}
+                  >
+                    {CRISIS_META[ck].shortLabel}
+                  </button>
+                ))}
+                {(['tsunami', 'zombie', 'quake', 'solar_emp', 'asteroid'] as CityCrisisKind[]).map((ck) => (
+                  <button
+                    key={ck}
+                    type="button"
+                    onClick={() => onTriggerCrisis(ck)}
+                    className={`h-8 whitespace-nowrap border px-2.5 text-[10px] font-semibold ${
+                      state.city.activeCrisis?.kind === ck
+                        ? 'border-[#b23a3a] bg-[#241114] text-[#ecebe4]'
+                        : 'border-[#4a262c] bg-[#140c0f] text-[#d98c8c] hover:text-[#ecebe4]'
                     }`}
                   >
                     {CRISIS_META[ck].shortLabel}
@@ -565,7 +579,7 @@ export const DevToolsPanel: React.FC<DevToolsPanelProps> = ({
                   <button
                     type="button"
                     onClick={() => onTriggerCrisis(null)}
-                    className="h-8 border border-[#2e8b57] bg-[#132118] px-2.5 text-[10px] font-semibold text-[#4fb477]"
+                    className="h-8 whitespace-nowrap border border-[#2e8b57] bg-[#132118] px-2.5 text-[10px] font-semibold text-[#4fb477]"
                   >
                     Clear Crisis
                   </button>

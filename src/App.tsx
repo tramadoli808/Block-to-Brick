@@ -181,7 +181,9 @@ import {
   togglePropertyFront,
   tuneVehicle,
   uid,
+  CATACLYSMS_PLUGIN_ID,
   CRISIS_META,
+  clearCataclysmIfDisabled,
   clearCityCrisis,
   getChaosScore,
   triggerManualCrisis,
@@ -1733,6 +1735,9 @@ export default function App() {
           setSelectedRegionKey(null);
         }
       }
+      if (pluginId === CATACLYSMS_PLUGIN_ID && !nextEnabled) {
+        return clearCataclysmIfDisabled(next);
+      }
       return next;
     });
   };
@@ -3079,15 +3084,18 @@ export default function App() {
                 <>
                   <button
                     type="button"
+                    disabled={activeCrisisKind === 'solar_emp'}
                     onClick={() => handleBankTransfer('deposit', 100)}
-                    className="h-8 border border-[#4a7ba7] bg-[#141d26] text-[10px] font-medium text-[#ecebe4]"
+                    className="h-8 border border-[#4a7ba7] bg-[#141d26] text-[10px] font-medium text-[#ecebe4] disabled:opacity-40"
+                    title={activeCrisisKind === 'solar_emp' ? 'Electronic banking offline during Solar EMP' : undefined}
                   >
-                    Deposit $100
+                    {activeCrisisKind === 'solar_emp' ? 'Grid Down' : 'Deposit $100'}
                   </button>
                   <button
                     type="button"
+                    disabled={activeCrisisKind === 'solar_emp'}
                     onClick={() => handleLoan('borrow', 500)}
-                    className="h-8 border border-[#6fa2d4] bg-[#141d26] text-[10px] font-medium text-[#6fa2d4]"
+                    className="h-8 border border-[#6fa2d4] bg-[#141d26] text-[10px] font-medium text-[#6fa2d4] disabled:opacity-40"
                   >
                     Borrow $500
                   </button>
@@ -5056,17 +5064,24 @@ export default function App() {
                         </div>
 
                         <div className="grid grid-cols-2 gap-1.5 border-t border-[#262632] pt-3 text-[11px]">
+                          {activeCrisisKind === 'solar_emp' && (
+                            <p className="col-span-2 text-[10px] text-[#9b7ce8]">
+                              Solar storm fried bank terminals — digital deposits &amp; withdrawals are offline until the storm passes.
+                            </p>
+                          )}
                           <button
                             type="button"
+                            disabled={activeCrisisKind === 'solar_emp'}
                             onClick={() => handleBankTransfer('deposit', 100)}
-                            className="flex h-9 items-center justify-center gap-1 border border-[#4a7ba7] bg-[#131e28] text-[#ecebe4]"
+                            className="flex h-9 items-center justify-center gap-1 border border-[#4a7ba7] bg-[#131e28] text-[#ecebe4] disabled:opacity-40"
                           >
                             <Landmark className="h-3.5 w-3.5" /> Deposit $100
                           </button>
                           <button
                             type="button"
+                            disabled={activeCrisisKind === 'solar_emp'}
                             onClick={() => handleBankTransfer('withdraw', 100)}
-                            className="h-9 border border-[#262632] bg-[#18181f] text-[#ecebe4]"
+                            className="h-9 border border-[#262632] bg-[#18181f] text-[#ecebe4] disabled:opacity-40"
                           >
                             Withdraw $100
                           </button>
@@ -5757,9 +5772,12 @@ export default function App() {
                       carryWeapon.maxAmmo > 0 &&
                       (state.player.streetRankIndex >= 2 || state.player.clout >= 75 || (pSkills?.street ?? 0) >= 35)
                     );
-                    const canBrokerCalm = Boolean(ck && (state.player.clout >= 35 || (state.player.karma ?? 0) >= 15));
-                    const canArmoredLoot = ck === 'riot' || ck === 'blackout' || ck === 'armageddon';
-                    const canGenFlip = (ck === 'blackout' || ck === 'armageddon') && state.player.cash >= 70;
+                    const canBrokerCalm = Boolean(
+                      ck && ck !== 'asteroid' && (state.player.clout >= 35 || (state.player.karma ?? 0) >= 15)
+                    );
+                    const canArmoredLoot =
+                      ck === 'riot' || ck === 'blackout' || ck === 'armageddon' || ck === 'solar_emp' || ck === 'asteroid';
+                    const canGenFlip = (ck === 'blackout' || ck === 'armageddon' || ck === 'solar_emp') && state.player.cash >= 70;
                     const canRunChk = ck === 'crackdown' || ck === 'armageddon';
                     const showSection = (cat: 'pulse' | 'hustles' | 'underworld' | 'crisis') =>
                       actionCategory === 'all' || actionCategory === cat;
@@ -6071,76 +6089,101 @@ export default function App() {
                                 </span>
                               </div>
                               <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
-                                {(
-                                  [
-                                    [
-                                      'fortify_block',
-                                      (() => {
-                                        const activeProps = state.properties.filter((pr) =>
-                                          isRecordInActiveSector(state, pr.sectorKey)
-                                        );
-                                        return `Fortify Owned Blocks ($${Math.min(180, Math.max(65, activeProps.length * 65))})`;
-                                      })(),
-                                      state.properties.some((pr) => isRecordInActiveSector(state, pr.sectorKey))
-                                        ? '3m loot immunity across all blocks here'
-                                        : 'Own at least 1 property in this city first',
-                                      (() => {
-                                        const activeProps = state.properties.filter((pr) =>
-                                          isRecordInActiveSector(state, pr.sectorKey)
-                                        );
-                                        return (
-                                          activeProps.length > 0 &&
-                                          state.player.cash + state.player.bank >=
-                                            Math.min(180, activeProps.length * 65)
-                                        );
-                                      })(),
-                                    ],
-                                    [
-                                      'broker_calm',
-                                      'Broker Street Calm',
-                                      canBrokerCalm ? '-22 chaos · -1m active crisis' : 'Active crisis + Clout 35/Karma 15',
-                                      canBrokerCalm,
-                                    ],
-                                    [
-                                      'loot_store',
-                                      'Loot Shuttered Store',
-                                      canArmoredLoot ? '+$140–330 · +18 heat · +8 chaos' : 'Requires Blackout/Riot/Armageddon',
-                                      canArmoredLoot,
-                                    ],
-                                    [
-                                      'sell_generators',
-                                      'Flip Generators ($70)',
-                                      canGenFlip ? '+$110–190 net profit' : 'Requires Blackout/Armageddon + $70',
-                                      canGenFlip,
-                                    ],
-                                    [
-                                      'run_checkpoint',
-                                      'Run Barricade Smuggle',
-                                      canRunChk ? '+$210–400 · extreme heat' : 'Requires Crackdown/Armageddon',
-                                      canRunChk,
-                                    ],
-                                  ] as Array<[LifeActivityId, string, string, boolean]>
-                                ).map(([id, title, sub, avail]) => {
-                                  const canDo = avail && canUseTurnAction(state, `life:${id}`, 1);
-                                  const done = !canUseTurnAction(state, `life:${id}`, 1);
-                                  return (
-                                    <button
-                                      key={id}
-                                      type="button"
-                                      disabled={!canDo}
-                                      onClick={() => handleLifeActivity(id)}
-                                      className="flex flex-col items-start border border-[#c8963e]/50 bg-[#1a1610] p-2.5 text-left hover:border-[#d6a754] disabled:opacity-40"
-                                    >
-                                      <span className="text-xs font-semibold text-[#ecebe4]">
-                                        {title}{done && ' · Done'}
-                                      </span>
-                                      <span className="text-[10px] text-[#9896a3]">{sub}</span>
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                            </section>
-                          )}
+                                  {(() => {
+                                    const activeProps = state.properties.filter((pr) =>
+                                      isRecordInActiveSector(state, pr.sectorKey)
+                                    );
+                                    const fortifyCost = Math.min(180, Math.max(65, activeProps.length * 65));
+                                    const ops: Array<[LifeActivityId, string, string, boolean]> = [
+                                      [
+                                        'fortify_block',
+                                        `Fortify Owned Blocks ($${fortifyCost})`,
+                                        activeProps.length > 0
+                                          ? '3m loot immunity across all blocks here'
+                                          : 'Own at least 1 property in this city first',
+                                        activeProps.length > 0 && state.player.cash + state.player.bank >= fortifyCost,
+                                      ],
+                                    ];
+                                    if (ck !== 'asteroid') {
+                                      ops.push([
+                                        'broker_calm',
+                                        'Broker Street Calm',
+                                        canBrokerCalm ? '-22 chaos · -1m active crisis' : 'Active crisis + Clout 35/Karma 15',
+                                        canBrokerCalm,
+                                      ]);
+                                    }
+                                    if (ck === 'tsunami') {
+                                      ops.push(
+                                        ['sandbag_block', 'Sandbag Waterfront ($55)', 'Shields flooded blocks · +karma', state.player.cash >= 55],
+                                        ['salvage_flood', 'Salvage Flooded Freight', 'Pull cargo & cash from surge', true],
+                                        ['rescue_locals', 'Rescue Stranded Locals', '+karma · +clout · fatigue risk', true]
+                                      );
+                                    } else if (ck === 'zombie') {
+                                      ops.push(
+                                        ['clear_infected', 'Clear Infected Block', Boolean(carryWeapon) ? 'Armed sweep · cash & clout' : 'Risky unarmed · bring carry iron', true],
+                                        ['scavenge_meds', 'Scavenge Med Supplies', 'Loot trauma kits & sell surplus', true]
+                                      );
+                                    } else if (ck === 'quake') {
+                                      ops.push(
+                                        ['excavate_shop', 'Excavate Collapsed Shop', 'Pull cash & gear from rubble', true],
+                                        ['aid_rubble', 'Pull Survivors From Rubble', '+karma · +clout · strain risk', true]
+                                      );
+                                    } else if (ck === 'solar_emp') {
+                                      ops.push(
+                                        ['crack_atm', 'Crack Dead ATM', 'Pry cash from offline vault · +heat', true],
+                                        ['flip_radios', 'Flip Hand-Crank Radios ($45)', 'High demand during blackout', state.player.cash >= 45],
+                                        ['sell_generators', 'Flip Generators ($70)', canGenFlip ? '+$110–190 net profit' : 'Requires $70 cash', canGenFlip]
+                                      );
+                                    } else if (ck === 'asteroid') {
+                                      ops.push(
+                                        ['end_days_party', 'Throw Last-Night Block Party', 'Burn stress · max clout & karma', true],
+                                        ['settle_scores', 'Settle Final Scores', 'Confront rivals before impact', true],
+                                        ['loot_store', 'Loot Shuttered Store', 'Last-days haul · zero consequence', canArmoredLoot]
+                                      );
+                                    } else {
+                                      ops.push(
+                                        [
+                                          'loot_store',
+                                          'Loot Shuttered Store',
+                                          canArmoredLoot ? '+$140–330 · +18 heat · +8 chaos' : 'Requires Blackout/Riot/Armageddon',
+                                          canArmoredLoot,
+                                        ],
+                                        [
+                                          'sell_generators',
+                                          'Flip Generators ($70)',
+                                          canGenFlip ? '+$110–190 net profit' : 'Requires Blackout/Armageddon + $70',
+                                          canGenFlip,
+                                        ],
+                                        [
+                                          'run_checkpoint',
+                                          'Run Barricade Smuggle',
+                                          canRunChk ? '+$210–400 · extreme heat' : 'Requires Crackdown/Armageddon',
+                                          canRunChk,
+                                        ]
+                                      );
+                                    }
+                                    return ops;
+                                  })().map(([id, title, sub, avail]) => {
+                                    const canDo = avail && canUseTurnAction(state, `life:${id}`, 1);
+                                    const done = !canUseTurnAction(state, `life:${id}`, 1);
+                                    return (
+                                      <button
+                                        key={id}
+                                        type="button"
+                                        disabled={!canDo}
+                                        onClick={() => handleLifeActivity(id)}
+                                        className="flex flex-col items-start border border-[#c8963e]/50 bg-[#1a1610] p-2.5 text-left hover:border-[#d6a754] disabled:opacity-40"
+                                      >
+                                        <span className="text-xs font-semibold text-[#ecebe4]">
+                                          {title}{done && ' · Done'}
+                                        </span>
+                                        <span className="text-[10px] text-[#9896a3]">{sub}</span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </section>
+                            )}
 
                           {/* GAMBLING & PROP ACTION */}
                           {(() => {

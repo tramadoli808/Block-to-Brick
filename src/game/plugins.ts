@@ -1,5 +1,5 @@
 import { createInjury } from './bodyAndEncounters';
-import { adjustCityChaos, tickCityCrisis } from './cityCrises';
+import { adjustCityChaos, CATACLYSMS_PLUGIN_ID, tickCityCrisis } from './cityCrises';
 import { getPoiTile } from './cityGenerator';
 import { JOBS, PRISON_JOBS, STREET_RANKS, WORLD_NEWS_POOL } from './data';
 import { getGangTreatyStatus, rollAutoProgressionEvent } from './worldDrama';
@@ -1325,6 +1325,13 @@ export const neighborRegionPlugin: GamePlugin = {
   },
 };
 
+export const cataclysmsPlugin: GamePlugin = {
+  id: CATACLYSMS_PLUGIN_ID,
+  name: 'Rare Cataclysms',
+  description: 'Ultra-rare multi-turn disasters: Mega-Tsunami, Zombie Outbreak, Major Quake, Solar EMP, and run-ending Asteroid.',
+  defaultEnabled: false,
+};
+
 export const ALL_PLUGINS: GamePlugin[] = [
   worldNewsPlugin,
   survivalPlugin,
@@ -1339,6 +1346,7 @@ export const ALL_PLUGINS: GamePlugin[] = [
   npcSpiralsPlugin,
   worldPregnanciesPlugin,
   neighborRegionPlugin,
+  cataclysmsPlugin,
 ];
 
 export function isPluginActive(state: GameState, pluginId: string): boolean {

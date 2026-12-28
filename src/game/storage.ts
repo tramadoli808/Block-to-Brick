@@ -211,6 +211,7 @@ export function loadSavedGameWithFactory(
         activeVehicleId: parsed.player.activeVehicleId ?? null,
         activeInitiation: parsed.player.activeInitiation ?? null,
         wantedFugitive: parsed.player.wantedFugitive ?? false,
+        worldExtinct: parsed.player.worldExtinct ?? false,
         education: parsed.player.education ?? 'none',
         skills: parsed.player.skills ? { ...defaultSkills(), ...parsed.player.skills } : defaultSkills(),
         enrolled: parsed.player.enrolled ?? null,

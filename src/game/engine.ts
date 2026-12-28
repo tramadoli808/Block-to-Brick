@@ -72,13 +72,18 @@ import { ALL_PLUGINS, isPluginActive, runTurnPlugins } from './plugins';
 import { tickNpcMortality, tickPlayerLethalRisks } from './mortality';
 import { resolveWorldDramaChoice, seedAllGangNpcs, setGangTreaty, tickLivingGangWars } from './worldDrama';
 import {
+  CATACLYSM_KINDS,
+  CATACLYSMS_PLUGIN_ID,
   CRISIS_META,
   adjustCityChaos,
+  clearCataclysmIfDisabled,
   clearCityCrisis,
   fortifyAllPropertiesState,
   fortifySinglePropertyState,
   getActiveCrisis,
   getChaosScore,
+  isCataclysmKind,
+  isCataclysmsEnabled,
   makeCrisisState,
   triggerManualCrisis,
 } from './cityCrises';
@@ -303,13 +308,18 @@ export {
   getRelationshipActionRule,
   recordDeath,
   saveGameNow,
+  CATACLYSM_KINDS,
+  CATACLYSMS_PLUGIN_ID,
   CRISIS_META,
   adjustCityChaos,
+  clearCataclysmIfDisabled,
   clearCityCrisis,
   fortifyAllPropertiesState,
   fortifySinglePropertyState,
   getActiveCrisis,
   getChaosScore,
+  isCataclysmKind,
+  isCataclysmsEnabled,
   triggerManualCrisis,
   REGION_BOAT_CATALOG,
   REGION_COMMODITIES,
@@ -1237,7 +1247,18 @@ export type LifeActivityId =
   | 'sell_generators'
   | 'run_checkpoint'
   | 'fortify_block'
-  | 'broker_calm';
+  | 'broker_calm'
+  | 'sandbag_block'
+  | 'salvage_flood'
+  | 'rescue_locals'
+  | 'clear_infected'
+  | 'scavenge_meds'
+  | 'excavate_shop'
+  | 'aid_rubble'
+  | 'crack_atm'
+  | 'flip_radios'
+  | 'end_days_party'
+  | 'settle_scores';
 
 export function executeLifeActivity(prev: GameState, act: LifeActivityId): GameState {
   if (prev.prison) return prev;
@@ -1881,19 +1902,19 @@ export function executeLifeActivity(prev: GameState, act: LifeActivityId): GameS
     /* ---------------- CRISIS SURVIVAL ---------------- */
     case 'loot_store': {
       const ck = next.city.activeCrisis?.kind;
-      if (ck !== 'riot' && ck !== 'blackout' && ck !== 'armageddon') return prev;
+      if (ck !== 'riot' && ck !== 'blackout' && ck !== 'armageddon' && ck !== 'asteroid' && ck !== 'solar_emp') return prev;
       category = 'conflict';
       p.karma = clamp(k - 14, -100, 100);
       recordPlayerCrime(p, 'burglary');
       adjustCityChaos(next, 8);
-      const odds = clamp(0.66 + streetBonus + (ck === 'blackout' ? 0.1 : 0) - (ck === 'armageddon' ? 0.08 : 0), 0.35, 0.9);
+      const odds = clamp(0.66 + streetBonus + (ck === 'blackout' || ck === 'solar_emp' ? 0.1 : 0) - (ck === 'armageddon' ? 0.08 : 0), 0.35, 0.9);
       if (rng() < odds) {
         const haul = 140 + Math.floor(rng() * 190);
         p.cash += haul;
         p.heat = clamp(p.heat + 18, 0, 100);
         p.clout += 9;
         title = 'Cleared Shuttered Commercial Store';
-        body = `Ducked beneath rolled steel in the ${ck} chaos and hauled cash drawer + boxed gear.`;
+        body = `Ducked beneath rolled steel in the ${ck.replace('_', ' ')} chaos and hauled cash drawer + boxed gear.`;
         deltas.push({ label: `+$${haul}`, tone: 'pos' }, { label: '+18 heat', tone: 'heat' }, { label: '+8 chaos', tone: 'heat' });
       } else {
         p.hp = clamp(p.hp - 16, 1, p.maxHp);
@@ -1906,10 +1927,10 @@ export function executeLifeActivity(prev: GameState, act: LifeActivityId): GameS
     }
     case 'sell_generators': {
       const ck = next.city.activeCrisis?.kind;
-      if ((ck !== 'blackout' && ck !== 'armageddon') || p.cash < 70) return prev;
+      if ((ck !== 'blackout' && ck !== 'armageddon' && ck !== 'solar_emp') || p.cash < 70) return prev;
       category = 'money';
       p.cash -= 70;
-      const rev = 180 + Math.round((p.skills?.business ?? 10) * 1.9 + rng() * 75);
+      const rev = 180 + Math.round((p.skills?.business ?? 10) * 1.9 + rng() * 75 + (ck === 'solar_emp' ? 40 : 0));
       p.cash += rev;
       p.karma = clamp(k + 3, -100, 100);
       if (!p.skills) p.skills = defaultSkills();
@@ -1945,6 +1966,7 @@ export function executeLifeActivity(prev: GameState, act: LifeActivityId): GameS
     }
     case 'broker_calm': {
       if (!next.city.activeCrisis || (p.clout < 35 && k < 15)) return prev;
+      if (next.city.activeCrisis.kind === 'asteroid') return prev;
       category = 'life';
       adjustCityChaos(next, -22);
       p.karma = clamp(k + 12, -100, 100);
@@ -1958,6 +1980,207 @@ export function executeLifeActivity(prev: GameState, act: LifeActivityId): GameS
       title = 'Brokered Community Stand-Down';
       body = 'Walked between angry crews and shopkeepers with respected elders and cooled the avenue down.';
       deltas.push({ label: '-22 chaos', tone: 'pos' }, { label: '-1m crisis', tone: 'gold' }, { label: '+12 karma', tone: 'pos' });
+      break;
+    }
+    case 'sandbag_block': {
+      if (next.city.activeCrisis?.kind !== 'tsunami' || p.cash < 45) return prev;
+      category = 'life';
+      p.cash -= 45;
+      p.karma = clamp(k + 10, -100, 100);
+      p.clout += 10;
+      adjustCityChaos(next, -10);
+      for (const pr of next.properties) {
+        if (!isRecordInActiveSector(next, pr.sectorKey)) continue;
+        pr.fortifiedTurns = Math.max(pr.fortifiedTurns ?? 0, 2);
+        pr.damagedMonths = 0;
+        pr.damageReason = undefined;
+      }
+      title = 'Sandbagged Curbside Seawalls';
+      body = 'Stacked gravel sacks across cellar vents and shop thresholds, keeping floodwaters back for 2 months.';
+      deltas.push({ label: '-$45', tone: 'neg' }, { label: '+10 karma', tone: 'pos' }, { label: '+10 clout', tone: 'gold' });
+      break;
+    }
+    case 'salvage_flood': {
+      if (next.city.activeCrisis?.kind !== 'tsunami') return prev;
+      category = 'money';
+      const hasBoat = (p.boats ?? []).length > 0;
+      const odds = clamp(0.62 + (hasBoat ? 0.2 : 0) + streetBonus, 0.35, 0.92);
+      if (rng() < odds) {
+        const haul = 155 + Math.floor(rng() * 145) + (hasBoat ? 75 : 0);
+        p.cash += haul;
+        p.clout += 8;
+        title = 'Dredged Harbor Shipping Crates';
+        body = 'Hooked floating freight cases along the flooded pier wall before tide pulled them back out.';
+        deltas.push({ label: `+$${haul}`, tone: 'pos' }, { label: '+8 clout', tone: 'gold' });
+      } else {
+        p.hp = clamp(p.hp - 14, 1, p.maxHp);
+        p.stress = clamp(p.stress + 8, 0, 100);
+        title = 'Submerged Timber Clip';
+        body = 'Caught a drifting pier beam in chest-deep current and hauled back up empty-handed.';
+        deltas.push({ label: '-14 hp', tone: 'neg' }, { label: '+8 stress', tone: 'neg' });
+      }
+      break;
+    }
+    case 'rescue_locals': {
+      if (next.city.activeCrisis?.kind !== 'tsunami') return prev;
+      category = 'social';
+      p.karma = clamp(k + 16, -100, 100);
+      p.clout += 14;
+      p.stress = clamp(p.stress - 6, 0, 100);
+      adjustCityChaos(next, -8);
+      for (const n of next.npcs) {
+        if (n.alive && !n.inPrison && isNpcInActiveSector(next, n) && n.group !== 'rival') {
+          n.bond = clamp(n.bond + 4, -100, 100);
+        }
+      }
+      title = 'Ferrying Flooded Residents Clear';
+      body = 'Guided families and elders from first-floor stoops to dry high school bleachers.';
+      deltas.push({ label: '+16 karma', tone: 'pos' }, { label: '+14 clout', tone: 'gold' }, { label: '+4 block bond', tone: 'blue' });
+      break;
+    }
+    case 'clear_infected': {
+      if (next.city.activeCrisis?.kind !== 'zombie') return prev;
+      category = 'conflict';
+      const loaded = Boolean(carry && (carry.maxAmmo === 0 || carry.ammo > 0));
+      if (carry && carry.maxAmmo > 0 && carry.ammo > 0) carry.ammo -= 1;
+      if (carry) damageCarryWeapon(next, 6, rng);
+      const odds = clamp((loaded ? 0.62 : 0.28) + wepBonus + streetBonus + perc.fightBonus, 0.2, 0.92);
+      if (rng() < odds) {
+        const loot = 135 + Math.floor(rng() * 140);
+        p.cash += loot;
+        p.clout += 18;
+        p.karma = clamp(k + 8, -100, 100);
+        adjustCityChaos(next, -10);
+        title = `Cleared Infected Alley (${carry?.name ?? 'Fists'})`;
+        body = 'Dropped a pack of sprinters pinning two storefronts shut and swept cash left behind the counter.';
+        deltas.push({ label: `+$${loot}`, tone: 'pos' }, { label: '+18 clout', tone: 'gold' }, { label: '-10 chaos', tone: 'pos' });
+      } else {
+        const dmg = loaded ? 15 : 24;
+        p.hp = clamp(p.hp - dmg, 1, p.maxHp);
+        p.stress = clamp(p.stress + 12, 0, 100);
+        title = 'Swarm Forced Retreat';
+        body = loaded ? 'Clip ran dry halfway down the stairwell—fought back out bruised.' : 'Walkers closed fast with no loaded gun—escaped with gashes.';
+        deltas.push({ label: `-${dmg} hp`, tone: 'neg' }, { label: '+12 stress', tone: 'neg' });
+      }
+      break;
+    }
+    case 'scavenge_meds': {
+      if (next.city.activeCrisis?.kind !== 'zombie') return prev;
+      category = 'life';
+      if (rng() < 0.72 + techBonus) {
+        p.hp = clamp(p.hp + 18, 1, p.maxHp);
+        p.food = clamp(p.food + 16, 0, 100);
+        p.stress = clamp(p.stress - 8, 0, 100);
+        title = 'Raided Shuttered Urgent-Care Shelf';
+        body = 'Slipped past hazard tape for sealed antibiotics, gauze packs, and emergency MRE rations.';
+        deltas.push({ label: '+18 hp', tone: 'pos' }, { label: '+16 food', tone: 'pos' });
+      } else {
+        p.hp = clamp(p.hp - 12, 1, p.maxHp);
+        p.stress = clamp(p.stress + 10, 0, 100);
+        title = 'Alley Alarm Drew Walkers';
+        body = 'Security glass tripped an alarm bell and brought footsteps sprinting down the hall.';
+        deltas.push({ label: '-12 hp', tone: 'neg' });
+      }
+      break;
+    }
+    case 'excavate_shop': {
+      if (next.city.activeCrisis?.kind !== 'quake') return prev;
+      category = 'money';
+      const odds = clamp(0.64 + streetBonus + bizBonus, 0.35, 0.9);
+      if (rng() < odds) {
+        const take = 145 + Math.floor(rng() * 155);
+        p.cash += take;
+        p.clout += 10;
+        for (const pr of next.properties) {
+          if (isRecordInActiveSector(next, pr.sectorKey) && (pr.damagedMonths ?? 0) > 0) {
+            pr.damagedMonths = 0;
+            pr.damageReason = undefined;
+          }
+        }
+        title = 'Dug Out Cracked Storefronts';
+        body = 'Jacked twisted shutters back up, cleared fractured brick off your leases, and pulled loose safes from dust.';
+        deltas.push({ label: `+$${take}`, tone: 'pos' }, { label: 'repairs cleared', tone: 'gold' });
+      } else {
+        p.hp = clamp(p.hp - 14, 1, p.maxHp);
+        title = 'Aftershock Dropped Lintels';
+        body = 'A sharp jolt shook plaster and rebar down across the counter right as you crouched inside.';
+        deltas.push({ label: '-14 hp', tone: 'neg' });
+      }
+      break;
+    }
+    case 'aid_rubble': {
+      if (next.city.activeCrisis?.kind !== 'quake') return prev;
+      category = 'social';
+      p.karma = clamp(k + 16, -100, 100);
+      p.clout += 14;
+      p.stress = clamp(p.stress - 6, 0, 100);
+      adjustCityChaos(next, -10);
+      title = 'Pulled Neighbors From Rubble';
+      body = 'Cleared collapsed porch beams with crowbars and got families out ahead of the gas leak.';
+      deltas.push({ label: '+16 karma', tone: 'pos' }, { label: '+14 clout', tone: 'gold' }, { label: '-10 chaos', tone: 'pos' });
+      break;
+    }
+    case 'crack_atm': {
+      if (next.city.activeCrisis?.kind !== 'solar_emp') return prev;
+      category = 'conflict';
+      p.karma = clamp(k - 10, -100, 100);
+      recordPlayerCrime(p, 'burglary');
+      const odds = clamp(0.58 + streetBonus + techBonus, 0.3, 0.88);
+      if (rng() < odds) {
+        const cash = 165 + Math.floor(rng() * 145);
+        p.cash += cash;
+        p.heat = clamp(p.heat + 12, 0, 100);
+        title = 'Popped Dead Street ATM Cassette';
+        body = 'Cameras and silent alarms were fried stone-dead by the solar storm—took clean twenties with zero digital trace.';
+        deltas.push({ label: `+$${cash} cash`, tone: 'pos' }, { label: '+12 heat', tone: 'heat' });
+      } else {
+        p.hp = clamp(p.hp - 12, 1, p.maxHp);
+        p.heat = clamp(p.heat + 18, 0, 100);
+        title = 'Night Watchman Spotted Prybar';
+        body = 'An armored courier guard with a flashlight caught sparks flying off the ATM shroud.';
+        deltas.push({ label: '-12 hp', tone: 'neg' }, { label: '+18 heat', tone: 'heat' });
+      }
+      break;
+    }
+    case 'flip_radios': {
+      if (next.city.activeCrisis?.kind !== 'solar_emp' || p.cash < 50) return prev;
+      category = 'money';
+      p.cash -= 50;
+      const rev = 155 + Math.round((p.skills?.tech ?? 8) * 2.1 + rng() * 65);
+      p.cash += rev;
+      if (!p.skills) p.skills = defaultSkills();
+      p.skills.tech = clamp((p.skills.tech ?? 8) + 3, 0, 100);
+      title = 'Flipped Hand-Crank Radios & Cash';
+      body = `With cell towers dead across town, corners lined up for analog walkies (+$${rev - 50} net).`;
+      deltas.push({ label: `+$${rev - 50} net`, tone: 'pos' }, { label: '+3 tech', tone: 'blue' });
+      break;
+    }
+    case 'end_days_party': {
+      if (next.city.activeCrisis?.kind !== 'asteroid') return prev;
+      category = 'social';
+      const spend = Math.min(p.cash, 90);
+      p.cash -= spend;
+      p.stress = clamp(p.stress - 32, 0, 100);
+      p.clout += 18;
+      p.karma = clamp(k + 8, -100, 100);
+      for (const n of next.npcs) {
+        if (n.alive && !n.inPrison) n.bond = clamp(n.bond + 10, -100, 100);
+      }
+      title = 'Rooftop Skyfire Block Party';
+      body = 'Put every crate of drinks on ice while orange comet-light lit the skyline and everybody danced out the clock.';
+      deltas.push({ label: '-32 stress', tone: 'pos' }, { label: '+18 clout', tone: 'gold' }, { label: '+10 city bond', tone: 'blue' });
+      break;
+    }
+    case 'settle_scores': {
+      if (next.city.activeCrisis?.kind !== 'asteroid') return prev;
+      category = 'conflict';
+      const haul = 280 + Math.floor(rng() * 240);
+      p.cash += haul;
+      p.clout += 24;
+      p.heat = clamp(p.heat + 20, 0, 100);
+      title = 'Cleared Abandoned Vaults Before Impact';
+      body = 'While cruisers deserted downtown, you kicked in abandoned office doors and stacked loose bills nobody left behind.';
+      deltas.push({ label: `+$${haul}`, tone: 'pos' }, { label: '+24 clout', tone: 'gold' });
       break;
     }
   }

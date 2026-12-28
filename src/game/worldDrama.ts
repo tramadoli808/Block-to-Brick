@@ -1528,6 +1528,86 @@ export function rollAutoProgressionEvent(state: GameState, rng: () => number): P
           { id: 'hunker_bunker', label: 'Drop Flat Behind Concrete Pier', preview: '-6 stress · survive safely', risk: 'low' },
         ],
       }, 4);
+    } else if (activeCk === 'tsunami') {
+      push(6.0, {
+        id: `crisis_tsunami_${state.turn}`,
+        templateId: 'crisis_tsunami_levee',
+        title: 'Harbor Seawall Breach',
+        location: tileLabel,
+        category: 'news',
+        body: 'Brackish harbor swell tore past timber bulkheads, surging thigh-deep around storefronts and bobbing shipping containers.',
+        quote: 'Hold that sandbag line or the whole lower block washes out!',
+        speakerName: 'Dock Foreman',
+        choices: [
+          { id: 'sandbag_levee', label: 'Stack Sandbags Along Lower Wall', preview: '+16 karma · +12 clout · -10 chaos', risk: 'low' },
+          { id: 'dive_crates', label: 'Hook Sealed Cargo From Current', preview: '+$210 · flood hit risk', risk: 'high' },
+          { id: 'haul_elders', label: 'Lift Neighbors Onto High Stoops', preview: '+18 karma · +8 clout', risk: 'low' },
+        ],
+      }, 2);
+    } else if (activeCk === 'zombie') {
+      push(6.0, {
+        id: `crisis_zombie_${state.turn}`,
+        templateId: 'crisis_zombie_bitten',
+        title: 'Biting Pack Cornered Your Block',
+        location: tileLabel,
+        category: 'conflict',
+        body: 'Pale sprinters spilled out of the side alley banging on rolled shutters while trapped neighbors waved from second-floor blinds.',
+        quote: 'Do NOT step outside empty-handed—they move twice as fast in the dark!',
+        speakerName: 'Rooftop Lookout',
+        choices: [
+          { id: 'clear_lane', label: 'Sweep Corridor With Carry Iron', preview: '+$145 · +20 clout · armed bonus', risk: 'med' },
+          { id: 'barricade_clinic', label: 'Bolt Steel Gate & Grab Meds', preview: '+16 karma · +14 hp', risk: 'low' },
+          { id: 'roof_sprint', label: 'Cut Across Gravel Roofs', preview: '-6 stress · risk without gun', risk: 'med' },
+        ],
+      }, 2);
+    } else if (activeCk === 'quake') {
+      push(6.0, {
+        id: `crisis_quake_${state.turn}`,
+        templateId: 'crisis_quake_collapse',
+        title: 'Collapsed Pawnshop Aftershock',
+        location: tileLabel,
+        category: 'news',
+        body: 'A 6.4 jolt split concrete lintels over Goldline Pawn—exposing a sprung vault door while a clerk yells beneath fallen shelving.',
+        quote: 'Dust is pouring out the rafters—grab the jack or grab the cash!',
+        speakerName: 'Street Paramedic',
+        choices: [
+          { id: 'pry_vault', label: 'Pry Jammed Vault Latch Open', preview: '+$240 · +14 clout · aftershock risk', risk: 'high' },
+          { id: 'dig_clerk', label: 'Heave Shelving Off Clerk', preview: '+18 karma · +10 clout · -10 chaos', risk: 'low' },
+          { id: 'brace_beam', label: 'Shore Door Frame & Step Clear', preview: '+6 biz · safe', risk: 'low' },
+        ],
+      }, 2);
+    } else if (activeCk === 'solar_emp') {
+      push(6.0, {
+        id: `crisis_emp_${state.turn}`,
+        templateId: 'crisis_emp_faraday',
+        title: 'Faraday Basement Exchange',
+        location: tileLabel,
+        category: 'money',
+        body: 'Every digital register and ATM on the avenue is dead black, but an old mechanic down in a copper-lined basement is running cash swaps on hand-crank power.',
+        quote: 'Chips fried to dust upstairs—paper bills and analog radios own tonight.',
+        speakerName: 'Grid Mechanic',
+        choices: [
+          { id: 'cash_swap', label: 'Broker Cash & Generator Parts', preview: '+$185 · +6 business', risk: 'low' },
+          { id: 'burn_radios', label: 'Move Analog Walkies to Crews', preview: '+16 clout · +10 tech · +8 heat', risk: 'med' },
+          { id: 'share_cells', label: 'Pass Spare Batteries to Elders', preview: '+14 karma · -8 stress', risk: 'low' },
+        ],
+      }, 2);
+    } else if (activeCk === 'asteroid') {
+      push(7.5, {
+        id: `crisis_asteroid_${state.turn}`,
+        templateId: 'crisis_asteroid_final',
+        title: 'Skyfire Vigil Under the Comet',
+        location: tileLabel,
+        category: 'news',
+        body: 'The orange comet tail stretches halfway across the sky, turning brick alleys twilight-amber while sirens go quiet and blocks gather on rooftops.',
+        quote: 'Whatever time is left on the clock—spend it right.',
+        speakerName: 'Block Elder',
+        choices: [
+          { id: 'rooftop_vigil', label: 'Lead Final Rooftop Block Vigil', preview: '-25 stress · +22 karma · +20 clout', risk: 'low' },
+          { id: 'crack_vaults', label: 'Raid Deserted Downtown Vaults', preview: '+$600 · +30 clout', risk: 'med' },
+          { id: 'hold_family', label: 'Keep Family & Crew Close Tonight', preview: '-30 stress · +25 bond', risk: 'low' },
+        ],
+      }, 1);
     }
 
     /* ---------------- PARODY / HOMAGE EVENTS ---------------- */
@@ -3036,6 +3116,124 @@ export function resolveWorldDramaChoice(
       p.stress = clamp(p.stress - 6, 0, 100);
       deltas.push({ label: '-6 stress', tone: 'pos' });
       return 'Kept low behind two-foot concrete piers until tires screeched back off the overpass.';
+    }
+    case 'crisis_tsunami_levee': {
+      if (choiceId === 'sandbag_levee') {
+        p.karma = clamp((p.karma ?? 0) + 16, -100, 100);
+        p.clout += 12;
+        adjustCityChaos(next, -10);
+        deltas.push({ label: '+16 karma', tone: 'pos' }, { label: '+12 clout', tone: 'gold' }, { label: '-10 chaos', tone: 'pos' });
+        return 'Formed a chest-deep sandbag chain along the bulkhead and kept dirty surge out of basement apartments.';
+      }
+      if (choiceId === 'dive_crates') {
+        if (rng() < 0.72) {
+          p.cash += 210;
+          p.clout += 10;
+          deltas.push({ label: '+$210', tone: 'pos' }, { label: '+10 clout', tone: 'gold' });
+          return 'Waded out with tow rope and cracked two waterproof electronics crates clear of the docks.';
+        }
+        p.hp = clamp(p.hp - 16, 1, p.maxHp);
+        deltas.push({ label: '-16 hp', tone: 'neg' });
+        return 'Backwash slammed your ribs into a steel piling before you clawed back onto dry asphalt.';
+      }
+      p.karma = clamp((p.karma ?? 0) + 18, -100, 100);
+      p.clout += 8;
+      deltas.push({ label: '+18 karma', tone: 'pos' }, { label: '+8 clout', tone: 'gold' });
+      return 'Carried stranded grandparents and kids up three brick flights until harbor sirens sounded all-clear.';
+    }
+    case 'crisis_zombie_bitten': {
+      const armed = Boolean(carry && (carry.maxAmmo === 0 || carry.ammo > 0));
+      if (choiceId === 'clear_lane') {
+        if (carry && carry.maxAmmo > 0 && carry.ammo > 0) carry.ammo -= 1;
+        if (rng() < (armed ? 0.8 : 0.34)) {
+          p.cash += 145;
+          p.clout += 20;
+          deltas.push({ label: '+$145', tone: 'pos' }, { label: '+20 clout', tone: 'gold' });
+          return 'Cut down the alley pack cleanly and scooped emergency lockbox cash left on the clinic desk.';
+        }
+        p.hp = clamp(p.hp - 22, 1, p.maxHp);
+        deltas.push({ label: '-22 hp', tone: 'neg' });
+        return 'Hands slipped in the rain before you forced the steel door shut with bloodied knuckles.';
+      }
+      if (choiceId === 'barricade_clinic') {
+        p.karma = clamp((p.karma ?? 0) + 16, -100, 100);
+        p.hp = clamp(p.hp + 14, 1, p.maxHp);
+        deltas.push({ label: '+16 karma', tone: 'pos' }, { label: '+14 hp', tone: 'pos' });
+        return 'Slammed steel crossbars across Mercy Clinic doors and patched scrapes with fresh bandages.';
+      }
+      p.stress = clamp(p.stress - 6, 0, 100);
+      if (!armed && rng() < 0.35) {
+        p.hp = clamp(p.hp - 12, 1, p.maxHp);
+        deltas.push({ label: '-12 hp', tone: 'neg' });
+      }
+      deltas.push({ label: '-6 stress', tone: 'pos' });
+      return 'Vaulted two tarred gravel roofs to stay completely above street level.';
+    }
+    case 'crisis_quake_collapse': {
+      if (choiceId === 'pry_vault') {
+        if (rng() < 0.72) {
+          p.cash += 240;
+          p.clout += 14;
+          deltas.push({ label: '+$240', tone: 'pos' }, { label: '+14 clout', tone: 'gold' });
+          return 'Wedged an iron bar into the crooked pawn vault and walked out with rolled bills under dust.';
+        }
+        p.hp = clamp(p.hp - 15, 1, p.maxHp);
+        deltas.push({ label: '-15 hp', tone: 'neg' });
+        return 'Heavy aftershock rattled cracked cinderblocks down right on your shoulder!';
+      }
+      if (choiceId === 'dig_clerk') {
+        p.karma = clamp((p.karma ?? 0) + 18, -100, 100);
+        p.clout += 10;
+        adjustCityChaos(next, -10);
+        deltas.push({ label: '+18 karma', tone: 'pos' }, { label: '+10 clout', tone: 'gold' }, { label: '-10 chaos', tone: 'pos' });
+        return 'Rolled collapsed display steel off the clerk’s leg and carried him out into clear avenue light.';
+      }
+      if (!p.skills) p.skills = defaultSkillsCompat(p);
+      p.skills.business = clamp((p.skills.business ?? 8) + 6, 0, 100);
+      deltas.push({ label: '+6 business', tone: 'blue' });
+      return 'Braced the doorframe cleanly and helped catalog surviving deed records for block owners.';
+    }
+    case 'crisis_emp_faraday': {
+      if (choiceId === 'cash_swap') {
+        p.cash += 185;
+        if (!p.skills) p.skills = defaultSkillsCompat(p);
+        p.skills.business = clamp((p.skills.business ?? 8) + 6, 0, 100);
+        deltas.push({ label: '+$185', tone: 'pos' }, { label: '+6 business', tone: 'blue' });
+        return 'Settled handwritten paper IOUs and gas inverter swaps inside the copper-lined basement for crisp cash.';
+      }
+      if (choiceId === 'burn_radios') {
+        p.clout += 16;
+        p.heat = clamp(p.heat + 8, 0, 100);
+        if (!p.skills) p.skills = defaultSkillsCompat(p);
+        p.skills.tech = clamp((p.skills.tech ?? 8) + 10, 0, 100);
+        deltas.push({ label: '+16 clout', tone: 'gold' }, { label: '+10 tech', tone: 'blue' });
+        return 'Tuned analog CB walkies across three blocks so crews stayed linked while cell phones read zero signal.';
+      }
+      p.karma = clamp((p.karma ?? 0) + 14, -100, 100);
+      p.stress = clamp(p.stress - 8, 0, 100);
+      deltas.push({ label: '+14 karma', tone: 'pos' }, { label: '-8 stress', tone: 'pos' });
+      return 'Handed fresh D-cell flashlights down every unlit apartment stairwell on your block.';
+    }
+    case 'crisis_asteroid_final': {
+      if (choiceId === 'rooftop_vigil') {
+        p.stress = clamp(p.stress - 25, 0, 100);
+        p.karma = clamp((p.karma ?? 0) + 22, -100, 100);
+        p.clout += 20;
+        deltas.push({ label: '-25 stress', tone: 'pos' }, { label: '+22 karma', tone: 'pos' }, { label: '+20 clout', tone: 'gold' });
+        return 'Lit candles across the tarred roof overlooking the harbor while strangers and rivals sang beneath the comet tail.';
+      }
+      if (choiceId === 'crack_vaults') {
+        p.cash += 600;
+        p.clout += 30;
+        deltas.push({ label: '+$600', tone: 'pos' }, { label: '+30 clout', tone: 'gold' });
+        return 'Walked straight into unguarded downtown marble vaults and tossed stacks off balconies to cheering crowds.';
+      }
+      p.stress = clamp(p.stress - 30, 0, 100);
+      for (const n of next.npcs) {
+        if (n.alive && !n.inPrison) n.bond = clamp(n.bond + 25, -100, 100);
+      }
+      deltas.push({ label: '-30 stress', tone: 'pos' }, { label: '+25 bond all', tone: 'blue' });
+      return 'Turned off the sirens and spent quiet hours around the kitchen table with everyone you cared about.';
     }
 
     /* ---------------- PARODY / HOMAGE EVENTS ---------------- */

@@ -1033,6 +1033,7 @@ export interface PlayerState {
   homeTileId: string;
   hasStarted: boolean;
   dead: boolean;
+  worldExtinct?: boolean;
   causeOfDeath: string;
   timelineGen: number;
   partnerNpcId: string | null;
@@ -1080,7 +1081,16 @@ export interface RadioSettings {
   autoFetchOnlineMeta: boolean;
 }
 
-export type CityCrisisKind = 'blackout' | 'crackdown' | 'riot' | 'armageddon';
+export type CityCrisisKind =
+  | 'blackout'
+  | 'crackdown'
+  | 'riot'
+  | 'armageddon'
+  | 'tsunami'
+  | 'zombie'
+  | 'quake'
+  | 'solar_emp'
+  | 'asteroid';
 
 export interface CityCrisisState {
   kind: CityCrisisKind;
@@ -1090,6 +1100,7 @@ export interface CityCrisisState {
   epicenterDistrictId?: string;
   intensity: 1 | 2 | 3;
   startedTurn: number;
+  isCataclysm?: boolean;
 }
 
 export type CrisisFrequencySetting = 'standard' | 'chaotic' | 'off';
@@ -1133,6 +1144,7 @@ export interface CityMeta {
   activeModifierLabel: string | null;
   chaosScore?: number;
   activeCrisis?: CityCrisisState | null;
+  lastCataclysmTurn?: number;
   autoLot?: AutoLotListing[];
   autoLotTurn?: number;
   autoLotRerolls?: number;

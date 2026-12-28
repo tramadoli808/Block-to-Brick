@@ -15,20 +15,48 @@ const RagEditorialIllustration: React.FC<{ theme: RagPhotoTheme }> = ({ theme })
   const sky =
     theme === 'riot' || theme === 'armageddon'
       ? '#4a231c'
-      : theme === 'blackout'
-        ? '#121318'
-        : theme === 'crackdown'
-          ? '#1e2736'
-          : '#d6cdb8';
-  const ink = theme === 'blackout' || theme === 'riot' || theme === 'armageddon' || theme === 'crackdown' ? '#e8e0ce' : '#1b1916';
+      : theme === 'asteroid'
+        ? '#59140e'
+        : theme === 'solar_emp'
+          ? '#1e1038'
+          : theme === 'tsunami'
+            ? '#17384d'
+            : theme === 'zombie'
+              ? '#242e18'
+              : theme === 'quake'
+                ? '#4f3f2f'
+                : theme === 'blackout'
+                  ? '#121318'
+                  : theme === 'crackdown'
+                    ? '#1e2736'
+                    : '#d6cdb8';
+  const darkSky =
+    theme === 'blackout' ||
+    theme === 'riot' ||
+    theme === 'armageddon' ||
+    theme === 'crackdown' ||
+    theme === 'tsunami' ||
+    theme === 'zombie' ||
+    theme === 'quake' ||
+    theme === 'solar_emp' ||
+    theme === 'asteroid';
+  const ink = darkSky ? '#e8e0ce' : '#1b1916';
   const accent =
-    theme === 'riot' || theme === 'armageddon'
+    theme === 'riot' || theme === 'armageddon' || theme === 'asteroid'
       ? '#c94c38'
-      : theme === 'crackdown'
-        ? '#4a7ba7'
-        : theme === 'memorial'
-          ? '#c8963e'
-          : '#8b2424';
+      : theme === 'tsunami'
+        ? '#5cb0d9'
+        : theme === 'zombie'
+          ? '#9bc456'
+          : theme === 'quake'
+            ? '#c8a16b'
+            : theme === 'solar_emp'
+              ? '#4de8b8'
+              : theme === 'crackdown'
+                ? '#4a7ba7'
+                : theme === 'memorial'
+                  ? '#c8963e'
+                  : '#8b2424';
 
   return (
     <svg
@@ -60,9 +88,9 @@ const RagEditorialIllustration: React.FC<{ theme: RagPhotoTheme }> = ({ theme })
       <rect x="202" y="58" width="28" height="54" fill="#23201c" />
       <rect x="234" y="38" width="34" height="74" fill="#1b1916" />
 
-      {/* Window lights (dark in blackout!) */}
-      {theme !== 'blackout' && (
-        <g fill={theme === 'riot' ? '#e89b48' : '#d6a754'} fillOpacity="0.72">
+      {/* Window lights (dark in blackout & solar_emp!) */}
+      {theme !== 'blackout' && theme !== 'solar_emp' && (
+        <g fill={theme === 'riot' || theme === 'asteroid' ? '#e89b48' : theme === 'zombie' ? '#a6c95b' : '#d6a754'} fillOpacity="0.72">
           <rect x="52" y="44" width="5" height="6" />
           <rect x="64" y="44" width="5" height="6" />
           <rect x="52" y="58" width="5" height="6" />
@@ -80,6 +108,36 @@ const RagEditorialIllustration: React.FC<{ theme: RagPhotoTheme }> = ({ theme })
         <g>
           <polygon points="88,62 96,40 104,58 112,32 120,62" fill={accent} />
           <polygon points="204,58 213,38 222,58" fill="#e6ba65" />
+        </g>
+      ) : theme === 'asteroid' ? (
+        <g>
+          <polygon points="205,22 276,4 276,18 214,32" fill="#e87a2c" fillOpacity="0.75" />
+          <circle cx="206" cy="28" r="10" fill="#ff9e3d" />
+          <circle cx="206" cy="28" r="5" fill="#fff2b8" />
+          <polygon points="88,62 98,42 108,62" fill="#d94e2c" />
+        </g>
+      ) : theme === 'solar_emp' ? (
+        <g>
+          <path d="M0,26 Q70,8 140,28 T280,20" fill="none" stroke="#4de8b8" strokeWidth="5" strokeOpacity="0.5" />
+          <path d="M0,36 Q85,18 165,36 T280,28" fill="none" stroke="#a87dff" strokeWidth="4" strokeOpacity="0.5" />
+        </g>
+      ) : theme === 'tsunami' ? (
+        <g>
+          <path d="M0,78 Q35,58 70,76 T140,74 T210,72 T280,78 L280,112 L0,112 Z" fill={accent} fillOpacity="0.72" />
+          <path d="M0,90 Q45,76 90,90 T180,88 T280,92 L280,112 L0,112 Z" fill="#2c6f91" fillOpacity="0.85" />
+        </g>
+      ) : theme === 'zombie' ? (
+        <g>
+          <circle cx="72" cy="28" r="3" fill={accent} fillOpacity="0.7" />
+          <circle cx="182" cy="22" r="2.5" fill={accent} fillOpacity="0.65" />
+          <circle cx="222" cy="36" r="3.5" fill={accent} fillOpacity="0.55" />
+          <path d="M40,98 L68,84 L82,92 L112,78 L142,96 L186,86 L240,98" fill="none" stroke="#9bc456" strokeWidth="2" strokeOpacity="0.65" />
+        </g>
+      ) : theme === 'quake' ? (
+        <g>
+          <polyline points="122,42 132,60 124,78 136,104" fill="none" stroke="#f0d9b0" strokeWidth="2.5" />
+          <polyline points="178,52 170,70 184,88 176,108" fill="none" stroke="#c8a16b" strokeWidth="2" />
+          <polygon points="88,112 104,90 124,112" fill="#63513e" />
         </g>
       ) : theme === 'crackdown' ? (
         <g>
