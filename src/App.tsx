@@ -205,11 +205,13 @@ import {
   checkJobEligibility,
   enrollProgram,
   expungeRecord,
+  getResidentialLeaseQuote,
   launderCash,
   practiceSkill,
   quashFugitiveWarrant,
   rentResidentialProperty,
   sellProperty,
+  setHousingOption,
   takeOrPayLoan,
   treatCondition,
 } from './game/lifeSim';
@@ -1126,6 +1128,16 @@ export default function App() {
 
   const handleRentTile = (tile: Tile) => {
     const res = rentResidentialProperty(state, tile.id);
+    setState(res.state);
+    setToast(res.msg);
+    playSfx(res.ok ? 'milestone' : 'click', state.settings.muted);
+  };
+
+  const handleSetHousing = (
+    mode: 'street' | 'shelter' | 'car' | 'motel' | 'couch_surf',
+    hostNpcId?: string
+  ) => {
+    const res = setHousingOption(state, mode, hostNpcId);
     setState(res.state);
     setToast(res.msg);
     playSfx(res.ok ? 'milestone' : 'click', state.settings.muted);
@@ -2773,22 +2785,19 @@ export default function App() {
                 </button>
               )}
 
-              {!isOwned &&
-                !selectedTile.isRoad &&
-                !selectedTile.isWater &&
-                selectedTile.isWalkable &&
-                selectedTile.rent > 0 &&
-                selectedTile.id !== state.player.homeTileId &&
-                selectedTile.id !== state.player.rentedTileId &&
-                !['precinct', 'courthouse', 'bank', 'clinic', 'park', 'court', 'transit_hub', 'dock'].includes(activePoi ?? '') && (
+              {!isOwned && (() => {
+                const leaseQuote = getResidentialLeaseQuote(state, selectedTile);
+                if (!leaseQuote.ok) return null;
+                return (
                   <button
                     type="button"
                     onClick={() => handleRentTile(selectedTile)}
                     className="col-span-2 h-8 border border-[#6fa2d4] bg-[#141d26] px-2 text-[10px] font-medium text-[#ecebe4] tabular-nums"
                   >
-                    Lease Unit (${Math.max(95, Math.round(selectedTile.rent * 1.45))}/mo)
+                    Lease Unit (${leaseQuote.deposit} move-in · ${leaseQuote.monthlyRent}/mo)
                   </button>
-                )}
+                );
+              })()}
 
               {isOwned && prop && (
                 <>
@@ -5407,6 +5416,7 @@ export default function App() {
                       onLoan={handleLoan}
                       onExpunge={handleExpunge}
                       onQuashWarrant={handleQuashWarrant}
+                      onSetHousing={handleSetHousing}
                     />
                   )}
 

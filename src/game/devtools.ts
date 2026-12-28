@@ -1,9 +1,10 @@
 import { defaultBodyState, generateStreetEncounter } from './bodyAndEncounters';
 import { isCataclysmsEnabled } from './cityCrises';
-import { JOBS, ZONE_LIVING_COST } from './data';
+import { JOBS } from './data';
 import { advanceTurnState, createNpc } from './engine';
 import { getPairTreaty, setPairTreaty } from './gangPolitics';
 import { recordDeath } from './legacy';
+import { computeMonthlyBills } from './lifeSim';
 import { killNpc } from './mortality';
 import { createPrisonState, finalizePrisonRelease } from './prisonAndCourt';
 import {
@@ -1117,10 +1118,8 @@ export function computeDevTelemetry(state: GameState, selectedTileId?: string | 
   const monthlyRacketIncome = (state.rackets ?? []).reduce((s, r) => s + r.monthlyCut, 0);
   const job = p.jobId ? JOBS.find((j) => j.id === p.jobId) : undefined;
   const monthlyJobPay = job?.pay ?? 0;
-  const homeTile = state.tiles.find((t) => t.id === p.homeTileId);
-  const living = ZONE_LIVING_COST[homeTile?.zone ?? 'projects'];
-  const ownsHome = Boolean(homeTile && state.properties.some((pr) => pr.tileId === homeTile.id));
-  const monthlyLivingCost = (ownsHome ? living.propTax : living.rent) + living.utils;
+  const bills = computeMonthlyBills(state);
+  const monthlyLivingCost = bills.housing + bills.utils;
   const monthlyNet = monthlyJobPay + monthlyRentIncome + monthlyRacketIncome - monthlyLivingCost;
 
   const cornerTile = state.tiles.find((t) => t.poiType === 'corner');

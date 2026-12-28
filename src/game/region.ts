@@ -1692,13 +1692,30 @@ export function finalizeSectorArrival(
     next.npcs = [...seededNpcs, ...next.npcs];
   }
 
-  // Ensure sectorHomes remembers something clean so homeTileId never points to dead coordinates
-  const resolvedHome =
+  // Ensure sectorHomes respects homelessness: never conjure a free apartment when unhoused
+  const hasExplicitSectorHome = Boolean(
     sectorHomeId && generated.tiles.some((t) => t.id === sectorHomeId)
-      ? sectorHomeId
+  );
+  const currentlyUnhoused =
+    !next.player.homeTileId ||
+    next.player.housingStatus === 'street' ||
+    next.player.housingStatus === 'shelter' ||
+    next.player.housingStatus === 'car' ||
+    next.player.housingStatus === 'couch_surf' ||
+    next.player.housingStatus === 'motel';
+  const targetHasOwnedProp = next.properties.some(
+    (pr) => (pr.sectorKey ?? 'C') === targetKey && generated.tiles.some((t) => t.id === pr.tileId)
+  );
+  const resolvedHome = hasExplicitSectorHome
+    ? sectorHomeId
+    : currentlyUnhoused && !targetHasOwnedProp
+      ? ''
       : getFallbackHomeTileId({ ...next, tiles: generated.tiles });
   next.player.homeTileId = resolvedHome;
   next.player.sectorHomes = { ...(next.player.sectorHomes ?? {}), [targetKey]: resolvedHome };
+  generated.tiles.forEach((t) => {
+    t.isHome = Boolean(resolvedHome && t.id === resolvedHome);
+  });
 
   next.gangs = nextGangs;
   next.tiles = generated.tiles;

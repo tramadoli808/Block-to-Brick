@@ -1,7 +1,18 @@
 import React from 'react';
 import { BookOpen, GraduationCap, Landmark, Receipt, ShieldCheck } from 'lucide-react';
 import { EDUCATION_PROGRAMS, SKILL_META } from '../game/data';
-import { computeMonthlyBills, defaultSkills, getLoanCap, getPrimaryCommittedPartner, meetsEducation } from '../game/lifeSim';
+import {
+  MOTEL_MONTHLY_COST,
+  computeMonthlyBills,
+  defaultSkills,
+  getEligibleCouchHosts,
+  getHousingLabel,
+  getLoanCap,
+  getPrimaryCommittedPartner,
+  hasPermanentHome,
+  meetsEducation,
+  resolveHousingStatus,
+} from '../game/lifeSim';
 import type { EducationLevel, GameState, SkillKey } from '../game/types';
 import { canUseTurnAction, getTurnActionCount } from '../game/utils';
 
@@ -12,6 +23,7 @@ interface SelfLifeTabProps {
   onLoan: (mode: 'borrow' | 'repay', amount: number) => void;
   onExpunge: () => void;
   onQuashWarrant: () => void;
+  onSetHousing?: (mode: 'street' | 'shelter' | 'car' | 'motel' | 'couch_surf', hostNpcId?: string) => void;
 }
 
 export const SelfLifeTab: React.FC<SelfLifeTabProps> = ({
@@ -21,9 +33,15 @@ export const SelfLifeTab: React.FC<SelfLifeTabProps> = ({
   onLoan,
   onExpunge,
   onQuashWarrant,
+  onSetHousing,
 }) => {
   const p = state.player;
   const bills = computeMonthlyBills(state);
+  const housingStatus = resolveHousingStatus(state);
+  const housingLabel = getHousingLabel(state);
+  const permanentHome = hasPermanentHome(state);
+  const cleanCar = p.vehicles.find((v) => v.id === p.activeVehicleId && !v.impounded) ?? p.vehicles.find((v) => !v.impounded);
+  const bestCouchHost = getEligibleCouchHosts(state)[0] ?? null;
   const skills = p.skills ?? defaultSkills();
   const edu = p.education ?? 'none';
   const record = p.criminalRecord ?? [];
@@ -52,9 +70,34 @@ export const SelfLifeTab: React.FC<SelfLifeTabProps> = ({
             <span className="text-xs font-semibold text-[#d96363] tabular-nums">-${bills.total}/mo</span>
           </div>
           <div className="divide-y divide-[#262632] text-[11px] tabular-nums">
+            <div className="flex justify-between gap-2 py-1">
+              <span className="text-[#9896a3]">Housing</span>
+              <span
+                className={`text-right font-medium ${
+                  housingStatus === 'street'
+                    ? 'text-[#d96363]'
+                    : housingStatus === 'shelter' || housingStatus === 'car' || housingStatus === 'couch_surf'
+                      ? 'text-[#d6a754]'
+                      : 'text-[#ecebe4]'
+                }`}
+              >
+                {housingLabel}
+                {!permanentHome && housingStatus !== 'motel' && (p.homelessMonths ?? 0) > 0
+                  ? ` · ${p.homelessMonths}m`
+                  : ''}
+              </span>
+            </div>
             <div className="flex justify-between py-1">
               <span className="text-[#9896a3]">
-                {bills.ownsHome ? 'Property Tax' : p.rentedTileId && p.homeTileId === p.rentedTileId ? 'Rent (Leased)' : 'Rent'}
+                {bills.housingStatus === 'owned'
+                  ? 'Property Tax'
+                  : bills.housingStatus === 'leased'
+                    ? 'Rent (Leased)'
+                    : bills.housingStatus === 'starter'
+                      ? 'Rent'
+                      : bills.housingStatus === 'motel'
+                        ? 'Motel Room'
+                        : 'Rent (Unhoused)'}
               </span>
               <span className="text-[#ecebe4]">${bills.housing}</span>
             </div>
@@ -75,9 +118,63 @@ export const SelfLifeTab: React.FC<SelfLifeTabProps> = ({
               <span className="text-[#ecebe4]">${bills.loanMin}</span>
             </div>
           </div>
-          {(p.evictionStrikes ?? 0) > 0 && (
+          {!permanentHome && (
+            <div className="space-y-2 border border-[#b23a3a]/60 bg-[#1a1112] p-2.5 text-[10px]">
+              <div className="text-[#e08282]">
+                {housingStatus === 'motel'
+                  ? `Temporary motel stay ($${MOTEL_MONTHLY_COST}/mo). Lease or buy a residential tile on the map for permanent housing.`
+                  : 'No permanent home. Sleeping rough drains HP, mood, and clout each month — grab temporary shelter or lease/buy a unit on the map.'}
+              </div>
+              {onSetHousing && !state.prison && (
+                <div className="flex flex-wrap gap-1.5">
+                  {housingStatus !== 'motel' && (
+                    <button
+                      type="button"
+                      onClick={() => onSetHousing('motel')}
+                      className="h-7 whitespace-nowrap border border-[#6fa2d4] bg-[#121c26] px-2 text-[10px] font-medium text-[#ecebe4]"
+                    >
+                      Motel (${MOTEL_MONTHLY_COST}/mo)
+                    </button>
+                  )}
+                  {bestCouchHost && housingStatus !== 'couch_surf' && (
+                    <button
+                      type="button"
+                      onClick={() => onSetHousing('couch_surf', bestCouchHost.id)}
+                      className="h-7 whitespace-nowrap border border-[#4fb477] bg-[#132118] px-2 text-[10px] font-medium text-[#4fb477]"
+                    >
+                      Crash w/ {bestCouchHost.name.split(' ')[0]}
+                    </button>
+                  )}
+                  {cleanCar && housingStatus !== 'car' && (
+                    <button
+                      type="button"
+                      onClick={() => onSetHousing('car')}
+                      className="h-7 whitespace-nowrap border border-[#d6a754] bg-[#211a10] px-2 text-[10px] font-medium text-[#d6a754]"
+                    >
+                      Sleep in Car
+                    </button>
+                  )}
+                  {housingStatus !== 'shelter' && (
+                    <button
+                      type="button"
+                      onClick={() => onSetHousing('shelter')}
+                      className="h-7 whitespace-nowrap border border-[#262632] bg-[#18181f] px-2 text-[10px] font-medium text-[#d8d4c8]"
+                    >
+                      City Shelter ($0)
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+          {permanentHome && (p.evictionStrikes ?? 0) > 0 && (
             <div className="border border-[#b23a3a] bg-[#241313] px-2.5 py-1.5 text-[10px] text-[#e08282]">
-              Eviction warning: {p.evictionStrikes}/3 missed months. Cover bills before getting set back to Oak Ct.
+              Eviction warning: {p.evictionStrikes}/3 missed months on {housingLabel}. Cover bills before being put out on the street.
+            </div>
+          )}
+          {(p.evictionHistory ?? 0) > 0 && (
+            <div className="text-[10px] text-[#d6a754]">
+              Prior evictions: {p.evictionHistory} (+25% deposit on new residential leases)
             </div>
           )}
           <div className="text-[10px] text-[#6c6a76]">

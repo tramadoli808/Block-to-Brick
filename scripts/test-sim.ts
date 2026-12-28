@@ -226,7 +226,23 @@ import {
 import { applyCustomCityLabelsToState } from '../src/game/cityGenerator';
 import { nameFromHeritage } from '../src/game/heritage';
 import { buildTrialFromCrimes, getCellmateNpc, hasPrisonShank, recordPlayerCrime } from '../src/game/prisonAndCourt';
-import { launderCash, practiceSkill, quashFugitiveWarrant, scrubOpenCrimes, sellProperty, tickAgingBillsAndHealth, treatCondition } from '../src/game/lifeSim';
+import {
+  MOTEL_MONTHLY_COST,
+  computeMonthlyBills,
+  getHousingLabel,
+  getResidentialLeaseQuote,
+  hasPermanentHome,
+  launderCash,
+  practiceSkill,
+  quashFugitiveWarrant,
+  rentResidentialProperty,
+  resolveHousingStatus,
+  scrubOpenCrimes,
+  sellProperty,
+  setHousingOption,
+  tickAgingBillsAndHealth,
+  treatCondition,
+} from '../src/game/lifeSim';
 import { bodyActionState, computeStrength, trainMuscleState } from '../src/game/bodyAndEncounters';
 import {
   areNpcsRelated,
@@ -4163,6 +4179,121 @@ test('color grade editor specs/export/override priority and devtools cataclysm/r
   assert.equal(typeof finalTel.cataclysms.turnGateMet, 'boolean');
   assert.equal(typeof finalTel.cataclysms.cooldownTurnsLeft, 'number');
   assert.equal(finalTel.region.activeSectorKey, landKey);
+});
+
+// 41. Real homelessness, eviction without starter-home bounceback, housing recovery & city logic
+test('real homelessness: starter eviction, car/street/shelter/motel/couch, lease/buy/sell & region travel', () => {
+  const noopFeed = () => {};
+  const noopBanner = () => {};
+
+  // 1) Eviction from starter home does NOT bounce player back to starter home
+  let s = createNewGameState(808808);
+  const starterId = s.player.homeTileId;
+  const starterTile = s.tiles.find((t) => t.id === starterId)!;
+  starterTile.label = 'Cedar Terrace Apt 4A';
+  s.player.cash = 0;
+  s.player.bank = 0;
+  s.player.evictionStrikes = 2;
+
+  const feeds: Array<{ title: string; body: string }> = [];
+  tickAgingBillsAndHealth(s, createRng(5), (e) => feeds.push({ title: e.title, body: e.body }), noopBanner);
+
+  assert.equal(resolveHousingStatus(s), 'street', 'Starter home eviction with no car must leave player on the street');
+  assert.equal(hasPermanentHome(s), false);
+  assert.equal(s.player.homeTileId, '', 'Evicted player must have empty homeTileId');
+  assert.equal(s.tiles.some((t) => t.isHome), false, 'No tile should remain flagged isHome after eviction');
+  assert.equal(s.player.evictionHistory, 1);
+  assert.ok(feeds.some((f) => f.title.includes('Cedar Terrace Apt 4A') && !f.body.includes('Oak Ct')), 'Eviction copy must use real address, not hardcoded Oak Ct');
+
+  // 2) Homeless bills & DevTools telemetry charge $0 rent & $0 utilities
+  const hBills = computeMonthlyBills(s);
+  assert.equal(hBills.housing, 0, 'Homeless player must pay $0 rent');
+  assert.equal(hBills.utils, 0, 'Homeless player must pay $0 utilities');
+  assert.equal(computeDevTelemetry(s).economy.monthlyLivingCost, 0, 'Telemetry must match $0 homeless living cost');
+
+  // Monthly street wear increments homelessMonths without issuing absurd eviction strikes
+  const prevStrikes = s.player.evictionStrikes ?? 0;
+  tickAgingBillsAndHealth(s, createRng(9), noopFeed, noopBanner);
+  assert.ok((s.player.homelessMonths ?? 0) >= 1);
+  assert.equal(s.player.evictionStrikes ?? 0, prevStrikes, 'Unhoused players must not gain eviction strikes');
+
+  // 3) Regional travel while homeless does NOT conjure a free apartment in another city
+  s = devToggleRegionPlugin(s, true);
+  const reg = s.region!;
+  const otherLand = (Object.keys(reg.sectors) as Array<keyof typeof reg.sectors>).find(
+    (k) => k !== reg.activeSectorKey && reg.sectors[k].kind !== 'lake' && reg.sectors[k].kind !== 'ocean'
+  )!;
+  const trav = devTravelToSector(s, otherLand, false);
+  assert.equal(trav.ok, true);
+  assert.equal(trav.state.player.homeTileId, '', 'Traveling while homeless must not give a free starter apartment');
+  assert.equal(trav.state.tiles.some((t) => t.isHome), false);
+
+  // 4) Non-residential tiles blocked by lease quote; re-leasing evicted starter apt allowed + carries +25% eviction deposit
+  const factoryTile = s.tiles.find((t) => t.poiType === 'factory' || t.poiType === 'warehouse' || t.poiType === 'park');
+  if (factoryTile) {
+    assert.equal(getResidentialLeaseQuote(s, factoryTile).ok, false, 'Non-residential POI must not be leasable');
+  }
+  const reLeaseQuote = getResidentialLeaseQuote(s, s.tiles.find((t) => t.id === starterId)!);
+  assert.equal(reLeaseQuote.ok, true, 'Evicted starter apt must be re-leasable');
+  s.player.cash = 5000;
+  const reLeased = rentResidentialProperty(s, starterId);
+  assert.equal(reLeased.ok, true);
+  assert.equal(reLeased.state.player.homeTileId, starterId);
+  assert.equal(reLeased.state.player.homelessMonths, 0);
+  assert.equal(reLeased.state.player.evictionStrikes, 0);
+
+  // 5) Housing options: shelter, motel, car (and selling last car drops to street), couch_surf
+  const sh = setHousingOption(reLeased.state, 'shelter');
+  assert.equal(sh.ok, true);
+  assert.equal(resolveHousingStatus(sh.state), 'shelter');
+  assert.equal(getHousingLabel(sh.state), 'City Shelter');
+
+  const mt = setHousingOption(sh.state, 'motel');
+  assert.equal(mt.ok, true);
+  assert.equal(resolveHousingStatus(mt.state), 'motel');
+  assert.equal(computeMonthlyBills(mt.state).housing, MOTEL_MONTHLY_COST);
+
+  // Buy car -> sleep in car -> sell last car -> drops back to street immediately
+  let carState = buyVehicle(mt.state, VEHICLE_CATALOG[0].id).state;
+  const carRes = setHousingOption(carState, 'car');
+  assert.equal(carRes.ok, true);
+  assert.equal(resolveHousingStatus(carRes.state), 'car');
+  const afterSellCar = sellVehicle(carRes.state, carRes.state.player.vehicles[0].id);
+  assert.equal(resolveHousingStatus(afterSellCar), 'street', 'Selling last car while sleeping in it must drop to street');
+
+  // Couch surf rejects family in another sector, succeeds when in same sector
+  const mom = afterSellCar.npcs.find((n) => n.alive && n.group === 'family')!;
+  mom.bond = 60;
+  assert.equal(setHousingOption(afterSellCar, 'couch_surf', mom.id).ok, false, 'Cannot couch-surf with NPC in another sector');
+  mom.sectorKey = afterSellCar.region?.activeSectorKey;
+  const couchRes = setHousingOption(afterSellCar, 'couch_surf', mom.id);
+  assert.equal(couchRes.ok, true);
+  assert.equal(resolveHousingStatus(couchRes.state), 'couch_surf');
+
+  // 6) Eviction while owning a car lands in 'car'
+  let evCarState = createNewGameState(909909);
+  evCarState.player.cash = 50000;
+  evCarState = buyVehicle(evCarState, VEHICLE_CATALOG[0].id).state;
+  evCarState.player.cash = 0;
+  evCarState.player.bank = 0;
+  evCarState.player.evictionStrikes = 2;
+  tickAgingBillsAndHealth(evCarState, createRng(7), noopFeed, noopBanner);
+  assert.equal(resolveHousingStatus(evCarState), 'car', 'Evicted player with an un-impounded car must land in car housing');
+
+  // 7) Buying a house while homeless moves player straight in; selling last owned home makes them unhoused (not back to starter!)
+  let buyState = setHousingOption(evCarState, 'street').state;
+  buyState.player.cash = 200000;
+  const buyable = buyState.tiles.find((t) => !t.isRoad && !t.isWater && t.owner !== 'player' && t.price > 0)!;
+  const buyable2 = buyState.tiles.find((t) => !t.isRoad && !t.isWater && t.owner !== 'player' && t.price > 0 && t.id !== buyable.id)!;
+  buyState = buyPropertyAction(buyState, buyable);
+  assert.equal(resolveHousingStatus(buyState), 'owned', 'Buying a home while homeless must move player in');
+  assert.equal(buyState.player.homeTileId, buyable.id);
+  buyState = buyPropertyAction(buyState, buyable2);
+  const afterSell1 = sellProperty(buyState, buyable.id).state;
+  assert.equal(afterSell1.player.homeTileId, buyable2.id, 'Selling current home must move player into remaining owned home');
+  const afterSell2 = sellProperty(afterSell1, buyable2.id).state;
+  assert.equal(afterSell2.player.homeTileId, '', 'Selling last owned home must not teleport player back to free starter apt');
+  assert.equal(hasPermanentHome(afterSell2), false);
 });
 
 console.log('\nAll simulation tests passed!');

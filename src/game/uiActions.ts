@@ -257,7 +257,30 @@ export function buyPropertyAction(prev: GameState, tile: Tile): GameState {
     isFront: false,
     acquiredTurn: next.turn,
   });
-  next.banners.unshift({ id: uid('bn'), title: 'Property Bought', detail: `${tile.label} (+$${tile.rent}/mo)`, tone: 'emerald' });
+  const wasUnhoused =
+    !next.player.homeTileId ||
+    next.player.housingStatus === 'street' ||
+    next.player.housingStatus === 'shelter' ||
+    next.player.housingStatus === 'car' ||
+    next.player.housingStatus === 'couch_surf' ||
+    next.player.housingStatus === 'motel';
+  if (wasUnhoused) {
+    next.tiles.forEach((x) => { x.isHome = x.id === tile.id; });
+    next.player.homeTileId = tile.id;
+    next.player.rentedTileId = null;
+    next.player.housingStatus = 'owned';
+    next.player.couchHostNpcId = null;
+    next.player.evictionStrikes = 0;
+    next.player.homelessMonths = 0;
+    next.player.sectorHomes = { ...(next.player.sectorHomes ?? {}), [activeKey]: tile.id };
+    next.player.stress = clamp(next.player.stress - 18, 0, 100);
+  }
+  next.banners.unshift({
+    id: uid('bn'),
+    title: wasUnhoused ? 'Off the Streets!' : 'Property Bought',
+    detail: wasUnhoused ? `Moved into ${tile.label}.` : `${tile.label} (+$${tile.rent}/mo)`,
+    tone: 'emerald',
+  });
   next.feed.unshift({
     id: uid('f'),
     turn: next.turn,
@@ -336,6 +359,11 @@ export function moveHomeAction(prev: GameState, tile: Tile): GameState {
   const next = cloneGameState(prev, { tiles: true });
   next.tiles.forEach((t) => (t.isHome = t.id === tile.id));
   next.player.homeTileId = tile.id;
+  next.player.rentedTileId = null;
+  next.player.housingStatus = 'owned';
+  next.player.couchHostNpcId = null;
+  next.player.evictionStrikes = 0;
+  next.player.homelessMonths = 0;
   const activeKey = getActiveSectorKey(next);
   next.player.sectorHomes = { ...(next.player.sectorHomes ?? {}), [activeKey]: tile.id };
   next.player.tileCol = tile.col;

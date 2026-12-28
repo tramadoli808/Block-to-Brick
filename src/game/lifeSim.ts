@@ -12,12 +12,29 @@ import type {
   SkillKey,
 } from './types';
 
-import { getActiveSectorKey, isRecordInActiveSector, isRegionActive } from './region';
+import { getActiveSectorKey, isNpcInActiveSector, isRecordInActiveSector, isRegionActive } from './region';
 import { killNpc } from './mortality';
 import { ensureHoodCultureFields } from './hoodCulture';
 import { nieceNephewRoleLabel, repairLineageState } from './lineage';
 import { canUseTurnAction, clamp, cloneGameState, recordTurnAction, uid } from './utils';
-import type { RegionSectorKey } from './types';
+import type { RegionSectorKey, Tile } from './types';
+
+export type HousingStatus = NonNullable<GameState['player']['housingStatus']>;
+
+export const MOTEL_MONTHLY_COST = 320;
+
+const NON_RESIDENTIAL_POIS = new Set([
+  'precinct',
+  'courthouse',
+  'bank',
+  'clinic',
+  'park',
+  'court',
+  'transit_hub',
+  'dock',
+  'factory',
+  'warehouse',
+]);
 
 export function defaultSkills(): Record<SkillKey, number> {
   return { tech: 8, business: 8, music: 8, law: 5, street: 12 };
@@ -34,6 +51,16 @@ export function ensureLifeFields(state: GameState): void {
   if (p.debtMonths === undefined) p.debtMonths = 0;
   if (p.evictionStrikes === undefined) p.evictionStrikes = 0;
   if (p.rentedTileId === undefined) p.rentedTileId = null;
+  if (p.homelessMonths === undefined) p.homelessMonths = 0;
+  if (p.couchHostNpcId === undefined) p.couchHostNpcId = null;
+  if (p.evictionHistory === undefined) p.evictionHistory = 0;
+  if (!p.housingStatus) {
+    const homeTile = p.homeTileId ? state.tiles.find((t) => t.id === p.homeTileId) : undefined;
+    if (homeTile?.owner === 'player') p.housingStatus = 'owned';
+    else if (p.rentedTileId && p.homeTileId === p.rentedTileId) p.housingStatus = 'leased';
+    else if (homeTile) p.housingStatus = 'starter';
+    else p.housingStatus = 'street';
+  }
   if (p.cheatingCount === undefined) p.cheatingCount = 0;
   if (p.activeMission === undefined) p.activeMission = null;
   if (p.scannerActiveTurn === undefined) p.scannerActiveTurn = 0;
@@ -79,6 +106,93 @@ export function checkJobEligibility(state: GameState, job: JobDef): { ok: boolea
   return { ok: true };
 }
 
+export function resolveHousingStatus(state: GameState): HousingStatus {
+  const p = state.player;
+  const homeTile = p.homeTileId ? state.tiles.find((t) => t.id === p.homeTileId) : undefined;
+  if (homeTile?.owner === 'player') return 'owned';
+  if (p.rentedTileId && p.homeTileId === p.rentedTileId && homeTile) return 'leased';
+  if (homeTile) {
+    if (p.housingStatus === 'leased') return 'leased';
+    return 'starter';
+  }
+  const st = p.housingStatus;
+  if (st === 'couch_surf' || st === 'car' || st === 'motel' || st === 'shelter' || st === 'street') {
+    if (st === 'car' && !p.vehicles.some((v) => !v.impounded)) return 'street';
+    return st;
+  }
+  return 'street';
+}
+
+export function hasPermanentHome(state: GameState): boolean {
+  const st = resolveHousingStatus(state);
+  return st === 'owned' || st === 'leased' || st === 'starter';
+}
+
+export function isUnhoused(state: GameState): boolean {
+  const st = resolveHousingStatus(state);
+  return st === 'street' || st === 'shelter' || st === 'car' || st === 'couch_surf';
+}
+
+export function getHousingLabel(state: GameState): string {
+  const p = state.player;
+  const st = resolveHousingStatus(state);
+  const homeTile = p.homeTileId ? state.tiles.find((t) => t.id === p.homeTileId) : undefined;
+  if (st === 'owned' || st === 'leased' || st === 'starter') {
+    return homeTile?.label ?? 'Home';
+  }
+  if (st === 'motel') return 'Budget Motel Room';
+  if (st === 'shelter') return 'City Shelter';
+  if (st === 'car') {
+    const veh =
+      p.vehicles.find((v) => v.id === p.activeVehicleId && !v.impounded) ??
+      p.vehicles.find((v) => !v.impounded);
+    return veh ? `Sleeping in ${veh.name}` : 'On the Streets';
+  }
+  if (st === 'couch_surf') {
+    const host = p.couchHostNpcId ? state.npcs.find((n) => n.id === p.couchHostNpcId && n.alive) : undefined;
+    return host ? `Crashing w/ ${host.name}` : 'Couch-Surfing';
+  }
+  return 'On the Streets';
+}
+
+export function getEligibleCouchHosts(state: GameState): Npc[] {
+  return state.npcs
+    .filter(
+      (n) =>
+        n.alive &&
+        !n.inPrison &&
+        !n.isChild &&
+        isNpcInActiveSector(state, n) &&
+        ((n.group === 'family' && n.bond >= 20) ||
+          (n.group === 'partner' && n.bond >= 30) ||
+          (n.bond >= 45 && n.grudge === 'none'))
+    )
+    .sort((a, b) => b.bond - a.bond);
+}
+
+export function getResidentialLeaseQuote(
+  state: GameState,
+  tile: Tile
+): { ok: boolean; reason?: string; monthlyRent: number; deposit: number } {
+  if (state.prison) return { ok: false, reason: 'Locked in county.', monthlyRent: 0, deposit: 0 };
+  if (tile.isRoad || tile.isWater || !tile.isWalkable || tile.owner === 'player') {
+    return { ok: false, reason: 'Cannot lease this tile.', monthlyRent: 0, deposit: 0 };
+  }
+  const activePoi = tile.poiType ?? tile.landmark;
+  if (activePoi && NON_RESIDENTIAL_POIS.has(activePoi)) {
+    return { ok: false, reason: 'Civic or industrial sites are not residential leases.', monthlyRent: 0, deposit: 0 };
+  }
+  if (hasPermanentHome(state) && tile.id === state.player.homeTileId) {
+    return { ok: false, reason: 'Already living here.', monthlyRent: 0, deposit: 0 };
+  }
+  const zoneBase = ZONE_LIVING_COST[tile.zone].rent;
+  const addon = activePoi === 'home' ? 0 : Math.round(tile.rent * 0.45);
+  const monthlyRent = zoneBase + addon;
+  const baseDeposit = zoneBase + (activePoi === 'home' ? 0 : Math.round(tile.rent * 0.65));
+  const evictSurcharge = (state.player.evictionHistory ?? 0) > 0 ? Math.round(baseDeposit * 0.25) : 0;
+  return { ok: true, monthlyRent, deposit: baseDeposit + evictSurcharge };
+}
+
 export function computeMonthlyBills(state: GameState): {
   housing: number;
   utils: number;
@@ -87,19 +201,37 @@ export function computeMonthlyBills(state: GameState): {
   loanMin: number;
   total: number;
   ownsHome: boolean;
+  housingStatus: HousingStatus;
 } {
   const p = state.player;
-  const homeTile = state.tiles.find((t) => t.id === p.homeTileId);
+  const housingStatus = resolveHousingStatus(state);
+  const homeTile = p.homeTileId ? state.tiles.find((t) => t.id === p.homeTileId) : undefined;
   const zone = homeTile?.zone ?? 'hood';
   const base = ZONE_LIVING_COST[zone];
-  const ownsHome = Boolean(homeTile && homeTile.owner === 'player');
+  const ownsHome = housingStatus === 'owned';
   const defaultHomeId = getFallbackHomeTileId(state);
-  const leasedAddon =
-    !ownsHome && p.rentedTileId && homeTile && homeTile.id === p.rentedTileId && homeTile.id !== defaultHomeId
-      ? Math.round(homeTile.rent * 0.45)
-      : 0;
-  const housing = (ownsHome ? base.propTax : base.rent) + leasedAddon;
-  const utils = base.utils;
+
+  let housing = 0;
+  let utils = 0;
+  if (housingStatus === 'owned') {
+    housing = base.propTax;
+    utils = base.utils;
+  } else if (housingStatus === 'leased' || housingStatus === 'starter') {
+    const leasedAddon =
+      p.rentedTileId && homeTile && homeTile.id === p.rentedTileId && homeTile.id !== defaultHomeId
+        ? Math.round(homeTile.rent * 0.45)
+        : 0;
+    housing = base.rent + leasedAddon;
+    utils = base.utils;
+  } else if (housingStatus === 'motel') {
+    housing = MOTEL_MONTHLY_COST;
+    utils = 0;
+  } else {
+    // street, shelter, car, couch_surf — no rent or utilities billed
+    housing = 0;
+    utils = 0;
+  }
+
   const vehicles = (p.vehicles?.length ?? 0) * 25;
   const dependentKids = state.npcs.filter((n) => n.alive && n.isChild && n.age < 18).length;
   const children = dependentKids * 40;
@@ -112,6 +244,7 @@ export function computeMonthlyBills(state: GameState): {
     loanMin,
     total: housing + utils + vehicles + children + loanMin,
     ownsHome,
+    housingStatus,
   };
 }
 
@@ -477,8 +610,38 @@ export function tickAgingBillsAndHealth(
     }
   }
 
-  // 5. Living costs, bills, property tax, eviction sync & debt enforcement
+  // 5. Living costs, bills, property tax, real eviction/homelessness sync & debt enforcement
   if (!isJailed) {
+    // Guard car housing if all cars were sold/impounded outside monthly tick
+    if (p.housingStatus === 'car' && !p.vehicles.some((v) => !v.impounded)) {
+      p.housingStatus = 'street';
+    }
+    // Guard couch-surf host availability (alive, free, same sector, bond >= 20)
+    if (p.housingStatus === 'couch_surf') {
+      const host = p.couchHostNpcId
+        ? state.npcs.find((n) => n.id === p.couchHostNpcId && n.alive && !n.inPrison && isNpcInActiveSector(state, n))
+        : undefined;
+      if (!host || host.bond < 20) {
+        const hasCar = p.vehicles.some((v) => !v.impounded);
+        p.housingStatus = hasCar ? 'car' : 'street';
+        p.couchHostNpcId = null;
+        addBanner({
+          title: 'Lost Crash Spot',
+          detail: hasCar ? 'Moved into your car.' : 'Back out on the street.',
+          tone: 'brick',
+        });
+        addFeed({
+          category: 'life',
+          location: 'Housing',
+          title: host ? `${host.name} Asked You to Leave` : 'Lost Your Couch Spot',
+          body: hasCar
+            ? 'Your temporary stay fell through. You packed your bag into your car for now.'
+            : 'Your temporary stay fell through. You are sleeping rough until you lock down a spot.',
+          deltas: [{ label: hasCar ? 'living in car' : 'on the streets', tone: 'neg' }],
+        });
+      }
+    }
+
     const bills = computeMonthlyBills(state);
     if ((p.loanDebt ?? 0) > 0) {
       p.loanDebt = Math.round((p.loanDebt ?? 0) * 1.03);
@@ -496,12 +659,20 @@ export function tickAgingBillsAndHealth(
       p.cash -= rem;
       if (bills.loanMin > 0) p.loanDebt = Math.max(0, (p.loanDebt ?? 0) - bills.loanMin);
       p.evictionStrikes = Math.max(0, (p.evictionStrikes ?? 0) - 1);
-      if (state.turn % 2 === 1 || bills.children > 0 || bills.loanMin > 0) {
+      if (bills.total > 0 && (state.turn % 2 === 1 || bills.children > 0 || bills.loanMin > 0)) {
+        const housingTag =
+          bills.housingStatus === 'owned'
+            ? `Property tax $${bills.housing}`
+            : bills.housingStatus === 'motel'
+              ? `Motel $${bills.housing}`
+              : bills.housing > 0
+                ? `Rent $${bills.housing}`
+                : 'No rent';
         addFeed({
           category: 'money',
           location: 'Monthly Bills',
           title: `Bills Paid (-$${bills.total})`,
-          body: `${bills.ownsHome ? 'Property tax' : 'Rent'} $${bills.housing} · Utils $${bills.utils}${bills.vehicles ? ` · Cars $${bills.vehicles}` : ''}${bills.children ? ` · Kids $${bills.children}` : ''}${bills.loanMin ? ` · Loan $${bills.loanMin}` : ''}.`,
+          body: `${housingTag}${bills.utils ? ` · Utils $${bills.utils}` : ''}${bills.vehicles ? ` · Cars $${bills.vehicles}` : ''}${bills.children ? ` · Kids $${bills.children}` : ''}${bills.loanMin ? ` · Loan $${bills.loanMin}` : ''}.`,
           deltas: [{ label: `-$${bills.total}`, tone: 'neg' }],
         });
       }
@@ -510,47 +681,152 @@ export function tickAgingBillsAndHealth(
       p.bank = 0;
       p.cash = 0;
       p.loanDebt = (p.loanDebt ?? 0) + shortfall + 15;
-      p.evictionStrikes = (p.evictionStrikes ?? 0) + 1;
       p.stress = clamp(p.stress + 14, 0, 100);
-      addFeed({
-        category: 'money',
-        location: 'Collections Notice',
-        title: `Missed Monthly Bills!`,
-        body: `Short $${shortfall} — rolled onto debt (+$15 late fee). Eviction strike ${p.evictionStrikes}/3.`,
-        deltas: [{ label: `+$${shortfall + 15} debt`, tone: 'neg' }, { label: `strike ${p.evictionStrikes}/3`, tone: 'heat' }],
-      });
-      if (p.evictionStrikes >= 3) {
+
+      if (bills.housingStatus === 'motel') {
+        const hasCar = p.vehicles.some((v) => !v.impounded);
+        p.housingStatus = hasCar ? 'car' : 'street';
         p.evictionStrikes = 0;
-        if (bills.ownsHome) {
-          p.clout = Math.max(0, p.clout - 5);
-          p.stress = clamp(p.stress + 8, 0, 100);
-          addBanner({ title: 'Tax Lien Notice', detail: 'Missed property taxes rolled to debt (home kept).', tone: 'gold' });
-          addFeed({
-            category: 'law',
-            location: 'County Assessor',
-            title: 'Property Tax Lien Filed',
-            body: 'Because you own your home outright, the sheriff cannot evict you—unpaid taxes stayed on your loan debt balance instead.',
-            deltas: [{ label: 'home kept', tone: 'pos' }, { label: '-5 clout', tone: 'neg' }],
-          });
-        } else {
-          const fbId = getFallbackHomeTileId(state);
-          p.homeTileId = fbId;
-          p.rentedTileId = null;
-          p.sectorHomes = { ...(p.sectorHomes ?? {}), [getActiveSectorKey(state)]: fbId };
-          for (const t of state.tiles) {
-            t.isHome = t.id === fbId;
+        addBanner({
+          title: 'Locked Out of Motel',
+          detail: hasCar ? 'Back in your car.' : 'Sleeping rough tonight.',
+          tone: 'brick',
+        });
+        addFeed({
+          category: 'money',
+          location: 'Budget Motel',
+          title: 'Motel Room Locked Out',
+          body: `Missed the $${MOTEL_MONTHLY_COST} room balance (short $${shortfall}). Keycard deactivated — ${hasCar ? 'moved your bags into your car.' : 'out on the streets.'}`,
+          deltas: [{ label: `+$${shortfall + 15} debt`, tone: 'neg' }, { label: hasCar ? 'car living' : 'homeless', tone: 'heat' }],
+        });
+      } else if (bills.housingStatus === 'owned' || bills.housingStatus === 'leased' || bills.housingStatus === 'starter') {
+        p.evictionStrikes = (p.evictionStrikes ?? 0) + 1;
+        addFeed({
+          category: 'money',
+          location: 'Collections Notice',
+          title: `Missed Monthly Bills!`,
+          body: `Short $${shortfall} — rolled onto debt (+$15 late fee). Eviction strike ${p.evictionStrikes}/3.`,
+          deltas: [{ label: `+$${shortfall + 15} debt`, tone: 'neg' }, { label: `strike ${p.evictionStrikes}/3`, tone: 'heat' }],
+        });
+        if (p.evictionStrikes >= 3) {
+          p.evictionStrikes = 0;
+          if (bills.ownsHome) {
+            p.clout = Math.max(0, p.clout - 5);
+            p.stress = clamp(p.stress + 8, 0, 100);
+            addBanner({ title: 'Tax Lien Notice', detail: 'Missed property taxes rolled to debt (home kept).', tone: 'gold' });
+            addFeed({
+              category: 'law',
+              location: 'County Assessor',
+              title: 'Property Tax Lien Filed',
+              body: 'Because you own your home outright, the sheriff cannot evict you—unpaid taxes stayed on your loan debt balance instead.',
+              deltas: [{ label: 'home kept', tone: 'pos' }, { label: '-5 clout', tone: 'neg' }],
+            });
+          } else {
+            const evictedTile = p.homeTileId ? state.tiles.find((t) => t.id === p.homeTileId) : undefined;
+            const evictedLabel = evictedTile?.label ?? 'your apartment';
+            const activeKey = getActiveSectorKey(state);
+            p.homeTileId = '';
+            p.rentedTileId = null;
+            p.couchHostNpcId = null;
+            p.evictionHistory = (p.evictionHistory ?? 0) + 1;
+            p.homelessMonths = 0;
+            p.sectorHomes = { ...(p.sectorHomes ?? {}), [activeKey]: '' };
+            for (const t of state.tiles) {
+              t.isHome = false;
+            }
+            const cleanCar =
+              p.vehicles.find((v) => v.id === p.activeVehicleId && !v.impounded) ??
+              p.vehicles.find((v) => !v.impounded);
+            p.housingStatus = cleanCar ? 'car' : 'street';
+            p.clout = Math.max(0, p.clout - 12);
+            p.stress = clamp(p.stress + 22, 0, 100);
+            p.hp = clamp(p.hp - 4, 1, p.maxHp);
+            addBanner({
+              title: 'Evicted!',
+              detail: cleanCar
+                ? `Put out of ${evictedLabel} — living in your ${cleanCar.name}.`
+                : `Put out of ${evictedLabel} — on the streets.`,
+              tone: 'brick',
+            });
+            addFeed({
+              category: 'law',
+              location: 'Housing Court',
+              title: `Evicted From ${evictedLabel}`,
+              body: cleanCar
+                ? `Sheriff padlocked ${evictedLabel} after 3 missed months. You stuffed your boxes into your ${cleanCar.name} until you get back on your feet.`
+                : `Sheriff padlocked ${evictedLabel} after 3 missed months. You are out on the street until you find a shelter, couch, motel, lease, or house.`,
+              deltas: [
+                { label: cleanCar ? 'living in car' : 'homeless', tone: 'neg' },
+                { label: '-12 clout', tone: 'neg' },
+                { label: '+22 stress', tone: 'neg' },
+              ],
+            });
           }
-          p.clout = Math.max(0, p.clout - 10);
-          addBanner({ title: 'Evicted!', detail: 'Sent back to Oak Ct Apt 2B.', tone: 'brick' });
+        }
+      } else {
+        // Already unhoused — arrears still roll to loan debt, no absurd eviction strike on a sidewalk
+        addFeed({
+          category: 'money',
+          location: 'Collections Notice',
+          title: 'Missed Remaining Bills',
+          body: `Short $${shortfall} on ongoing obligations — rolled onto debt (+$15 late fee).`,
+          deltas: [{ label: `+$${shortfall + 15} debt`, tone: 'neg' }],
+        });
+      }
+    }
+
+    // Monthly homelessness exposure & wear/tear
+    const postStatus = resolveHousingStatus(state);
+    if (postStatus === 'street' || postStatus === 'shelter' || postStatus === 'car' || postStatus === 'couch_surf') {
+      p.homelessMonths = (p.homelessMonths ?? 0) + 1;
+      if (postStatus === 'street') {
+        p.stress = clamp(p.stress + 10, 0, 100);
+        p.food = clamp(p.food - 8, 0, 100);
+        p.hp = clamp(p.hp - 6, 1, p.maxHp);
+        p.clout = Math.max(0, p.clout - 3);
+        if (rng() < 0.24 && !p.conditions!.some((c) => c.id === 'cold' || c.id === 'flu')) {
+          const cond = addHealthCondition(state, rng() < 0.65 ? 'cold' : 'flu');
+          if (cond) {
+            addFeed({
+              category: 'life',
+              location: 'Street Exposure',
+              title: `Caught ${cond.label} Outside`,
+              body: 'Sleeping rough without heat or shelter caught up to your immune system.',
+              deltas: [{ label: cond.label, tone: 'neg' }],
+            });
+          }
+        }
+        if (p.homelessMonths === 1 || p.homelessMonths % 3 === 0) {
           addFeed({
-            category: 'law',
-            location: 'Housing Court',
-            title: 'Eviction Order Served',
-            body: 'Sheriff padlocked your door after 3 missed months. Moved your boxes back to Oak Ct.',
-            deltas: [{ label: 'evicted', tone: 'neg' }, { label: '-10 clout', tone: 'neg' }],
+            category: 'life',
+            location: 'On the Streets',
+            title: `Month ${p.homelessMonths} Unhoused`,
+            body: 'No roof hurts your health, sleep, and street standing. Check Life tab for a shelter, couch, car, motel, or new lease.',
+            deltas: [{ label: '-6 hp', tone: 'neg' }, { label: '+10 stress', tone: 'neg' }, { label: '-3 clout', tone: 'neg' }],
           });
         }
+      } else if (postStatus === 'shelter') {
+        p.stress = clamp(p.stress + 4, 0, 100);
+        p.food = clamp(p.food - 3, 0, 100);
+        p.hp = clamp(p.hp - 2, 1, p.maxHp);
+        if (rng() < 0.1 && !p.conditions!.some((c) => c.id === 'cold')) {
+          addHealthCondition(state, 'cold');
+        }
+      } else if (postStatus === 'car') {
+        p.stress = clamp(p.stress + 6, 0, 100);
+        p.food = clamp(p.food - 4, 0, 100);
+        p.hp = clamp(p.hp - 2, 1, p.maxHp);
+      } else if (postStatus === 'couch_surf') {
+        p.stress = clamp(p.stress + 2, 0, 100);
+        if (p.homelessMonths % 2 === 0 && p.couchHostNpcId) {
+          const host = state.npcs.find((n) => n.id === p.couchHostNpcId && n.alive);
+          if (host) {
+            host.bond = clamp(host.bond - 3, -100, 100);
+          }
+        }
       }
+    } else {
+      p.homelessMonths = 0;
     }
 
     if ((p.loanDebt ?? 0) >= 1200 && (p.debtMonths ?? 0) >= 4 && rng() < 0.35) {
@@ -562,7 +838,12 @@ export function tickAgingBillsAndHealth(
           p.activeVehicleId = nextClean?.id ?? null;
           p.hasCar = Boolean(p.activeVehicleId);
         }
-        addBanner({ title: 'Whip Repo’d!', detail: `${repoVeh.name} towed over debt.`, tone: 'brick' });
+        if (p.housingStatus === 'car' && !p.vehicles.some((v) => !v.impounded)) {
+          p.housingStatus = 'street';
+          addBanner({ title: 'Repo’d & Unhoused', detail: 'Lost your car — now on the streets.', tone: 'brick' });
+        } else {
+          addBanner({ title: 'Whip Repo’d!', detail: `${repoVeh.name} towed over debt.`, tone: 'brick' });
+        }
         addFeed({
           category: 'money',
           location: 'Collections Tow',
@@ -578,11 +859,11 @@ export function tickAgingBillsAndHealth(
         p.stress = clamp(p.stress + (heavyDebt ? 20 : 14), 0, 100);
         addFeed({
           category: 'conflict',
-          location: 'Sidewalk Outside Home',
+          location: hasPermanentHome(state) ? 'Sidewalk Outside Home' : 'Alleyway',
           title: heavyDebt ? 'Debt Collectors Hit Hard' : 'Debt Collectors Sent Muscle',
           body: heavyDebt
             ? `Enforcers cornered you over $${p.loanDebt} overdue debt and didn’t hold back.`
-            : `Two heavies caught you by the stairs over $${p.loanDebt} unpaid debt and roughed up your ribs.`,
+            : `Two heavies caught you over $${p.loanDebt} unpaid debt and roughed up your ribs.`,
           deltas: [{ label: `-${dmg} hp`, tone: 'neg' }, { label: heavyDebt ? 'lethal debt' : '+14 stress', tone: heavyDebt ? 'heat' : 'neutral' }],
         });
         if (p.hp <= 0) {
@@ -845,12 +1126,27 @@ export function sellProperty(
       tile.upgradeLevel = 0;
       if (tile.isHome) {
         tile.isHome = false;
-        const fbId = getFallbackHomeTileId(next);
-        p.homeTileId = fbId;
-        p.rentedTileId = null;
-        p.sectorHomes = { ...(p.sectorHomes ?? {}), [propKey]: fbId };
-        const oak = next.tiles.find((t) => t.id === fbId);
-        if (oak) oak.isHome = true;
+        const otherOwned = next.properties.find(
+          (pr) => (pr.sectorKey ?? 'C') === propKey && next.tiles.some((t) => t.id === pr.tileId)
+        );
+        if (otherOwned) {
+          p.homeTileId = otherOwned.tileId;
+          p.rentedTileId = null;
+          p.housingStatus = 'owned';
+          p.couchHostNpcId = null;
+          p.homelessMonths = 0;
+          p.sectorHomes = { ...(p.sectorHomes ?? {}), [propKey]: otherOwned.tileId };
+          const nextHome = next.tiles.find((t) => t.id === otherOwned.tileId);
+          if (nextHome) nextHome.isHome = true;
+        } else {
+          p.homeTileId = '';
+          p.rentedTileId = null;
+          p.couchHostNpcId = null;
+          p.evictionStrikes = 0;
+          p.sectorHomes = { ...(p.sectorHomes ?? {}), [propKey]: '' };
+          const cleanCar = p.vehicles.find((v) => !v.impounded);
+          p.housingStatus = cleanCar ? 'car' : 'street';
+        }
       }
     }
   } else if (next.region?.sectors[propKey]?.snapshot) {
@@ -885,35 +1181,138 @@ export function sellProperty(
   return { state: next, ok: true, msg: `Sold ${prop.label} for $${salePrice}!` };
 }
 
+export function setHousingOption(
+  prev: GameState,
+  mode: 'street' | 'shelter' | 'car' | 'motel' | 'couch_surf',
+  hostNpcId?: string
+): { state: GameState; ok: boolean; msg: string } {
+  if (prev.prison) return { state: prev, ok: false, msg: 'Cannot switch housing while locked inside County.' };
+  const next = cloneGameState(prev, { tiles: true });
+  ensureLifeFields(next);
+  const p = next.player;
+
+  if (mode === 'car') {
+    const cleanCar =
+      p.vehicles.find((v) => v.id === p.activeVehicleId && !v.impounded) ??
+      p.vehicles.find((v) => !v.impounded);
+    if (!cleanCar) return { state: prev, ok: false, msg: 'No un-impounded vehicle available to sleep in.' };
+    p.housingStatus = 'car';
+    p.couchHostNpcId = null;
+    p.homeTileId = '';
+    p.rentedTileId = null;
+    p.evictionStrikes = 0;
+    p.sectorHomes = { ...(p.sectorHomes ?? {}), [getActiveSectorKey(next)]: '' };
+    next.tiles.forEach((t) => { t.isHome = false; });
+    return { state: next, ok: true, msg: `Living out of your ${cleanCar.name} ($0 rent).` };
+  }
+
+  if (mode === 'motel') {
+    if (p.cash + p.bank < MOTEL_MONTHLY_COST) {
+      return { state: prev, ok: false, msg: `Need $${MOTEL_MONTHLY_COST} for a monthly budget motel room.` };
+    }
+    const fromBank = Math.min(p.bank, MOTEL_MONTHLY_COST);
+    p.bank -= fromBank;
+    p.cash -= MOTEL_MONTHLY_COST - fromBank;
+    p.housingStatus = 'motel';
+    p.couchHostNpcId = null;
+    p.homeTileId = '';
+    p.rentedTileId = null;
+    p.evictionStrikes = 0;
+    p.homelessMonths = 0;
+    p.stress = clamp(p.stress - 12, 0, 100);
+    p.sectorHomes = { ...(p.sectorHomes ?? {}), [getActiveSectorKey(next)]: '' };
+    next.tiles.forEach((t) => { t.isHome = false; });
+    next.feed.unshift({
+      id: uid('f'),
+      turn: next.turn,
+      month: next.month,
+      year: next.timeline_year,
+      category: 'life',
+      location: 'Budget Motel',
+      title: 'Checked Into Budget Motel',
+      body: `Paid $${MOTEL_MONTHLY_COST} for a lockable room and hot shower. Next month renews at $${MOTEL_MONTHLY_COST}.`,
+      deltas: [{ label: `-$${MOTEL_MONTHLY_COST}`, tone: 'neg' }, { label: '-12 stress', tone: 'pos' }],
+    });
+    return { state: next, ok: true, msg: `Checked into budget motel (-$${MOTEL_MONTHLY_COST}).` };
+  }
+
+  if (mode === 'couch_surf') {
+    const eligible = getEligibleCouchHosts(next);
+    const host = hostNpcId ? eligible.find((n) => n.id === hostNpcId) : eligible[0];
+    if (!host) {
+      return { state: prev, ok: false, msg: 'No family, partner, or close contact willing to host you right now.' };
+    }
+    p.housingStatus = 'couch_surf';
+    p.couchHostNpcId = host.id;
+    p.homeTileId = '';
+    p.rentedTileId = null;
+    p.evictionStrikes = 0;
+    p.stress = clamp(p.stress - 6, 0, 100);
+    p.sectorHomes = { ...(p.sectorHomes ?? {}), [getActiveSectorKey(next)]: '' };
+    next.tiles.forEach((t) => { t.isHome = false; });
+    next.feed.unshift({
+      id: uid('f'),
+      turn: next.turn,
+      month: next.month,
+      year: next.timeline_year,
+      category: 'social',
+      location: host.name,
+      title: `Crashing on ${host.name}'s Couch`,
+      body: `${host.name} let you stay temporarily ($0 rent). Stay too long and it may strain your bond.`,
+      speakerName: host.name,
+      speakerId: host.id,
+      deltas: [{ label: '$0 rent', tone: 'pos' }, { label: '-6 stress', tone: 'pos' }],
+    });
+    return { state: next, ok: true, msg: `Crashing w/ ${host.name} for now.` };
+  }
+
+  if (mode === 'shelter') {
+    p.housingStatus = 'shelter';
+    p.couchHostNpcId = null;
+    p.homeTileId = '';
+    p.rentedTileId = null;
+    p.evictionStrikes = 0;
+    p.sectorHomes = { ...(p.sectorHomes ?? {}), [getActiveSectorKey(next)]: '' };
+    next.tiles.forEach((t) => { t.isHome = false; });
+    return { state: next, ok: true, msg: 'Checked into the City Shelter ($0 rent).' };
+  }
+
+  p.housingStatus = 'street';
+  p.couchHostNpcId = null;
+  p.homeTileId = '';
+  p.rentedTileId = null;
+  p.evictionStrikes = 0;
+  p.sectorHomes = { ...(p.sectorHomes ?? {}), [getActiveSectorKey(next)]: '' };
+  next.tiles.forEach((t) => { t.isHome = false; });
+  return { state: next, ok: true, msg: 'Left your housing — currently on the streets.' };
+}
+
 export function rentResidentialProperty(prev: GameState, tileId: string): { state: GameState; ok: boolean; msg: string } {
   if (prev.prison) return { state: prev, ok: false, msg: 'Locked in county.' };
   const tile = prev.tiles.find((t) => t.id === tileId);
-  if (!tile || tile.isRoad || tile.isWater || !tile.isWalkable || tile.owner === 'player') {
-    return { state: prev, ok: false, msg: 'Cannot lease this tile.' };
-  }
-  if (tile.id === prev.player.homeTileId) {
-    return { state: prev, ok: false, msg: 'Already living here.' };
-  }
-  if (tile.landmark === 'precinct' || tile.landmark === 'courthouse' || tile.landmark === 'bank' || tile.landmark === 'clinic' || tile.landmark === 'transit_hub') {
-    return { state: prev, ok: false, msg: 'Civic buildings are not residential leases.' };
-  }
-  const zoneBase = ZONE_LIVING_COST[tile.zone].rent;
-  const leaseUpfront = zoneBase + Math.round(tile.rent * 0.65);
-  if (prev.player.cash + prev.player.bank < leaseUpfront) {
-    return { state: prev, ok: false, msg: `Need $${leaseUpfront} lease move-in deposit.` };
+  if (!tile) return { state: prev, ok: false, msg: 'Tile not found.' };
+  const quote = getResidentialLeaseQuote(prev, tile);
+  if (!quote.ok) return { state: prev, ok: false, msg: quote.reason ?? 'Cannot lease this tile.' };
+  if (prev.player.cash + prev.player.bank < quote.deposit) {
+    return { state: prev, ok: false, msg: `Need $${quote.deposit} lease move-in deposit.` };
   }
   const next = cloneGameState(prev, { tiles: true });
   ensureLifeFields(next);
   const p = next.player;
-  const fromBank = Math.min(p.bank, leaseUpfront);
+  const fromBank = Math.min(p.bank, quote.deposit);
   p.bank -= fromBank;
-  p.cash -= leaseUpfront - fromBank;
-  p.rentedTileId = tile.id;
+  p.cash -= quote.deposit - fromBank;
+  const isStarterPoi = tile.poiType === 'home' || tile.landmark === 'home';
+  p.rentedTileId = isStarterPoi ? null : tile.id;
   p.homeTileId = tile.id;
+  p.housingStatus = isStarterPoi ? 'starter' : 'leased';
+  p.couchHostNpcId = null;
+  p.evictionStrikes = 0;
+  p.homelessMonths = 0;
   p.sectorHomes = { ...(p.sectorHomes ?? {}), [getActiveSectorKey(next)]: tile.id };
   p.tileCol = tile.col;
   p.tileRow = tile.row;
-  p.stress = clamp(p.stress - 10, 0, 100);
+  p.stress = clamp(p.stress - 14, 0, 100);
   next.tiles.forEach((t) => {
     t.isHome = t.id === tile.id;
   });
@@ -925,8 +1324,8 @@ export function rentResidentialProperty(prev: GameState, tileId: string): { stat
     category: 'life',
     location: tile.label,
     title: `Leased Unit at ${tile.label}`,
-    body: `Signed a monthly residential lease (-$${leaseUpfront} move-in). Keep bills current to avoid eviction.`,
-    deltas: [{ label: `-$${leaseUpfront}`, tone: 'neg' }, { label: '-10 stress', tone: 'pos' }],
+    body: `Signed a monthly residential lease (-$${quote.deposit} move-in · $${quote.monthlyRent}/mo rent). Keep bills current to avoid eviction.`,
+    deltas: [{ label: `-$${quote.deposit}`, tone: 'neg' }, { label: '-14 stress', tone: 'pos' }],
   });
   return { state: next, ok: true, msg: `Leased ${tile.label}! Moved in.` };
 }

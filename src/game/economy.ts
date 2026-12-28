@@ -603,6 +603,9 @@ export function sellVehicle(prev: GameState, vehicleId: string): GameState {
     next.player.activeVehicleId = validNext?.id ?? null;
     next.player.hasCar = Boolean(next.player.activeVehicleId);
   }
+  if (next.player.housingStatus === 'car' && !next.player.vehicles.some((x) => !x.impounded)) {
+    next.player.housingStatus = 'street';
+  }
   return next;
 }
 

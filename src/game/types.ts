@@ -1049,6 +1049,10 @@ export interface PlayerState {
   debtMonths?: number;
   evictionStrikes?: number;
   rentedTileId?: string | null;
+  housingStatus?: 'owned' | 'leased' | 'starter' | 'couch_surf' | 'car' | 'motel' | 'shelter' | 'street';
+  homelessMonths?: number;
+  couchHostNpcId?: string | null;
+  evictionHistory?: number;
   cheatingCount?: number;
   activeMission?: GangMission | null;
   scannerActiveTurn?: number;
