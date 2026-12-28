@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ClipboardCopy,
+  Compass,
   Database,
   Flame,
   MapPin,
@@ -15,21 +16,32 @@ import {
 } from 'lucide-react';
 import { CRISIS_META } from '../game/engine';
 import {
+  DEV_CATACLYSM_EVENTS,
   DEV_ENCOUNTERS,
   DEV_TELEPORT_TARGETS,
+  type DevCataclysmEventTemplateId,
   type DevPlayerPreset,
   type DevSnapshotRecord,
   type DevSnapshotSlot,
   computeDevTelemetry,
   deleteDevSnapshot,
+  devAddCargo,
   devAdjustSolitary,
   devAdvanceMonths,
   devApplyPreset,
+  devClearCargo,
+  devClearCheckpoint,
+  devClearExtinction,
+  devClearNpcTravel,
   devClearTrial,
   devForceAutoEvent,
+  devGrantBoat,
+  devMoveNpcCity,
   devPaintTurf,
   devPatchPlayer,
   devReleasePrison,
+  devResetCataclysmCooldown,
+  devSellBoat,
   devSendToPrison,
   devSetChaosScore,
   devSetGangTreaty,
@@ -37,8 +49,12 @@ import {
   devSetSkill,
   devSetTimeOfDay,
   devSpawnAmbush,
+  devSpawnCataclysmEvent,
   devSpawnEncounter,
+  devSwitchBoat,
   devTeleportTo,
+  devToggleRegionPlugin,
+  devTravelToSector,
   devTriggerTrial,
   devUpdateGang,
   devUpdateNpc,
@@ -47,6 +63,18 @@ import {
   saveDevSnapshot,
 } from '../game/devtools';
 import { getPairTreaty } from '../game/gangPolitics';
+import {
+  REGION_BOAT_CATALOG,
+  REGION_COMMODITIES,
+  REGION_SLOTS,
+  getActiveSectorKey,
+  getNpcSectorKey,
+  getPlayerCargoCapacity,
+  getPlayerCargoUsed,
+  getSectorDisplayName,
+  isRegionActive,
+  isWaterSector,
+} from '../game/region';
 import { cloneGameState } from '../game/utils';
 import type {
   CanonicalTreatyStatus,
@@ -54,11 +82,12 @@ import type {
   GameState,
   MuscleGroup,
   PendingTrial,
+  RegionSectorKey,
   SkillKey,
   StreetEncounter,
 } from '../game/types';
 
-type DevSubTab = 'player' | 'spawner' | 'gangs' | 'world' | 'save' | 'telemetry';
+type DevSubTab = 'player' | 'spawner' | 'gangs' | 'world' | 'region' | 'save' | 'telemetry';
 
 interface DevToolsPanelProps {
   state: GameState;
@@ -108,6 +137,8 @@ export const DevToolsPanel: React.FC<DevToolsPanelProps> = ({
 
   // Spawner state
   const [selectedEncounter, setSelectedEncounter] = useState<StreetEncounter['kind']>('godman_freeman');
+  const [selectedCataclysmEvent, setSelectedCataclysmEvent] =
+    useState<DevCataclysmEventTemplateId>('crisis_tsunami_levee');
 
   // Gang / Turf / NPC state
   const [gangAId, setGangAId] = useState<string>(state.gangs[0]?.id ?? '');
@@ -115,6 +146,10 @@ export const DevToolsPanel: React.FC<DevToolsPanelProps> = ({
   const [turfGangId, setTurfGangId] = useState<string>(state.gangs[0]?.id ?? '__clear__');
   const [turfScope, setTurfScope] = useState<'tile' | 'radius1' | 'district'>('tile');
   const [npcSearch, setNpcSearch] = useState('');
+  const [npcTargetSectors, setNpcTargetSectors] = useState<Record<string, RegionSectorKey>>({});
+
+  // Region state
+  const [forceCheckpointOnJump, setForceCheckpointOnJump] = useState(false);
 
   // World / Prison state
   const [prisonMonths, setPrisonMonths] = useState(12);
@@ -299,14 +334,15 @@ export const DevToolsPanel: React.FC<DevToolsPanelProps> = ({
         </div>
       </div>
 
-      {/* 6-SUITE SUB-TAB BAR */}
-      <div className="grid grid-cols-3 gap-1 sm:grid-cols-6">
+      {/* 7-SUITE SUB-TAB BAR */}
+      <div className="grid grid-cols-4 gap-1 sm:grid-cols-7">
         {(
           [
             { id: 'player', label: 'Player', Icon: Zap },
             { id: 'spawner', label: 'Spawner', Icon: Sparkles },
             { id: 'gangs', label: 'Gangs', Icon: Users },
             { id: 'world', label: 'World', Icon: MapPin },
+            { id: 'region', label: 'Region', Icon: Compass },
             { id: 'save', label: 'Save', Icon: Database },
             { id: 'telemetry', label: 'Telemetry', Icon: Activity },
           ] as const
@@ -315,9 +351,9 @@ export const DevToolsPanel: React.FC<DevToolsPanelProps> = ({
             key={id}
             type="button"
             onClick={() => setSubTab(id)}
-            className={`flex items-center justify-center gap-1 ${subBtn(subTab === id)}`}
+            className={`flex items-center justify-center gap-1 whitespace-nowrap ${subBtn(subTab === id)}`}
           >
-            <Icon className="h-3 w-3" />
+            <Icon className="h-3 w-3 shrink-0" />
             {label}
           </button>
         ))}
@@ -588,6 +624,57 @@ export const DevToolsPanel: React.FC<DevToolsPanelProps> = ({
             )}
           </section>
 
+          <section className="space-y-2.5 border border-[#262632] bg-[#0a0a0c] p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="text-[11px] font-semibold text-[#d8d4c8]">Cataclysm Lifecycle &amp; Story Events</h4>
+              <span className="text-[10px] tabular-nums text-[#9896a3]">
+                {telemetry.cataclysms.enabled ? 'Plugin On' : 'Plugin Off'} · Turn {state.turn}/12 · CD{' '}
+                {telemetry.cataclysms.cooldownTurnsLeft}t
+                {telemetry.cataclysms.worldExtinct ? ' · EXTINCT' : ''}
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => commit(devResetCataclysmCooldown(state), 'Cataclysm cooldown reset.')}
+                className={chipBtn}
+              >
+                Reset Cooldown
+              </button>
+              <button
+                type="button"
+                onClick={() => commit(devClearExtinction(state), 'Cleared extinction flag & revived player.')}
+                className="h-7 border border-[#2e8b57] bg-[#132118] px-2 text-[10px] font-medium text-[#4fb477] hover:text-[#ecebe4]"
+              >
+                Clear Extinction
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              <select
+                value={selectedCataclysmEvent}
+                onChange={(e) => setSelectedCataclysmEvent(e.target.value as DevCataclysmEventTemplateId)}
+                className="h-8 min-w-[200px] flex-1 border border-[#262632] bg-[#111115] px-2 text-[11px] text-[#ecebe4]"
+              >
+                {DEV_CATACLYSM_EVENTS.map((ev) => (
+                  <option key={ev.templateId} value={ev.templateId}>
+                    [{ev.crisisLabel}] {ev.label}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => {
+                  const res = devSpawnCataclysmEvent(state, selectedCataclysmEvent);
+                  commit(res.state, res.msg);
+                  onCloseAfterSpawn();
+                }}
+                className="h-8 whitespace-nowrap border border-[#b23a3a] bg-[#241114] px-3 text-[11px] font-semibold text-[#f0a3a3] hover:text-[#ecebe4]"
+              >
+                Spawn Event
+              </button>
+            </div>
+          </section>
+
           <button
             type="button"
             onClick={() => applyPreset('clear_cooldowns')}
@@ -758,40 +845,118 @@ export const DevToolsPanel: React.FC<DevToolsPanelProps> = ({
                 className="h-7 w-44 border border-[#262632] bg-[#111115] px-2 text-[10px] text-[#ecebe4] placeholder-[#595763]"
               />
             </div>
-            <div className="max-h-56 space-y-1.5 overflow-y-auto pr-1">
-              {filteredNpcs.map((n) => (
-                <div key={n.id} className="border border-[#262632] bg-[#111115] p-2">
-                  <div className="flex flex-wrap items-center justify-between gap-1 text-[10px]">
-                    <div>
-                      <span className="font-semibold text-[#ecebe4]">{n.name}</span>{' '}
-                      <span className="text-[#9896a3]">({n.role})</span>
+            <div className="max-h-64 space-y-1.5 overflow-y-auto pr-1">
+              {filteredNpcs.map((n) => {
+                const regionOn = isRegionActive(state);
+                const npcSecKey = getNpcSectorKey(n);
+                const npcSecName = regionOn ? getSectorDisplayName(state, npcSecKey) : '';
+                const landSectors =
+                  regionOn && state.region
+                    ? REGION_SLOTS.map((sl) => state.region!.sectors[sl.key]).filter(
+                        (sec) => sec && !isWaterSector(sec)
+                      )
+                    : [];
+                const targetKey = npcTargetSectors[n.id] ?? landSectors[0]?.key ?? npcSecKey;
+                const monthsLeft =
+                  n.travelState && n.travelState.kind === 'visiting'
+                    ? Math.max(0, n.travelState.returnTurn - state.turn)
+                    : 0;
+                return (
+                  <div key={n.id} className="border border-[#262632] bg-[#111115] p-2">
+                    <div className="flex flex-wrap items-center justify-between gap-1 text-[10px]">
+                      <div>
+                        <span className="font-semibold text-[#ecebe4]">{n.name}</span>{' '}
+                        <span className="text-[#9896a3]">({n.role})</span>
+                        {regionOn && (
+                          <span className="text-[#6fa2d4]">
+                            {' '}
+                            · {npcSecName}
+                            {n.travelState ? ` (visiting ${monthsLeft}m)` : ''}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex gap-2 tabular-nums text-[#9896a3]">
+                        <span>bond {n.bond}</span>
+                        <span>grudge {n.grudge}</span>
+                        {!n.alive && <span className="text-[#d96363]">DEAD</span>}
+                        {n.inPrison && <span className="text-[#d6a754]">JAIL</span>}
+                      </div>
                     </div>
-                    <div className="flex gap-2 tabular-nums text-[#9896a3]">
-                      <span>bond {n.bond}</span>
-                      <span>grudge {n.grudge}</span>
-                      {!n.alive && <span className="text-[#d96363]">DEAD</span>}
-                      {n.inPrison && <span className="text-[#d6a754]">JAIL</span>}
+                    <div className="mt-1.5 flex flex-wrap gap-1">
+                      <button type="button" onClick={() => runNpc(n.id, 'bond_up')} className={chipBtn}>+25 Bond</button>
+                      <button type="button" onClick={() => runNpc(n.id, 'bond_down')} className={chipBtn}>-25 Bond</button>
+                      <button type="button" onClick={() => runNpc(n.id, 'clear_grudge')} className={chipBtn}>Clear Grudge</button>
+                      <button type="button" onClick={() => runNpc(n.id, 'blood_grudge')} className={chipBtn}>Blood</button>
+                      <button type="button" onClick={() => runNpc(n.id, 'recruit_crew')} className={chipBtn}>To Crew</button>
+                      {n.inPrison ? (
+                        <button type="button" onClick={() => runNpc(n.id, 'release')} className={chipBtn}>Release</button>
+                      ) : (
+                        <button type="button" onClick={() => runNpc(n.id, 'jail')} className={chipBtn}>Jail</button>
+                      )}
+                      {!n.alive ? (
+                        <button type="button" onClick={() => runNpc(n.id, 'revive')} className="h-7 border border-[#2e8b57] bg-[#132118] px-2 text-[10px] text-[#4fb477]">Revive</button>
+                      ) : (
+                        <button type="button" onClick={() => runNpc(n.id, 'kill')} className="h-7 border border-[#b23a3a]/70 bg-[#241313] px-2 text-[10px] text-[#f0a3a3]">Kill</button>
+                      )}
                     </div>
-                  </div>
-                  <div className="mt-1.5 flex flex-wrap gap-1">
-                    <button type="button" onClick={() => runNpc(n.id, 'bond_up')} className={chipBtn}>+25 Bond</button>
-                    <button type="button" onClick={() => runNpc(n.id, 'bond_down')} className={chipBtn}>-25 Bond</button>
-                    <button type="button" onClick={() => runNpc(n.id, 'clear_grudge')} className={chipBtn}>Clear Grudge</button>
-                    <button type="button" onClick={() => runNpc(n.id, 'blood_grudge')} className={chipBtn}>Blood</button>
-                    <button type="button" onClick={() => runNpc(n.id, 'recruit_crew')} className={chipBtn}>To Crew</button>
-                    {n.inPrison ? (
-                      <button type="button" onClick={() => runNpc(n.id, 'release')} className={chipBtn}>Release</button>
-                    ) : (
-                      <button type="button" onClick={() => runNpc(n.id, 'jail')} className={chipBtn}>Jail</button>
+                    {regionOn && landSectors.length > 0 && n.alive && !n.inPrison && (
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1 border-t border-[#262632] pt-1.5">
+                        <select
+                          value={targetKey}
+                          onChange={(e) =>
+                            setNpcTargetSectors((prev) => ({
+                              ...prev,
+                              [n.id]: e.target.value as RegionSectorKey,
+                            }))
+                          }
+                          className="h-7 border border-[#262632] bg-[#0a0a0c] px-1.5 text-[10px] text-[#ecebe4]"
+                        >
+                          {landSectors.map((sec) => (
+                            <option key={sec.key} value={sec.key}>
+                              {sec.name} ({sec.key})
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const res = devMoveNpcCity(state, n.id, targetKey, true);
+                            if (res.ok) commit(res.state, res.msg);
+                            else onStatus(res.msg);
+                          }}
+                          className={chipBtn}
+                        >
+                          Move
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const res = devMoveNpcCity(state, n.id, targetKey, false);
+                            if (res.ok) commit(res.state, res.msg);
+                            else onStatus(res.msg);
+                          }}
+                          className={chipBtn}
+                        >
+                          Visit 2m
+                        </button>
+                        {n.travelState && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const res = devClearNpcTravel(state, n.id);
+                              if (res.ok) commit(res.state, res.msg);
+                              else onStatus(res.msg);
+                            }}
+                            className={chipBtn}
+                          >
+                            Clear Travel
+                          </button>
+                        )}
+                      </div>
                     )}
-                    {!n.alive ? (
-                      <button type="button" onClick={() => runNpc(n.id, 'revive')} className="h-7 border border-[#2e8b57] bg-[#132118] px-2 text-[10px] text-[#4fb477]">Revive</button>
-                    ) : (
-                      <button type="button" onClick={() => runNpc(n.id, 'kill')} className="h-7 border border-[#b23a3a]/70 bg-[#241313] px-2 text-[10px] text-[#f0a3a3]">Kill</button>
-                    )}
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </section>
         </div>
@@ -1028,6 +1193,221 @@ export const DevToolsPanel: React.FC<DevToolsPanelProps> = ({
         </div>
       )}
 
+      {/* ===================== SUB-TAB: REGION, BOATS & CARGO ===================== */}
+      {subTab === 'region' && (() => {
+        const regionOn = isRegionActive(state);
+        const activeKey = getActiveSectorKey(state);
+        const boats = state.player.boats ?? [];
+        const cargoUsed = getPlayerCargoUsed(state);
+        const cargoCap = getPlayerCargoCapacity(state);
+
+        if (!regionOn) {
+          return (
+            <section className="space-y-3 border border-[#262632] bg-[#0a0a0c] p-4 text-center">
+              <h4 className="text-xs font-semibold text-[#ecebe4]">Neighboring Region Plugin is Off</h4>
+              <p className="mx-auto max-w-md text-[11px] text-[#9896a3]">
+                Enable the Neighboring Region plugin to inspect the 3×3 sector grid, jump cities, force border checkpoints, grant boats, and move NPCs across cities.
+              </p>
+              <button
+                type="button"
+                onClick={() => commit(devToggleRegionPlugin(state, true), 'Enabled Neighboring Region plugin.')}
+                className="h-9 border border-[#4fb477] bg-[#132118] px-4 text-xs font-semibold text-[#4fb477] hover:text-[#ecebe4]"
+              >
+                Enable Neighboring Region
+              </button>
+            </section>
+          );
+        }
+
+        const region = state.region;
+        return (
+          <div className="space-y-4">
+            {/* 3x3 Sector Grid */}
+            <section className="space-y-2.5 border border-[#262632] bg-[#0a0a0c] p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-[11px] font-semibold text-[#d8d4c8]">
+                    3×3 Sector Grid · Active: {getSectorDisplayName(state, activeKey)} ({activeKey})
+                  </h4>
+                  <p className="text-[10px] text-[#9896a3]">Click any land sector to travel immediately.</p>
+                </div>
+                <div className="flex items-center gap-3">
+                  <label className="flex cursor-pointer items-center gap-1.5 text-[10px] text-[#d8d4c8]">
+                    <input
+                      type="checkbox"
+                      checked={forceCheckpointOnJump}
+                      onChange={(e) => setForceCheckpointOnJump(e.target.checked)}
+                      className="accent-[#d6a754]"
+                    />
+                    Force Checkpoint
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => commit(devToggleRegionPlugin(state, false), 'Disabled Neighboring Region plugin.')}
+                    className="h-7 border border-[#262632] bg-[#18181f] px-2 text-[10px] text-[#9896a3] hover:text-[#f0a3a3]"
+                  >
+                    Turn Off
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-1.5">
+                {REGION_SLOTS.map((slot) => {
+                  const sec = region?.sectors[slot.key];
+                  const water = sec ? isWaterSector(sec) : false;
+                  const isActive = slot.key === activeKey;
+                  return (
+                    <button
+                      key={slot.key}
+                      type="button"
+                      disabled={!sec || water || (isActive && !forceCheckpointOnJump)}
+                      onClick={() => {
+                        const res = devTravelToSector(state, slot.key, forceCheckpointOnJump);
+                        if (res.ok) {
+                          commit(res.state, res.msg);
+                          if (forceCheckpointOnJump) onCloseAfterSpawn();
+                        } else {
+                          onStatus(res.msg);
+                        }
+                      }}
+                      className={`min-h-[54px] border p-2 text-left transition-colors ${
+                        isActive
+                          ? 'border-[#4fb477] bg-[#132118] text-[#ecebe4]'
+                          : water
+                            ? 'cursor-not-allowed border-[#1e2a38] bg-[#0d141d] text-[#5e7894]'
+                            : 'border-[#262632] bg-[#111115] text-[#d8d4c8] hover:border-[#d6a754]'
+                      } disabled:opacity-65`}
+                    >
+                      <div className="flex items-center justify-between text-[10px]">
+                        <span className="font-mono font-semibold">{slot.key}</span>
+                        <span className="text-[9px] uppercase text-[#9896a3]">
+                          {isActive ? 'Here' : sec?.kind ?? '-'}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 truncate text-[11px] font-medium">
+                        {sec?.name ?? slot.key}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {state.pendingCheckpoint && (
+                <div className="flex flex-wrap items-center justify-between gap-2 border border-[#d6a754] bg-[#211a10] px-2.5 py-2 text-[10px]">
+                  <span className="text-[#ecebe4]">
+                    Pending checkpoint: {state.pendingCheckpoint.location} ({state.pendingCheckpoint.severity})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => commit(devClearCheckpoint(state), 'Cleared pending checkpoint.')}
+                    className="h-6 border border-[#2e8b57] bg-[#132118] px-2 text-[10px] font-semibold text-[#4fb477]"
+                  >
+                    Clear Checkpoint
+                  </button>
+                </div>
+              )}
+            </section>
+
+            {/* Watercraft / Boats */}
+            <section className="space-y-2 border border-[#262632] bg-[#0a0a0c] p-3">
+              <div className="flex items-center justify-between">
+                <h4 className="text-[11px] font-semibold text-[#d8d4c8]">Watercraft ({boats.length} owned)</h4>
+                <span className="text-[10px] text-[#9896a3]">Grant skips cash cost</span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {REGION_BOAT_CATALOG.map((b) => (
+                  <button
+                    key={b.id}
+                    type="button"
+                    onClick={() => {
+                      const res = devGrantBoat(state, b.id);
+                      if (res.ok) commit(res.state, res.msg);
+                      else onStatus(res.msg);
+                    }}
+                    className={chipBtn}
+                  >
+                    + {b.name} (+{b.cargoBonus})
+                  </button>
+                ))}
+              </div>
+              {boats.length > 0 && (
+                <div className="space-y-1 border-t border-[#262632] pt-2">
+                  {boats.map((b) => {
+                    const isActiveBoat = state.player.activeBoatId === b.id;
+                    return (
+                      <div key={b.id} className="flex flex-wrap items-center justify-between gap-2 border border-[#262632] bg-[#111115] px-2 py-1.5 text-[10px]">
+                        <span className="text-[#ecebe4]">
+                          {b.name} · +{b.cargoBonus} cargo · cond {b.condition}%
+                          {isActiveBoat ? ' · Active' : ''}
+                        </span>
+                        <div className="flex gap-1">
+                          {!isActiveBoat && (
+                            <button
+                              type="button"
+                              onClick={() => commit(devSwitchBoat(state, b.id), `Switched to ${b.name}.`)}
+                              className={chipBtn}
+                            >
+                              Switch
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const res = devSellBoat(state, b.id);
+                              if (res.ok) commit(res.state, res.msg);
+                              else onStatus(res.msg);
+                            }}
+                            className="h-7 border border-[#b23a3a]/70 bg-[#241313] px-2 text-[10px] text-[#f0a3a3]"
+                          >
+                            Sell
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
+            {/* Commodity Cargo */}
+            <section className="space-y-2 border border-[#262632] bg-[#0a0a0c] p-3">
+              <div className="flex items-center justify-between">
+                <h4 className="text-[11px] font-semibold text-[#d8d4c8]">Cargo Manifest</h4>
+                <span className="text-[10px] tabular-nums text-[#d6a754]">
+                  {cargoUsed} / {cargoCap} wt
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {REGION_COMMODITIES.map((c) => {
+                  const qty = state.player.cargoManifest?.[c.id]?.qty ?? 0;
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => {
+                        const res = devAddCargo(state, c.id, 2);
+                        if (res.ok) commit(res.state, res.msg);
+                        else onStatus(res.msg);
+                      }}
+                      className={chipBtn}
+                    >
+                      +2 {c.shortName} ({qty})
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => commit(devClearCargo(state), 'Cleared cargo manifest.')}
+                  className="h-7 border border-[#b23a3a]/70 bg-[#241313] px-2 text-[10px] text-[#f0a3a3]"
+                >
+                  Clear Cargo
+                </button>
+              </div>
+            </section>
+          </div>
+        );
+      })()}
+
       {/* ===================== SUB-TAB: LIVE TELEMETRY ===================== */}
       {subTab === 'telemetry' && (
         <div className="space-y-3">
@@ -1098,6 +1478,35 @@ export const DevToolsPanel: React.FC<DevToolsPanelProps> = ({
               ))}
             </div>
           </section>
+
+          {/* Cataclysm Readiness & Region Snapshot */}
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <section className="space-y-1.5 border border-[#262632] bg-[#0a0a0c] p-3 text-[10px]">
+              <h4 className="text-[11px] font-semibold text-[#d8d4c8]">Cataclysm Readiness</h4>
+              <div className="flex flex-wrap gap-x-3 gap-y-1 tabular-nums text-[#9896a3]">
+                <span>Plugin: <strong className={telemetry.cataclysms.enabled ? 'text-[#4fb477]' : 'text-[#9896a3]'}>{telemetry.cataclysms.enabled ? 'On' : 'Off'}</strong></span>
+                <span>Turn Gate: <strong className={telemetry.cataclysms.turnGateMet ? 'text-[#4fb477]' : 'text-[#d6a754]'}>{telemetry.cataclysms.turnGateMet ? 'Met' : `Need ${12 - state.turn}t`}</strong></span>
+                <span>Cooldown: <strong className="text-[#ecebe4]">{telemetry.cataclysms.cooldownTurnsLeft}t</strong></span>
+                <span>Active: <strong className="text-[#ecebe4]">{telemetry.cataclysms.activeKind ?? 'None'}</strong></span>
+                <span>Chaos: <strong className="text-[#d6a754]">{telemetry.cataclysms.chaosPct}%</strong></span>
+                {telemetry.cataclysms.worldExtinct && (
+                  <span className="font-semibold text-[#d96363]">EXTINCT</span>
+                )}
+              </div>
+            </section>
+
+            <section className="space-y-1.5 border border-[#262632] bg-[#0a0a0c] p-3 text-[10px]">
+              <h4 className="text-[11px] font-semibold text-[#d8d4c8]">Region Snapshot</h4>
+              <div className="flex flex-wrap gap-x-3 gap-y-1 tabular-nums text-[#9896a3]">
+                <span>Plugin: <strong className={telemetry.region.enabled ? 'text-[#4fb477]' : 'text-[#9896a3]'}>{telemetry.region.enabled ? 'On' : 'Off'}</strong></span>
+                <span>Sector: <strong className="text-[#ecebe4]">{telemetry.region.activeSectorName} ({telemetry.region.activeSectorKey})</strong></span>
+                <span>Boat: <strong className="text-[#ecebe4]">{telemetry.region.boatName ?? 'None'}</strong></span>
+                <span>Cargo: <strong className="text-[#d6a754]">{telemetry.region.cargoUsed}/{telemetry.region.cargoCap}</strong></span>
+                <span>Away NPCs: <strong className="text-[#ecebe4]">{telemetry.region.outOfCityNpcs}</strong></span>
+                <span>Checkpoint: <strong className={telemetry.region.pendingCheckpoint ? 'text-[#d6a754]' : 'text-[#ecebe4]'}>{telemetry.region.pendingCheckpoint ? 'Pending' : 'Clear'}</strong></span>
+              </div>
+            </section>
+          </div>
 
           {/* World Counts */}
           <div className="flex flex-wrap gap-x-4 gap-y-1 border border-[#262632] bg-[#0a0a0c] px-3 py-2 text-[10px] tabular-nums text-[#9896a3]">

@@ -7,6 +7,14 @@
  *  - Interactive screen-space Color Grade presets (zero sprite-cache rebuild)
  */
 
+import type {
+  CityBiome,
+  ColorGradeBlendOp,
+  CustomColorGradeSpec,
+  GameSettings,
+  SavedColorGradePreset,
+} from './types';
+
 export type PixelColorGradePreset =
   | 'off'
   | 'clean'
@@ -15,8 +23,19 @@ export type PixelColorGradePreset =
   | 'emerald'
   | 'vintage';
 
+export const ALLOWED_GRADE_BLEND_OPS: readonly ColorGradeBlendOp[] = [
+  'soft-light',
+  'multiply',
+  'screen',
+  'overlay',
+  'color',
+  'source-over',
+];
+
+export const MAX_CUSTOM_GRADE_PRESETS = 24;
+
 export interface PixelColorGradeSpec {
-  id: PixelColorGradePreset;
+  id: PixelColorGradePreset | 'custom';
   label: string;
   /** Subtle multiplicative/overlay wash color at full strength */
   tintHex: string;
@@ -495,4 +514,527 @@ export function applyPixelColorGradeTransition(
     if (toPreset !== 'off') drawGradeSpecLayers(ctx, width, height, toSpec, s * t);
   }
   drawGradeVignette(ctx, width, height, blendedVig);
+}
+
+/* ============================================================================
+   CUSTOM COLOR GRADE EDITOR HELPERS (SANITIZE, RESOLVE, JSON IO, PREVIEW)
+   ============================================================================ */
+
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+export function isValidHexColor(val: unknown): val is string {
+  return typeof val === 'string' && HEX_COLOR_RE.test(val.trim());
+}
+
+function clamp01(n: unknown, fallback = 0): number {
+  const num = typeof n === 'number' ? n : Number(n);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(0, Math.min(1, num));
+}
+
+function sanitizeBlendOp(val: unknown, fallback: ColorGradeBlendOp): ColorGradeBlendOp {
+  return typeof val === 'string' && (ALLOWED_GRADE_BLEND_OPS as readonly string[]).includes(val)
+    ? (val as ColorGradeBlendOp)
+    : fallback;
+}
+
+export function presetToCustomSpec(preset: PixelColorGradePreset): CustomColorGradeSpec {
+  const p = PIXEL_COLOR_GRADE_PRESETS[preset] ?? PIXEL_COLOR_GRADE_PRESETS.clean;
+  return {
+    tintHex: isValidHexColor(p.tintHex) ? p.tintHex.toLowerCase() : '#e6f0ff',
+    tintAlpha: clamp01(p.tintAlpha, 0),
+    tintOp: sanitizeBlendOp(p.tintOp, 'soft-light'),
+    shadowHex: isValidHexColor(p.shadowHex) ? p.shadowHex!.toLowerCase() : '#0c1322',
+    shadowAlpha: clamp01(p.shadowAlpha ?? 0, 0),
+    shadowOp: sanitizeBlendOp(p.shadowOp, 'multiply'),
+    highlightHex: isValidHexColor(p.highlightHex) ? p.highlightHex!.toLowerCase() : '#fff9ea',
+    highlightAlpha: clamp01(p.highlightAlpha ?? 0, 0),
+    highlightOp: sanitizeBlendOp(p.highlightOp, 'screen'),
+    vignetteAlpha: clamp01(p.vignetteAlpha ?? 0, 0),
+  };
+}
+
+export function customSpecToGradeSpec(
+  custom: CustomColorGradeSpec,
+  label = 'Custom'
+): PixelColorGradeSpec {
+  return {
+    id: 'custom',
+    label,
+    tintHex: custom.tintHex,
+    tintAlpha: custom.tintAlpha,
+    tintOp: custom.tintOp,
+    shadowHex: custom.shadowHex,
+    shadowAlpha: custom.shadowAlpha,
+    shadowOp: custom.shadowOp,
+    highlightHex: custom.highlightHex,
+    highlightAlpha: custom.highlightAlpha,
+    highlightOp: custom.highlightOp,
+    vignetteAlpha: custom.vignetteAlpha,
+  };
+}
+
+export function sanitizeCustomGradeSpec(
+  raw: unknown,
+  fallback: CustomColorGradeSpec = presetToCustomSpec('clean')
+): CustomColorGradeSpec {
+  if (!raw || typeof raw !== 'object') return { ...fallback };
+  const obj = raw as Record<string, unknown>;
+  return {
+    tintHex: isValidHexColor(obj.tintHex) ? obj.tintHex.trim().toLowerCase() : fallback.tintHex,
+    tintAlpha: clamp01(obj.tintAlpha, fallback.tintAlpha),
+    tintOp: sanitizeBlendOp(obj.tintOp, fallback.tintOp),
+    shadowHex: isValidHexColor(obj.shadowHex) ? obj.shadowHex.trim().toLowerCase() : fallback.shadowHex,
+    shadowAlpha: clamp01(obj.shadowAlpha, fallback.shadowAlpha),
+    shadowOp: sanitizeBlendOp(obj.shadowOp, fallback.shadowOp),
+    highlightHex: isValidHexColor(obj.highlightHex)
+      ? obj.highlightHex.trim().toLowerCase()
+      : fallback.highlightHex,
+    highlightAlpha: clamp01(obj.highlightAlpha, fallback.highlightAlpha),
+    highlightOp: sanitizeBlendOp(obj.highlightOp, fallback.highlightOp),
+    vignetteAlpha: clamp01(obj.vignetteAlpha, fallback.vignetteAlpha),
+  };
+}
+
+export function isBuiltInGradePreset(id: unknown): id is PixelColorGradePreset {
+  return typeof id === 'string' && id in PIXEL_COLOR_GRADE_PRESETS;
+}
+
+export function gradeSpecSignature(spec: PixelColorGradeSpec): string {
+  return [
+    spec.id,
+    spec.tintHex,
+    spec.tintAlpha.toFixed(3),
+    spec.tintOp,
+    spec.shadowHex ?? '',
+    (spec.shadowAlpha ?? 0).toFixed(3),
+    spec.shadowOp ?? '',
+    spec.highlightHex ?? '',
+    (spec.highlightAlpha ?? 0).toFixed(3),
+    spec.highlightOp ?? '',
+    (spec.vignetteAlpha ?? 0).toFixed(3),
+  ].join('|');
+}
+
+export interface ResolvedColorGradeConfig {
+  spec: PixelColorGradeSpec;
+  strengthPct: number;
+  signature: string;
+  isCityOverride: boolean;
+  presetId: string;
+  isOff: boolean;
+  isCustom: boolean;
+}
+
+/**
+ * Resolves the effective grading configuration for a city:
+ *   1. Per-city override keyed by String(citySeed)
+ *   2. Global settings preset / custom spec
+ *   3. Deterministic biome-appropriate city default
+ */
+export function resolveEffectiveColorGradeConfig(
+  settings: Pick<
+    GameSettings,
+    | 'pixelColorGradePreset'
+    | 'pixelColorGradeStrength'
+    | 'pixelColorGradeCustomSpec'
+    | 'pixelColorGradePresets'
+    | 'pixelColorGradeCityOverrides'
+  >,
+  citySeed: number,
+  cityBiome?: CityBiome
+): ResolvedColorGradeConfig {
+  const cityKey = String(citySeed);
+  const override = settings.pixelColorGradeCityOverrides?.[cityKey];
+  const savedPresets = Array.isArray(settings.pixelColorGradePresets)
+    ? settings.pixelColorGradePresets
+    : [];
+
+  const resolveById = (
+    presetId: string | undefined,
+    customSpec: CustomColorGradeSpec | undefined,
+    isCityOverride: boolean,
+    strengthPct: number
+  ): ResolvedColorGradeConfig => {
+    if (!presetId || presetId === 'auto') {
+      const defId = pickDefaultCityColorGrade(citySeed, cityBiome);
+      const spec = PIXEL_COLOR_GRADE_PRESETS[defId];
+      return {
+        spec,
+        strengthPct,
+        signature: gradeSpecSignature(spec),
+        isCityOverride,
+        presetId: 'auto',
+        isOff: false,
+        isCustom: false,
+      };
+    }
+    if (presetId === 'off') {
+      const spec = PIXEL_COLOR_GRADE_PRESETS.off;
+      return {
+        spec,
+        strengthPct: 0,
+        signature: gradeSpecSignature(spec),
+        isCityOverride,
+        presetId: 'off',
+        isOff: true,
+        isCustom: false,
+      };
+    }
+    if (presetId === 'custom') {
+      const spec = customSpecToGradeSpec(sanitizeCustomGradeSpec(customSpec), 'Custom');
+      return {
+        spec,
+        strengthPct,
+        signature: gradeSpecSignature(spec),
+        isCityOverride,
+        presetId: 'custom',
+        isOff: false,
+        isCustom: true,
+      };
+    }
+    const saved = savedPresets.find((p) => p.id === presetId);
+    if (saved) {
+      const spec = customSpecToGradeSpec(sanitizeCustomGradeSpec(saved.spec), saved.name);
+      return {
+        spec,
+        strengthPct,
+        signature: gradeSpecSignature(spec),
+        isCityOverride,
+        presetId: saved.id,
+        isOff: false,
+        isCustom: true,
+      };
+    }
+    if (isBuiltInGradePreset(presetId)) {
+      const spec = PIXEL_COLOR_GRADE_PRESETS[presetId];
+      return {
+        spec,
+        strengthPct,
+        signature: gradeSpecSignature(spec),
+        isCityOverride,
+        presetId,
+        isOff: false,
+        isCustom: false,
+      };
+    }
+    const defId = pickDefaultCityColorGrade(citySeed, cityBiome);
+    const spec = PIXEL_COLOR_GRADE_PRESETS[defId];
+    return {
+      spec,
+      strengthPct,
+      signature: gradeSpecSignature(spec),
+      isCityOverride,
+      presetId: 'auto',
+      isOff: false,
+      isCustom: false,
+    };
+  };
+
+  const globalStrength = Math.max(0, Math.min(100, settings.pixelColorGradeStrength ?? 35));
+  if (override) {
+    const ovStrength =
+      override.strength !== undefined
+        ? Math.max(0, Math.min(100, override.strength))
+        : globalStrength;
+    return resolveById(
+      override.preset,
+      override.customSpec ?? settings.pixelColorGradeCustomSpec,
+      true,
+      ovStrength
+    );
+  }
+  return resolveById(
+    settings.pixelColorGradePreset,
+    settings.pixelColorGradeCustomSpec,
+    false,
+    globalStrength
+  );
+}
+
+export function applyPixelColorGradeSpec(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  spec: PixelColorGradeSpec,
+  strengthPct: number
+): void {
+  if (spec.id === 'off') return;
+  const s = Math.max(0, Math.min(100, strengthPct)) / 100;
+  if (s <= 0.005) return;
+  drawGradeSpecLayers(ctx, width, height, spec, s);
+  if (spec.vignetteAlpha && spec.vignetteAlpha > 0) {
+    drawGradeVignette(ctx, width, height, spec.vignetteAlpha * s);
+  }
+}
+
+export function blendGradeSpecs(
+  fromSpec: PixelColorGradeSpec,
+  toSpec: PixelColorGradeSpec,
+  rawT: number
+): PixelColorGradeSpec {
+  const t = Math.max(0, Math.min(1, rawT));
+  if (t <= 0) return fromSpec;
+  if (t >= 1) return toSpec;
+  const mixAlpha = (x = 0, y = 0) => x + (y - x) * t;
+  const mixColor = (hxA?: string, aA = 0, hxB?: string, aB = 0): string => {
+    if (!hxA && !hxB) return '#000000';
+    if (!hxA || aA <= 0) return hxB!;
+    if (!hxB || aB <= 0) return hxA;
+    return mixHex(hxA, hxB, t);
+  };
+  return {
+    id: t < 0.5 ? fromSpec.id : toSpec.id,
+    label: t < 0.5 ? fromSpec.label : toSpec.label,
+    tintHex: mixColor(fromSpec.tintHex, fromSpec.tintAlpha, toSpec.tintHex, toSpec.tintAlpha),
+    tintAlpha: mixAlpha(fromSpec.tintAlpha, toSpec.tintAlpha),
+    tintOp: t < 0.5 ? fromSpec.tintOp : toSpec.tintOp,
+    shadowHex: mixColor(fromSpec.shadowHex, fromSpec.shadowAlpha ?? 0, toSpec.shadowHex, toSpec.shadowAlpha ?? 0),
+    shadowAlpha: mixAlpha(fromSpec.shadowAlpha ?? 0, toSpec.shadowAlpha ?? 0),
+    shadowOp: (t < 0.5 ? fromSpec.shadowOp : toSpec.shadowOp) ?? 'multiply',
+    highlightHex: mixColor(fromSpec.highlightHex, fromSpec.highlightAlpha ?? 0, toSpec.highlightHex, toSpec.highlightAlpha ?? 0),
+    highlightAlpha: mixAlpha(fromSpec.highlightAlpha ?? 0, toSpec.highlightAlpha ?? 0),
+    highlightOp: (t < 0.5 ? fromSpec.highlightOp : toSpec.highlightOp) ?? 'screen',
+    vignetteAlpha: mixAlpha(fromSpec.vignetteAlpha ?? 0, toSpec.vignetteAlpha ?? 0),
+  };
+}
+
+export function applyPixelColorGradeSpecTransition(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  fromSpec: PixelColorGradeSpec,
+  toSpec: PixelColorGradeSpec,
+  rawT: number,
+  strengthPct: number
+): void {
+  const s = Math.max(0, Math.min(100, strengthPct)) / 100;
+  if (s <= 0.005) return;
+  const t = Math.max(0, Math.min(1, rawT));
+  if (rawT >= 0.999) {
+    applyPixelColorGradeSpec(ctx, width, height, toSpec, strengthPct);
+    return;
+  }
+  if (t <= 0.001) {
+    applyPixelColorGradeSpec(ctx, width, height, fromSpec, strengthPct);
+    return;
+  }
+  const vigA = fromSpec.vignetteAlpha ?? 0;
+  const vigB = toSpec.vignetteAlpha ?? 0;
+  const blendedVig = (vigA + (vigB - vigA) * t) * s;
+
+  if (fromSpec.tintOp === toSpec.tintOp && fromSpec.id !== 'off' && toSpec.id !== 'off') {
+    drawGradeSpecLayers(ctx, width, height, blendGradeSpecs(fromSpec, toSpec, t), s);
+  } else {
+    if (fromSpec.id !== 'off') drawGradeSpecLayers(ctx, width, height, fromSpec, s * (1 - t));
+    if (toSpec.id !== 'off') drawGradeSpecLayers(ctx, width, height, toSpec, s * t);
+  }
+  drawGradeVignette(ctx, width, height, blendedVig);
+}
+
+export function serializeColorGradeExport(payload: {
+  name?: string;
+  spec: CustomColorGradeSpec;
+  presets?: SavedColorGradePreset[];
+}): string {
+  const data =
+    payload.presets && payload.presets.length > 0
+      ? {
+          format: 'block-to-brick-color-grade-bundle-v1',
+          presets: payload.presets.map((p) => ({
+            id: p.id,
+            name: p.name,
+            spec: sanitizeCustomGradeSpec(p.spec),
+          })),
+        }
+      : {
+          format: 'block-to-brick-color-grade-v1',
+          name: (payload.name || 'Custom Grade').trim().slice(0, 32),
+          spec: sanitizeCustomGradeSpec(payload.spec),
+        };
+  return JSON.stringify(data, null, 2);
+}
+
+function validateSpecFields(obj: Record<string, unknown>): { ok: true; spec: CustomColorGradeSpec } | { ok: false; error: string } {
+  const recognizedKeys = [
+    'tintHex',
+    'shadowHex',
+    'highlightHex',
+    'tintAlpha',
+    'shadowAlpha',
+    'highlightAlpha',
+    'vignetteAlpha',
+    'tintOp',
+    'shadowOp',
+    'highlightOp',
+  ];
+  if (!recognizedKeys.some((k) => k in obj)) {
+    return { ok: false, error: 'JSON object does not contain any color grade fields.' };
+  }
+  const requiredHex = ['tintHex', 'shadowHex', 'highlightHex'] as const;
+  for (const key of requiredHex) {
+    if (obj[key] !== undefined && !isValidHexColor(obj[key])) {
+      return { ok: false, error: `Invalid hex color for "${key}" (expected #RRGGBB).` };
+    }
+  }
+  const requiredAlpha = ['tintAlpha', 'shadowAlpha', 'highlightAlpha', 'vignetteAlpha'] as const;
+  for (const key of requiredAlpha) {
+    if (obj[key] !== undefined) {
+      const num = Number(obj[key]);
+      if (!Number.isFinite(num) || num < 0 || num > 1) {
+        return { ok: false, error: `Value for "${key}" must be a number between 0 and 1.` };
+      }
+    }
+  }
+  const opKeys = ['tintOp', 'shadowOp', 'highlightOp'] as const;
+  for (const key of opKeys) {
+    if (obj[key] !== undefined && (typeof obj[key] !== 'string' || !(ALLOWED_GRADE_BLEND_OPS as readonly string[]).includes(obj[key] as string))) {
+      return { ok: false, error: `Invalid blend mode for "${key}".` };
+    }
+  }
+  return { ok: true, spec: sanitizeCustomGradeSpec(obj) };
+}
+
+export function parseColorGradeImport(rawJson: string):
+  | { ok: true; kind: 'single'; name: string; spec: CustomColorGradeSpec }
+  | { ok: true; kind: 'bundle'; presets: SavedColorGradePreset[] }
+  | { ok: false; error: string } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return { ok: false, error: 'Malformed JSON — check commas, quotes, and braces.' };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, error: 'Expected a JSON object describing a color grade or preset bundle.' };
+  }
+  const obj = parsed as Record<string, unknown>;
+
+  if (Array.isArray(obj.presets)) {
+    const out: SavedColorGradePreset[] = [];
+    for (let i = 0; i < Math.min(obj.presets.length, MAX_CUSTOM_GRADE_PRESETS); i++) {
+      const item = obj.presets[i];
+      if (!item || typeof item !== 'object') {
+        return { ok: false, error: `Preset entry #${i + 1} is not an object.` };
+      }
+      const rec = item as Record<string, unknown>;
+      const specObj = (rec.spec && typeof rec.spec === 'object' ? rec.spec : rec) as Record<string, unknown>;
+      const v = validateSpecFields(specObj);
+      if (!v.ok) return { ok: false, error: `Preset #${i + 1}: ${v.error}` };
+      const name = typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim().slice(0, 32) : `Imported ${i + 1}`;
+      const id =
+        typeof rec.id === 'string' && rec.id.trim().startsWith('cg_')
+          ? rec.id.trim().slice(0, 48)
+          : `cg_imp_${Date.now()}_${i}`;
+      out.push({ id, name, spec: v.spec });
+    }
+    if (out.length === 0) {
+      return { ok: false, error: 'Bundle contains zero presets.' };
+    }
+    return { ok: true, kind: 'bundle', presets: out };
+  }
+
+  const target = (obj.spec && typeof obj.spec === 'object' ? obj.spec : obj) as Record<string, unknown>;
+  const v = validateSpecFields(target);
+  if (!v.ok) return { ok: false, error: v.error };
+  const name = typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim().slice(0, 32) : 'Imported Grade';
+  return { ok: true, kind: 'single', name, spec: v.spec };
+}
+
+/**
+ * Draws a crisp miniature pixel-city skyline/block preview inside Settings
+ * and applies the exact same post-blit color grade pass as the main map.
+ */
+export function drawColorGradePreviewScene(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  timeOfDay: 'day' | 'dusk' | 'night',
+  spec: PixelColorGradeSpec,
+  strengthPct: number,
+  splitBeforeAfter: boolean
+): void {
+  const skyBands =
+    timeOfDay === 'day'
+      ? ['#2a5f94', '#4d8ec9', '#8cc2e8', '#c8e3f5']
+      : timeOfDay === 'dusk'
+        ? ['#201134', '#5c2450', '#b24b44', '#ee9c56']
+        : ['#070a18', '#0e142e', '#172045', '#252b54'];
+
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+  const bh = Math.ceil(height / skyBands.length);
+  skyBands.forEach((col, i) => {
+    ctx.fillStyle = col;
+    ctx.fillRect(0, i * bh, width, bh + 1);
+  });
+
+  // Pixel sun / moon
+  ctx.fillStyle = timeOfDay === 'day' ? '#fff3b0' : timeOfDay === 'dusk' ? '#ffd580' : '#e4ebfc';
+  ctx.fillRect(Math.round(width * 0.78), Math.round(height * 0.14), 16, 16);
+
+  // Far & near skyline silhouettes + warm/cool windows
+  const blocks = [
+    { x: 0.02, w: 0.11, h: 0.56, c: '#232c3d' },
+    { x: 0.12, w: 0.1, h: 0.72, c: '#1b2230' },
+    { x: 0.23, w: 0.13, h: 0.48, c: '#283142' },
+    { x: 0.37, w: 0.1, h: 0.82, c: '#161b26' },
+    { x: 0.48, w: 0.14, h: 0.58, c: '#252d3c' },
+    { x: 0.63, w: 0.11, h: 0.68, c: '#1a202c' },
+    { x: 0.75, w: 0.13, h: 0.45, c: '#2c3342' },
+    { x: 0.88, w: 0.11, h: 0.64, c: '#1c2330' },
+  ];
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    const bx = Math.round(b.x * width);
+    const bw = Math.round(b.w * width);
+    const rectH = Math.round(b.h * height * 0.78);
+    const by = Math.round(height * 0.82) - rectH;
+    ctx.fillStyle = timeOfDay === 'day' ? '#3d4c63' : b.c;
+    ctx.fillRect(bx, by, bw, rectH);
+    const litColor = timeOfDay === 'day' ? '#c8e4ff' : i % 2 === 0 ? '#ffd078' : '#7ec8f5';
+    ctx.fillStyle = litColor;
+    for (let wy = by + 6; wy < Math.round(height * 0.78); wy += 9) {
+      for (let wx = bx + 5; wx < bx + bw - 6; wx += 9) {
+        if ((wx + wy + i) % 3 !== 0) {
+          ctx.fillRect(wx, wy, 4, 5);
+        }
+      }
+    }
+  }
+
+  // Street strip, crosswalk, water edge & passing pixel car
+  const roadY = Math.round(height * 0.82);
+  ctx.fillStyle = timeOfDay === 'day' ? '#343844' : '#181922';
+  ctx.fillRect(0, roadY, width, height - roadY);
+  ctx.fillStyle = '#4fb477';
+  ctx.fillRect(0, roadY - 4, Math.round(width * 0.35), 4);
+  ctx.fillStyle = '#c8963e';
+  ctx.fillRect(Math.round(width * 0.35), roadY - 4, Math.round(width * 0.32), 4);
+  ctx.fillStyle = '#4a7ba7';
+  ctx.fillRect(Math.round(width * 0.67), roadY - 4, width, 4);
+  ctx.fillStyle = '#d8d4c8';
+  for (let dx = 12; dx < width; dx += 28) {
+    ctx.fillRect(dx, roadY + Math.round((height - roadY) * 0.45), 14, 2);
+  }
+  ctx.fillStyle = '#c94c38';
+  ctx.fillRect(Math.round(width * 0.28), roadY + 4, 14, 6);
+  ctx.fillStyle = '#ffeeb0';
+  ctx.fillRect(Math.round(width * 0.28) + 14, roadY + 5, 4, 4);
+
+  // Apply grade either across full preview or right half when Before/After split is active
+  if (splitBeforeAfter) {
+    const mid = Math.round(width / 2);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(mid, 0, width - mid, height);
+    ctx.clip();
+    applyPixelColorGradeSpec(ctx, width, height, spec, strengthPct);
+    ctx.restore();
+    ctx.fillStyle = '#ecebe4';
+    ctx.fillRect(mid, 0, 1, height);
+  } else {
+    applyPixelColorGradeSpec(ctx, width, height, spec, strengthPct);
+  }
+  ctx.restore();
 }

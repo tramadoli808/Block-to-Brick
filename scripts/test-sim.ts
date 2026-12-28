@@ -63,10 +63,33 @@ import {
 } from '../src/game/gangPolitics';
 import {
   BIOME_COLOR_GRADE_POOLS,
+  blendGradeSpecs,
   blendPixelColorGradeSpecs,
+  parseColorGradeImport,
   pickDefaultCityColorGrade,
+  presetToCustomSpec,
   resolveEffectiveColorGrade,
+  resolveEffectiveColorGradeConfig,
+  sanitizeCustomGradeSpec,
+  serializeColorGradeExport,
 } from '../src/game/pixelCityFx';
+import {
+  DEV_CATACLYSM_EVENTS,
+  computeDevTelemetry,
+  devAddCargo,
+  devClearCargo,
+  devClearCheckpoint,
+  devClearExtinction,
+  devClearNpcTravel,
+  devGrantBoat,
+  devMoveNpcCity,
+  devResetCataclysmCooldown,
+  devSellBoat,
+  devSpawnCataclysmEvent,
+  devSwitchBoat,
+  devToggleRegionPlugin,
+  devTravelToSector,
+} from '../src/game/devtools';
 import {
   ALL_BUILDING_MATERIAL_IDS,
   resolveBuildingMaterial,
@@ -3954,6 +3977,192 @@ test('39. Ultra-rare cataclysms plugin, EMP lockouts, drama events & asteroid ex
   // Same-timeline & Heir restart helpers must clear worldExtinct flag
   const freshSame = sameTimelineNewRun(s);
   assert.equal(freshSame.player.worldExtinct, false, 'sameTimelineNewRun must reset worldExtinct to false');
+});
+
+// 40. Color Grade Editor engine & full Cataclysm/Region/NPC DevTools wiring
+test('color grade editor specs/export/override priority and devtools cataclysm/region/npc helpers', () => {
+  // 1) sanitizeCustomGradeSpec clamps & fixes invalid hex/blend ops
+  const sanitized = sanitizeCustomGradeSpec({
+    tintHex: 'not-a-hex',
+    tintAlpha: 5,
+    tintOp: 'invalid-op' as 'overlay',
+    shadowHex: '#102030',
+    shadowAlpha: -1,
+    highlightHex: '#fff',
+    highlightAlpha: 0.4,
+    vignetteAlpha: 2,
+  });
+  assert.equal(sanitized.tintHex.startsWith('#'), true, 'Invalid tint hex must fall back cleanly');
+  assert.equal(sanitized.tintAlpha, 1, 'Tint alpha must clamp to 1');
+  assert.equal(sanitized.shadowAlpha, 0, 'Negative shadow alpha must clamp to 0');
+  assert.equal(sanitized.vignetteAlpha, 1, 'Vignette alpha must clamp to 1');
+
+  // 2) blendGradeSpecs interpolates cleanly
+  const fromSpec = presetToCustomSpec('warm_dusk');
+  const toSpec = presetToCustomSpec('cold_noir');
+  const mid = blendGradeSpecs(
+    { id: 'warm_dusk', label: 'Warm Dusk', ...fromSpec },
+    { id: 'cold_noir', label: 'Cold Noir', ...toSpec },
+    0.5
+  );
+  assert.ok((mid.vignetteAlpha ?? 0) >= 0 && (mid.vignetteAlpha ?? 0) <= 1);
+
+  // 3) resolveEffectiveColorGradeConfig priority: per-city override > global custom/preset > biome default
+  const sBase = createNewGameState(123456);
+  const cityKey = String(sBase.city.seed);
+  const autoRes = resolveEffectiveColorGradeConfig(
+    { ...sBase.settings, pixelColorGradePreset: 'auto', pixelColorGradeStrength: 50 },
+    sBase.city.seed,
+    sBase.city.biome
+  );
+  assert.equal(autoRes.isCityOverride, false);
+  assert.equal(autoRes.isCustom, false);
+
+  const globalCustom = presetToCustomSpec('emerald');
+  const globalRes = resolveEffectiveColorGradeConfig(
+    {
+      ...sBase.settings,
+      pixelColorGradePreset: 'custom',
+      pixelColorGradeCustomSpec: globalCustom,
+      pixelColorGradeStrength: 60,
+    },
+    sBase.city.seed,
+    sBase.city.biome
+  );
+  assert.equal(globalRes.isCityOverride, false);
+  assert.equal(globalRes.isCustom, true);
+  assert.equal(globalRes.strengthPct, 60);
+
+  const cityOverrideSpec = presetToCustomSpec('vintage');
+  const overrideRes = resolveEffectiveColorGradeConfig(
+    {
+      ...sBase.settings,
+      pixelColorGradePreset: 'custom',
+      pixelColorGradeCustomSpec: globalCustom,
+      pixelColorGradeStrength: 60,
+      pixelColorGradeCityOverrides: {
+        [cityKey]: { preset: 'custom', customSpec: cityOverrideSpec, strength: 85 },
+      },
+    },
+    sBase.city.seed,
+    sBase.city.biome
+  );
+  assert.equal(overrideRes.isCityOverride, true);
+  assert.equal(overrideRes.strengthPct, 85);
+  assert.equal(overrideRes.spec.tintHex.toLowerCase(), cityOverrideSpec.tintHex.toLowerCase());
+
+  // 4) JSON export/import roundtrip (single preset + bundle + bad payload rejection)
+  const singleJson = serializeColorGradeExport({
+    name: 'Sunset Dust',
+    spec: cityOverrideSpec,
+  });
+  const parsedSingle = parseColorGradeImport(singleJson);
+  assert.equal(parsedSingle.ok, true);
+  if (parsedSingle.ok && parsedSingle.kind === 'single') {
+    assert.equal(parsedSingle.name, 'Sunset Dust');
+    assert.equal(parsedSingle.spec.tintHex.toLowerCase(), cityOverrideSpec.tintHex.toLowerCase());
+  } else {
+    assert.fail('Expected single preset import payload');
+  }
+
+  const bundleJson = serializeColorGradeExport({
+    spec: fromSpec,
+    presets: [
+      { id: 'p1', name: 'One', spec: fromSpec },
+      { id: 'p2', name: 'Two', spec: toSpec },
+    ],
+  });
+  const parsedBundle = parseColorGradeImport(bundleJson);
+  assert.equal(parsedBundle.ok, true);
+  if (parsedBundle.ok && parsedBundle.kind === 'bundle') {
+    assert.equal(parsedBundle.presets.length, 2);
+  } else {
+    assert.fail('Expected bundle preset import payload');
+  }
+
+  assert.equal(parseColorGradeImport('{not valid json').ok, false, 'Malformed JSON must fail');
+  assert.equal(parseColorGradeImport('{"hello":"world"}').ok, false, 'Unknown schema must fail');
+
+  // 5) DevTools cataclysm lifecycle & all 5 event spawners
+  let d = createNewGameState(555777);
+  d.city.lastCataclysmTurn = d.turn;
+  d.player.worldExtinct = true;
+  d.player.dead = true;
+  d.player.hp = 0;
+
+  d = devResetCataclysmCooldown(d);
+  assert.equal(d.city.lastCataclysmTurn, undefined, 'Reset cooldown must clear lastCataclysmTurn');
+  d = devClearExtinction(d);
+  assert.equal(d.player.worldExtinct, false, 'Clear extinction must reset worldExtinct');
+  assert.equal(d.player.dead, false, 'Clear extinction must revive player');
+  assert.ok(d.player.hp >= 1);
+
+  for (const meta of DEV_CATACLYSM_EVENTS) {
+    const sp = devSpawnCataclysmEvent(d, meta.templateId);
+    assert.equal(sp.state.pendingEvent?.templateId, meta.templateId, `Must spawn ${meta.templateId}`);
+  }
+
+  // 6) DevTools Region, Boats, Cargo, Checkpoint & NPC mobility
+  assert.equal(computeDevTelemetry(d).region.enabled, false);
+  d = devToggleRegionPlugin(d, true);
+  assert.equal(computeDevTelemetry(d).region.enabled, true);
+
+  const region = d.region!;
+  const landKey = (Object.keys(region.sectors) as Array<keyof typeof region.sectors>).find(
+    (k) => k !== region.activeSectorKey && region.sectors[k].kind !== 'lake' && region.sectors[k].kind !== 'ocean'
+  )!;
+  assert.ok(landKey, 'Expected at least one neighboring land sector');
+
+  const chkRes = devTravelToSector(d, landKey, true);
+  assert.equal(chkRes.ok, true);
+  assert.ok(chkRes.state.pendingCheckpoint, 'Force checkpoint must create pendingCheckpoint');
+  const clearedChk = devClearCheckpoint(chkRes.state);
+  assert.equal(clearedChk.pendingCheckpoint, null, 'Clear checkpoint must clear pendingCheckpoint');
+
+  const jumpRes = devTravelToSector(clearedChk, landKey, false);
+  assert.equal(jumpRes.ok, true);
+  assert.equal(jumpRes.state.region?.activeSectorKey, landKey, 'Jump must switch active sector');
+  d = jumpRes.state;
+
+  const boat1 = devGrantBoat(d, 'jon_boat');
+  assert.equal(boat1.ok, true);
+  const boat2 = devGrantBoat(boat1.state, 'cig_speedboat');
+  assert.equal(boat2.ok, true);
+  assert.equal(boat2.state.player.boats?.length, 2);
+  const switched = devSwitchBoat(boat2.state, boat2.state.player.boats![0].id);
+  assert.equal(switched.player.activeBoatId, boat2.state.player.boats![0].id);
+  const sold = devSellBoat(switched, switched.player.boats![0].id);
+  assert.equal(sold.ok, true);
+  assert.equal(sold.state.player.boats?.length, 1);
+  d = sold.state;
+
+  const added = devAddCargo(d, 'cigars', 3);
+  assert.equal(added.ok, true);
+  assert.equal(added.state.player.cargoManifest?.cigars?.qty, 3);
+  const telCargo = computeDevTelemetry(added.state);
+  assert.ok(telCargo.region.cargoUsed >= 3);
+  d = devClearCargo(added.state);
+  assert.equal(computeDevTelemetry(d).region.cargoUsed, 0);
+
+  const dRegion = d.region!;
+  const npc = d.npcs.find((n) => n.alive && !n.inPrison)!;
+  const moved = devMoveNpcCity(d, npc.id, landKey, true);
+  assert.equal(moved.ok, true);
+  assert.equal(moved.state.npcs.find((n) => n.id === npc.id)?.sectorKey, landKey);
+  const altKey = (Object.keys(dRegion.sectors) as Array<keyof typeof dRegion.sectors>).find(
+    (k) => k !== landKey && dRegion.sectors[k].kind !== 'lake' && dRegion.sectors[k].kind !== 'ocean'
+  )!;
+  const visited = devMoveNpcCity(moved.state, npc.id, altKey, false);
+  assert.equal(visited.ok, true);
+  assert.equal(visited.state.npcs.find((n) => n.id === npc.id)?.travelState?.kind, 'visiting');
+  const clearedTravel = devClearNpcTravel(visited.state, npc.id);
+  assert.equal(clearedTravel.ok, true);
+  assert.equal(clearedTravel.state.npcs.find((n) => n.id === npc.id)?.travelState, null);
+
+  const finalTel = computeDevTelemetry(clearedTravel.state);
+  assert.equal(typeof finalTel.cataclysms.turnGateMet, 'boolean');
+  assert.equal(typeof finalTel.cataclysms.cooldownTurnsLeft, 'number');
+  assert.equal(finalTel.region.activeSectorKey, landKey);
 });
 
 console.log('\nAll simulation tests passed!');

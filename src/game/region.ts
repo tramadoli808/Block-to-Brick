@@ -1550,7 +1550,7 @@ function findArrivalTile(tiles: Tile[], fromKey: RegionSectorKey, toKey: RegionS
   return getTileAt(tiles, mid, mid, gridSize) ?? tiles[0];
 }
 
-function finalizeSectorArrival(
+export function finalizeSectorArrival(
   next: GameState,
   fromKey: RegionSectorKey,
   targetKey: RegionSectorKey,
@@ -1559,7 +1559,7 @@ function finalizeSectorArrival(
   extraNote: string,
   checkpointTriggered: boolean,
   rng: () => number,
-  npcFactory: SectorNpcFactory
+  npcFactory: SectorNpcFactory = fallbackCreateLocalNpc
 ): TravelResult {
   const region = ensureRegionState(next);
   const leaving = { ...region.sectors[fromKey] };

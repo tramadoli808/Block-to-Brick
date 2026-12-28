@@ -5,11 +5,11 @@ import { getTile } from '../game/cityGenerator';
 import { GRID_SIZE } from '../game/data';
 import { drawPixelSkybox, drawTimeOfDayTint } from '../game/pixelSkybox';
 import {
-  applyPixelColorGradeTransition,
+  applyPixelColorGradeSpecTransition,
   computeGroundTileDrawRect,
   drawSkewedGroundShadow,
-  resolveEffectiveColorGrade,
-  type PixelColorGradePreset,
+  resolveEffectiveColorGradeConfig,
+  type PixelColorGradeSpec,
 } from '../game/pixelCityFx';
 import {
   PIXEL_BRIDGE_EXTRA_H,
@@ -221,13 +221,15 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const gradeTransitionRef = useRef<{
-    fromPreset: PixelColorGradePreset;
-    toPreset: PixelColorGradePreset;
+    fromSpec: PixelColorGradeSpec | null;
+    toSpec: PixelColorGradeSpec | null;
+    toSig: string;
     startedAt: number;
     initialized: boolean;
   }>({
-    fromPreset: 'off',
-    toPreset: 'off',
+    fromSpec: null,
+    toSpec: null,
+    toSig: '',
     startedAt: 0,
     initialized: false,
   });
@@ -609,12 +611,10 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
       const pixelOn = Boolean(settings.pixelArtRoads);
       const pixelLightingAo = pixelOn && settings.pixelLightingAo !== false;
       const pixelWindowGlow = pixelOn && settings.pixelWindowGlow !== false;
-      const pixelColorGradePreset = pixelOn
-        ? resolveEffectiveColorGrade(settings.pixelColorGradePreset, citySeed, cityBiome)
-        : 'off';
-      const pixelColorGradeStrength = pixelOn
-        ? Math.max(0, Math.min(100, settings.pixelColorGradeStrength ?? 35))
-        : 0;
+      const gradeConfig = pixelOn
+        ? resolveEffectiveColorGradeConfig(settings, citySeed, cityBiome)
+        : null;
+      const pixelColorGradeStrength = gradeConfig ? gradeConfig.strengthPct : 0;
       const isGridOut = crisisKind === 'blackout' || crisisKind === 'solar_emp';
       const isLitTime = !isGridOut && (timeOfDay === 'dusk' || timeOfDay === 'night');
 
@@ -2340,29 +2340,34 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
       drawTimeOfDayTint(ctx, rect.width, rect.height, timeOfDay, crisisKind);
 
       // Interactive Beta Pixel City post-blit Color Grade pass (grades both ghosts & active city uniformly, 0 cache rebuilds)
-      if (pixelOn && pixelColorGradeStrength > 0) {
+      if (pixelOn && gradeConfig && pixelColorGradeStrength > 0) {
         const gt = gradeTransitionRef.current;
-        if (!gt.initialized || prefersReducedMotion) {
-          gt.fromPreset = pixelColorGradePreset;
-          gt.toPreset = pixelColorGradePreset;
+        const instantEdit = gradeConfig.isCustom || prefersReducedMotion;
+        if (!gt.initialized || !gt.toSpec || instantEdit) {
+          gt.fromSpec = gradeConfig.spec;
+          gt.toSpec = gradeConfig.spec;
+          gt.toSig = gradeConfig.signature;
           gt.startedAt = now;
           gt.initialized = true;
-        } else if (gt.toPreset !== pixelColorGradePreset) {
-          gt.fromPreset = gt.toPreset;
-          gt.toPreset = pixelColorGradePreset;
+        } else if (gt.toSig !== gradeConfig.signature) {
+          gt.fromSpec = gt.toSpec;
+          gt.toSpec = gradeConfig.spec;
+          gt.toSig = gradeConfig.signature;
           gt.startedAt = now;
         }
         const durationMs = 650;
-        const rawProgress = gt.fromPreset === gt.toPreset ? 1 : Math.min(1, Math.max(0, (now - gt.startedAt) / durationMs));
-        // Cubic ease-out for crisp, gentle settle
+        const rawProgress =
+          !gt.fromSpec || gt.fromSpec === gt.toSpec
+            ? 1
+            : Math.min(1, Math.max(0, (now - gt.startedAt) / durationMs));
         const easedProgress = 1 - Math.pow(1 - rawProgress, 3);
-        if (gt.toPreset !== 'off' || rawProgress < 1) {
-          applyPixelColorGradeTransition(
+        if ((gt.toSpec && gt.toSpec.id !== 'off') || rawProgress < 1) {
+          applyPixelColorGradeSpecTransition(
             ctx,
             rect.width,
             rect.height,
-            gt.fromPreset,
-            gt.toPreset,
+            gt.fromSpec ?? gt.toSpec!,
+            gt.toSpec!,
             easedProgress,
             pixelColorGradeStrength
           );

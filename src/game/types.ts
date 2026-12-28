@@ -1118,14 +1118,50 @@ export interface GameSettings {
   pixelArtRoads?: boolean;
   pixelLightingAo?: boolean;
   pixelWindowGlow?: boolean;
-  pixelColorGradePreset?: 'auto' | 'off' | 'clean' | 'warm_dusk' | 'cold_noir' | 'emerald' | 'vintage';
+  pixelColorGradePreset?: 'auto' | 'off' | 'clean' | 'warm_dusk' | 'cold_noir' | 'emerald' | 'vintage' | 'custom' | string;
   pixelColorGradeStrength?: number;
+  pixelColorGradeCustomSpec?: CustomColorGradeSpec;
+  pixelColorGradePresets?: SavedColorGradePreset[];
+  pixelColorGradeCityOverrides?: Record<string, CityColorGradeOverride>;
   muted: boolean;
   ambientEnabled?: boolean;
   ambientVolume?: number;
   crisisFrequency?: CrisisFrequencySetting;
   enabledPlugins: Record<string, boolean>;
   radio?: RadioSettings;
+}
+
+export type ColorGradeBlendOp =
+  | 'soft-light'
+  | 'multiply'
+  | 'screen'
+  | 'overlay'
+  | 'color'
+  | 'source-over';
+
+export interface CustomColorGradeSpec {
+  tintHex: string;
+  tintAlpha: number;
+  tintOp: ColorGradeBlendOp;
+  shadowHex: string;
+  shadowAlpha: number;
+  shadowOp: ColorGradeBlendOp;
+  highlightHex: string;
+  highlightAlpha: number;
+  highlightOp: ColorGradeBlendOp;
+  vignetteAlpha: number;
+}
+
+export interface SavedColorGradePreset {
+  id: string;
+  name: string;
+  spec: CustomColorGradeSpec;
+}
+
+export interface CityColorGradeOverride {
+  preset: 'auto' | 'off' | 'clean' | 'warm_dusk' | 'cold_noir' | 'emerald' | 'vintage' | 'custom' | string;
+  strength?: number;
+  customSpec?: CustomColorGradeSpec;
 }
 
 export interface CityMeta {

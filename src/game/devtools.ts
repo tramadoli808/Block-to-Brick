@@ -1,20 +1,43 @@
 import { defaultBodyState, generateStreetEncounter } from './bodyAndEncounters';
+import { isCataclysmsEnabled } from './cityCrises';
 import { JOBS, ZONE_LIVING_COST } from './data';
 import { advanceTurnState, createNpc } from './engine';
 import { getPairTreaty, setPairTreaty } from './gangPolitics';
 import { recordDeath } from './legacy';
 import { killNpc } from './mortality';
 import { createPrisonState, finalizePrisonRelease } from './prisonAndCourt';
+import {
+  REGION_BOAT_CATALOG,
+  REGION_COMMODITIES,
+  REGION_PLUGIN_ID,
+  ensureRegionState,
+  finalizeSectorArrival,
+  getActiveBoat,
+  getActiveSectorKey,
+  getNpcSectorKey,
+  getPlayerCargoCapacity,
+  getPlayerCargoUsed,
+  getSectorDisplayName,
+  isRegionActive,
+  isWaterSector,
+  moveNpcToSector,
+  sellBoat,
+  setActiveBoat,
+} from './region';
 import { clamp, cloneGameState, createRng, uid } from './utils';
 import { getGangTreatyStatus, rollAutoProgressionEvent } from './worldDrama';
 import type {
+  BoatRecord,
   CanonicalTreatyStatus,
   GameState,
   GangId,
   MuscleGroup,
   PendingAmbush,
+  PendingEvent,
   PendingTrial,
   PoiType,
+  RegionCommodityId,
+  RegionSectorKey,
   SkillKey,
   StreetEncounter,
   Tile,
@@ -590,6 +613,309 @@ export function devValidateAndParseState(rawJson: string): { ok: true; state: Ga
 }
 
 /* ============================================================================
+   CATACLYSM LIFECYCLE & STORY EVENT SPAWNERS
+   ============================================================================ */
+
+export type DevCataclysmEventTemplateId =
+  | 'crisis_tsunami_levee'
+  | 'crisis_zombie_bitten'
+  | 'crisis_quake_collapse'
+  | 'crisis_emp_faraday'
+  | 'crisis_asteroid_final';
+
+export interface DevCataclysmEventMeta {
+  templateId: DevCataclysmEventTemplateId;
+  label: string;
+  crisisLabel: string;
+}
+
+export const DEV_CATACLYSM_EVENTS: DevCataclysmEventMeta[] = [
+  { templateId: 'crisis_tsunami_levee', label: 'Harbor Seawall Breach', crisisLabel: 'Tsunami' },
+  { templateId: 'crisis_zombie_bitten', label: 'Biting Pack Cornered Your Block', crisisLabel: 'Zombies' },
+  { templateId: 'crisis_quake_collapse', label: 'Collapsed Pawnshop Aftershock', crisisLabel: 'Quake' },
+  { templateId: 'crisis_emp_faraday', label: 'Faraday Basement Exchange', crisisLabel: 'Solar EMP' },
+  { templateId: 'crisis_asteroid_final', label: 'Skyfire Vigil Under the Comet', crisisLabel: 'Asteroid' },
+];
+
+export function devResetCataclysmCooldown(prev: GameState): GameState {
+  const next = cloneGameState(prev);
+  delete next.city.lastCataclysmTurn;
+  return next;
+}
+
+export function devClearExtinction(prev: GameState): GameState {
+  const next = cloneGameState(prev);
+  next.player.worldExtinct = false;
+  next.player.dead = false;
+  next.player.hp = Math.max(1, next.player.maxHp);
+  next.player.causeOfDeath = '';
+  return next;
+}
+
+export function devSpawnCataclysmEvent(
+  prev: GameState,
+  templateId: DevCataclysmEventTemplateId
+): { state: GameState; msg: string } {
+  const next = cloneGameState(prev);
+  const tile =
+    next.tiles.find((t) => t.col === next.player.tileCol && t.row === next.player.tileRow) ??
+    next.tiles[0];
+  const tileLabel = tile?.label ?? next.city.name;
+
+  const events: Record<DevCataclysmEventTemplateId, PendingEvent> = {
+    crisis_tsunami_levee: {
+      id: `crisis_tsunami_${next.turn}_${uid('ev')}`,
+      templateId: 'crisis_tsunami_levee',
+      title: 'Harbor Seawall Breach',
+      location: tileLabel,
+      category: 'news',
+      body: 'Brackish harbor swell tore past timber bulkheads, surging thigh-deep around storefronts and bobbing shipping containers.',
+      quote: 'Hold that sandbag line or the whole lower block washes out!',
+      speakerName: 'Dock Foreman',
+      choices: [
+        { id: 'sandbag_levee', label: 'Stack Sandbags Along Lower Wall', preview: '+16 karma · +12 clout · -10 chaos', risk: 'low' },
+        { id: 'dive_crates', label: 'Hook Sealed Cargo From Current', preview: '+$210 · flood hit risk', risk: 'high' },
+        { id: 'haul_elders', label: 'Lift Neighbors Onto High Stoops', preview: '+18 karma · +8 clout', risk: 'low' },
+      ],
+    },
+    crisis_zombie_bitten: {
+      id: `crisis_zombie_${next.turn}_${uid('ev')}`,
+      templateId: 'crisis_zombie_bitten',
+      title: 'Biting Pack Cornered Your Block',
+      location: tileLabel,
+      category: 'conflict',
+      body: 'Pale sprinters spilled out of the side alley banging on rolled shutters while trapped neighbors waved from second-floor blinds.',
+      quote: 'Do NOT step outside empty-handed—they move twice as fast in the dark!',
+      speakerName: 'Rooftop Lookout',
+      choices: [
+        { id: 'clear_lane', label: 'Sweep Corridor With Carry Iron', preview: '+$145 · +20 clout · armed bonus', risk: 'med' },
+        { id: 'barricade_clinic', label: 'Bolt Steel Gate & Grab Meds', preview: '+16 karma · +14 hp', risk: 'low' },
+        { id: 'roof_sprint', label: 'Cut Across Gravel Roofs', preview: '-6 stress · risk without gun', risk: 'med' },
+      ],
+    },
+    crisis_quake_collapse: {
+      id: `crisis_quake_${next.turn}_${uid('ev')}`,
+      templateId: 'crisis_quake_collapse',
+      title: 'Collapsed Pawnshop Aftershock',
+      location: tileLabel,
+      category: 'news',
+      body: 'A 6.4 jolt split concrete lintels over Goldline Pawn—exposing a sprung vault door while a clerk yells beneath fallen shelving.',
+      quote: 'Dust is pouring out the rafters—grab the jack or grab the cash!',
+      speakerName: 'Street Paramedic',
+      choices: [
+        { id: 'pry_vault', label: 'Pry Jammed Vault Latch Open', preview: '+$240 · +14 clout · aftershock risk', risk: 'high' },
+        { id: 'dig_clerk', label: 'Heave Shelving Off Clerk', preview: '+18 karma · +10 clout · -10 chaos', risk: 'low' },
+        { id: 'brace_beam', label: 'Shore Door Frame & Step Clear', preview: '+6 biz · safe', risk: 'low' },
+      ],
+    },
+    crisis_emp_faraday: {
+      id: `crisis_emp_${next.turn}_${uid('ev')}`,
+      templateId: 'crisis_emp_faraday',
+      title: 'Faraday Basement Exchange',
+      location: tileLabel,
+      category: 'money',
+      body: 'Every digital register and ATM on the avenue is dead black, but an old mechanic down in a copper-lined basement is running cash swaps on hand-crank power.',
+      quote: 'Chips fried to dust upstairs—paper bills and analog radios own tonight.',
+      speakerName: 'Grid Mechanic',
+      choices: [
+        { id: 'cash_swap', label: 'Broker Cash & Generator Parts', preview: '+$185 · +6 business', risk: 'low' },
+        { id: 'burn_radios', label: 'Move Analog Walkies to Crews', preview: '+16 clout · +10 tech · +8 heat', risk: 'med' },
+        { id: 'share_cells', label: 'Pass Spare Batteries to Elders', preview: '+14 karma · -8 stress', risk: 'low' },
+      ],
+    },
+    crisis_asteroid_final: {
+      id: `crisis_asteroid_${next.turn}_${uid('ev')}`,
+      templateId: 'crisis_asteroid_final',
+      title: 'Skyfire Vigil Under the Comet',
+      location: tileLabel,
+      category: 'news',
+      body: 'The orange comet tail stretches halfway across the sky, turning brick alleys twilight-amber while sirens go quiet and blocks gather on rooftops.',
+      quote: 'Whatever time is left on the clock—spend it right.',
+      speakerName: 'Block Elder',
+      choices: [
+        { id: 'rooftop_vigil', label: 'Lead Final Rooftop Block Vigil', preview: '-25 stress · +22 karma · +20 clout', risk: 'low' },
+        { id: 'crack_vaults', label: 'Raid Deserted Downtown Vaults', preview: '+$600 · +30 clout', risk: 'med' },
+        { id: 'hold_family', label: 'Keep Family & Crew Close Tonight', preview: '-30 stress · +25 bond', risk: 'low' },
+      ],
+    },
+  };
+
+  const ev = events[templateId];
+  next.pendingEvent = ev;
+  next.pendingEncounter = null;
+  next.pendingAmbush = null;
+  next.pendingTrial = null;
+  next.pendingCheckpoint = null;
+  return { state: next, msg: `Spawned event: ${ev.title}` };
+}
+
+/* ============================================================================
+   NEIGHBORING REGION, BOATS, CARGO, CHECKPOINT & NPC MOBILITY
+   ============================================================================ */
+
+export function devToggleRegionPlugin(prev: GameState, enabled: boolean): GameState {
+  const next = cloneGameState(prev);
+  next.settings.enabledPlugins = {
+    ...(next.settings.enabledPlugins ?? {}),
+    [REGION_PLUGIN_ID]: enabled,
+  };
+  if (enabled) {
+    next.region = ensureRegionState(next);
+  } else {
+    next.pendingCheckpoint = null;
+  }
+  return next;
+}
+
+export function devTravelToSector(
+  prev: GameState,
+  targetKey: RegionSectorKey,
+  forceCheckpoint = false
+): { state: GameState; ok: boolean; msg: string } {
+  const next = cloneGameState(prev);
+  next.settings.enabledPlugins = {
+    ...(next.settings.enabledPlugins ?? {}),
+    [REGION_PLUGIN_ID]: true,
+  };
+  const region = ensureRegionState(next);
+  next.region = region;
+  const fromKey = region.activeSectorKey;
+  const target = region.sectors[targetKey];
+  if (!target) return { state: prev, ok: false, msg: 'Sector not found.' };
+  if (isWaterSector(target)) return { state: prev, ok: false, msg: 'Cannot land-travel into open water.' };
+  if (targetKey === fromKey && !forceCheckpoint) {
+    return { state: prev, ok: false, msg: `Already in ${target.name}.` };
+  }
+
+  if (forceCheckpoint) {
+    const destKey = targetKey === fromKey ? (Object.keys(region.sectors).find((k) => k !== fromKey && !isWaterSector(region.sectors[k as RegionSectorKey])) as RegionSectorKey | undefined) ?? targetKey : targetKey;
+    const dest = region.sectors[destKey];
+    const hasHotWeapon = next.player.weapons.some((w) => w.hot);
+    const hasContraband = getPlayerCargoUsed(next) > 0;
+    const wantedFugitive = Boolean(next.player.wantedFugitive);
+    const severity =
+      wantedFugitive || hasContraband
+        ? 'dragnet'
+        : hasHotWeapon || next.player.heat >= 50
+          ? 'targeted'
+          : 'routine';
+    next.pendingCheckpoint = {
+      id: uid('chk'),
+      fromKey,
+      targetKey: destKey,
+      method: 'drive',
+      fareCost: 0,
+      riskPct: 100,
+      reason: `Dev-forced highway checkpoint outside ${dest.name}.`,
+      severity,
+      hasContraband,
+      hasHotWeapon,
+      wantedFugitive,
+      bribeCost: severity === 'dragnet' ? 190 : severity === 'targeted' ? 110 : 55,
+      location: `${region.sectors[fromKey].name} → ${dest.name} Line`,
+    };
+    next.pendingEncounter = null;
+    next.pendingAmbush = null;
+    next.pendingEvent = null;
+    return { state: next, ok: true, msg: `Forced border checkpoint toward ${dest.name}.` };
+  }
+
+  const rng = createRng(next.city.seed + next.turn * 7919 + targetKey.charCodeAt(0) * 31);
+  const res = finalizeSectorArrival(next, fromKey, targetKey, 'drive', 0, 'Dev jump.', false, rng);
+  return { state: res.state, ok: res.ok, msg: res.msg };
+}
+
+export function devGrantBoat(prev: GameState, boatDefId: string): { state: GameState; ok: boolean; msg: string } {
+  const def = REGION_BOAT_CATALOG.find((b) => b.id === boatDefId);
+  if (!def) return { state: prev, ok: false, msg: 'Boat model not found.' };
+  const next = cloneGameState(prev);
+  const activeKey = getActiveSectorKey(next);
+  const rec: BoatRecord = {
+    id: uid('boat'),
+    defId: def.id,
+    name: def.name,
+    value: def.resale,
+    condition: 100,
+    cargoBonus: def.cargoBonus,
+    riskReduction: def.riskReduction,
+    speedBonus: def.speedBonus,
+    dockedSectorKey: activeKey,
+  };
+  next.player.boats = [...(next.player.boats ?? []), rec];
+  next.player.activeBoatId = rec.id;
+  return { state: next, ok: true, msg: `Granted ${def.name} (+${def.cargoBonus} cargo).` };
+}
+
+export function devSwitchBoat(prev: GameState, boatId: string): GameState {
+  return setActiveBoat(prev, boatId);
+}
+
+export function devSellBoat(prev: GameState, boatId: string): { state: GameState; ok: boolean; msg: string } {
+  return sellBoat(prev, boatId);
+}
+
+export function devAddCargo(
+  prev: GameState,
+  commodityId: RegionCommodityId,
+  qty = 2
+): { state: GameState; ok: boolean; msg: string } {
+  const def = REGION_COMMODITIES.find((c) => c.id === commodityId);
+  if (!def) return { state: prev, ok: false, msg: 'Commodity not found.' };
+  const next = cloneGameState(prev);
+  const manifest = { ...(next.player.cargoManifest ?? {}) };
+  const existing = manifest[commodityId];
+  const addQty = Math.max(1, Math.round(qty));
+  if (existing && existing.qty > 0) {
+    manifest[commodityId] = { ...existing, qty: existing.qty + addQty };
+  } else {
+    manifest[commodityId] = {
+      commodityId,
+      qty: addQty,
+      avgBuyPrice: def.basePrice,
+      originSectorKey: getActiveSectorKey(next),
+    };
+  }
+  next.player.cargoManifest = manifest;
+  return { state: next, ok: true, msg: `Added +${addQty} ${def.shortName} to cargo.` };
+}
+
+export function devClearCargo(prev: GameState): GameState {
+  const next = cloneGameState(prev);
+  next.player.cargoManifest = {};
+  return next;
+}
+
+export function devClearCheckpoint(prev: GameState): GameState {
+  const next = cloneGameState(prev);
+  next.pendingCheckpoint = null;
+  return next;
+}
+
+export function devMoveNpcCity(
+  prev: GameState,
+  npcId: string,
+  targetSectorKey: RegionSectorKey,
+  permanent: boolean
+): { state: GameState; ok: boolean; msg: string } {
+  return moveNpcToSector(prev, npcId, targetSectorKey, {
+    permanent,
+    visitMonths: permanent ? undefined : 2,
+    reason: permanent ? 'Dev-relocated permanently.' : 'Dev-dispatched on a 2m trip.',
+  });
+}
+
+export function devClearNpcTravel(prev: GameState, npcId: string): { state: GameState; ok: boolean; msg: string } {
+  const npc = prev.npcs.find((n) => n.id === npcId);
+  if (!npc) return { state: prev, ok: false, msg: 'NPC not found.' };
+  const next = cloneGameState(prev);
+  const target = next.npcs.find((n) => n.id === npcId)!;
+  const homeKey = target.homeSectorKey ?? getActiveSectorKey(next);
+  target.sectorKey = homeKey;
+  target.travelState = null;
+  return { state: next, ok: true, msg: `${target.name} returned to ${getSectorDisplayName(next, homeKey)}.` };
+}
+
+/* ============================================================================
    LIVE ODDS & ECONOMY TELEMETRY (1:1 MIRROR OF ENGINE MATH)
    ============================================================================ */
 
@@ -634,6 +960,24 @@ export interface DevTelemetry {
     bloodWars: number;
     chaosScore: number;
     cooldownCount: number;
+  };
+  cataclysms: {
+    enabled: boolean;
+    turnGateMet: boolean;
+    cooldownTurnsLeft: number;
+    activeKind: string | null;
+    chaosPct: number;
+    worldExtinct: boolean;
+  };
+  region: {
+    enabled: boolean;
+    activeSectorKey: RegionSectorKey;
+    activeSectorName: string;
+    boatName: string | null;
+    cargoUsed: number;
+    cargoCap: number;
+    outOfCityNpcs: number;
+    pendingCheckpoint: boolean;
   };
 }
 
@@ -849,5 +1193,34 @@ export function computeDevTelemetry(state: GameState, selectedTileId?: string | 
       chaosScore: Math.round(state.city.chaosScore ?? 0),
       cooldownCount: Object.keys(state.eventCooldowns ?? {}).length,
     },
+    cataclysms: {
+      enabled: isCataclysmsEnabled(state),
+      turnGateMet: state.turn >= 12,
+      cooldownTurnsLeft:
+        state.city.lastCataclysmTurn !== undefined
+          ? Math.max(0, 36 - (state.turn - state.city.lastCataclysmTurn))
+          : 0,
+      activeKind: state.city.activeCrisis?.kind ?? null,
+      chaosPct: Math.round(state.city.chaosScore ?? 0),
+      worldExtinct: Boolean(state.player.worldExtinct),
+    },
+    region: (() => {
+      const enabled = isRegionActive(state);
+      const activeKey = getActiveSectorKey(state);
+      const boat = getActiveBoat(state);
+      const outOfCityNpcs = enabled
+        ? state.npcs.filter((n) => n.alive && getNpcSectorKey(n) !== activeKey).length
+        : 0;
+      return {
+        enabled,
+        activeSectorKey: activeKey,
+        activeSectorName: getSectorDisplayName(state, activeKey),
+        boatName: boat?.name ?? null,
+        cargoUsed: getPlayerCargoUsed(state),
+        cargoCap: getPlayerCargoCapacity(state),
+        outOfCityNpcs,
+        pendingCheckpoint: Boolean(state.pendingCheckpoint),
+      };
+    })(),
   };
 }

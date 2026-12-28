@@ -18,7 +18,9 @@ import { exportAssetManifest, logAssetManifestToConsole } from '../game/assetReg
 import {
   PIXEL_COLOR_GRADE_LIST,
   PIXEL_COLOR_GRADE_PRESETS,
+  isBuiltInGradePreset,
   pickDefaultCityColorGrade,
+  resolveEffectiveColorGradeConfig,
 } from '../game/pixelCityFx';
 import {
   type CustomCityPools,
@@ -47,6 +49,7 @@ import { createRng } from '../game/utils';
 import { DEFAULT_RADIO_SETTINGS, type RadioSnapshot, radioEngine } from '../game/radioEngine';
 import { CRISIS_META } from '../game/engine';
 import type { CityCrisisKind, CrisisFrequencySetting, GameSettings, GameState, Gang, RadioSettings } from '../game/types';
+import { ColorGradeEditor } from './ColorGradeEditor';
 import { DevToolsPanel } from './DevToolsPanel';
 import { GangCustomizerPanel } from './GangCustomizerPanel';
 import { PWAInstallButton } from './PWAControls';
@@ -150,6 +153,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [confirmWipe, setConfirmWipe] = useState(false);
   const [showManifestKeys, setShowManifestKeys] = useState(false);
+  const [showColorGradeEditor, setShowColorGradeEditor] = useState(false);
 
   const [packs, setPacks] = useState<CustomPacksBundle>(() => loadCustomPacks());
   const [showPasteBox, setShowPasteBox] = useState(false);
@@ -565,10 +569,52 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       const pixelCityOn = Boolean(s.pixelArtRoads);
                       const lightingAoOn = s.pixelLightingAo !== false;
                       const windowGlowOn = s.pixelWindowGlow !== false;
-                      const isAutoGrade = !s.pixelColorGradePreset || s.pixelColorGradePreset === 'auto';
                       const cityDefaultGrade = pickDefaultCityColorGrade(state.city.seed, state.city.biome);
-                      const gradePreset = isAutoGrade ? cityDefaultGrade : s.pixelColorGradePreset!;
-                      const gradeStrength = Math.max(0, Math.min(100, s.pixelColorGradeStrength ?? 35));
+                      const resolvedGrade = resolveEffectiveColorGradeConfig(
+                        s,
+                        state.city.seed,
+                        state.city.biome
+                      );
+                      const hasCityOverride = Boolean(
+                        s.pixelColorGradeCityOverrides?.[String(state.city.seed)]
+                      );
+                      const rawPreset = hasCityOverride
+                        ? s.pixelColorGradeCityOverrides?.[String(state.city.seed)]?.preset ?? 'auto'
+                        : s.pixelColorGradePreset ?? 'auto';
+                      const isAutoGrade = !hasCityOverride && (!rawPreset || rawPreset === 'auto');
+                      const activeBuiltInId =
+                        isBuiltInGradePreset(rawPreset) ? rawPreset : isAutoGrade ? cityDefaultGrade : null;
+                      const customPresetName =
+                        rawPreset === 'custom'
+                          ? 'Custom'
+                          : !isBuiltInGradePreset(rawPreset) && rawPreset !== 'auto'
+                            ? s.pixelColorGradePresets?.find((p) => p.id === rawPreset)?.name ?? 'Custom'
+                            : null;
+                      const gradeStrength = resolvedGrade.strengthPct;
+                      const applyQuickPreset = (presetId: string) => {
+                        if (hasCityOverride) {
+                          const overrides = { ...(s.pixelColorGradeCityOverrides ?? {}) };
+                          const existing = overrides[String(state.city.seed)];
+                          if (existing) {
+                            overrides[String(state.city.seed)] = { ...existing, preset: presetId };
+                            onUpdateSettings({ pixelColorGradeCityOverrides: overrides });
+                            return;
+                          }
+                        }
+                        onUpdateSettings({ pixelColorGradePreset: presetId });
+                      };
+                      const applyQuickStrength = (strength: number) => {
+                        if (hasCityOverride) {
+                          const overrides = { ...(s.pixelColorGradeCityOverrides ?? {}) };
+                          const existing = overrides[String(state.city.seed)];
+                          if (existing) {
+                            overrides[String(state.city.seed)] = { ...existing, strength };
+                            onUpdateSettings({ pixelColorGradeCityOverrides: overrides });
+                            return;
+                          }
+                        }
+                        onUpdateSettings({ pixelColorGradeStrength: strength });
+                      };
                       return (
                         <div
                           aria-disabled={!pixelCityOn}
@@ -636,9 +682,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                           <div className="space-y-2">
                             <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="flex items-center gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
                                 <span className="text-[11px] text-[#9896a3]">Color grade</span>
-                                {isAutoGrade ? (
+                                {hasCityOverride ? (
+                                  <span className="text-[10px] text-[#d6a754]">
+                                    City Override{customPresetName ? ` · ${customPresetName}` : ''}
+                                  </span>
+                                ) : customPresetName ? (
+                                  <span className="text-[10px] text-[#4fb477]">
+                                    {customPresetName}
+                                  </span>
+                                ) : isAutoGrade ? (
                                   <span className="text-[10px] text-[#6fa2d4]">
                                     City default: {PIXEL_COLOR_GRADE_PRESETS[cityDefaultGrade].label}
                                   </span>
@@ -655,11 +709,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               </div>
                               <button
                                 type="button"
-                                disabled
-                                title="Custom color grade editor coming later"
-                                className="px-2 py-0.5 text-[10px] border border-[#2d2d37] bg-[#141419] text-[#6d6c78] cursor-not-allowed"
+                                disabled={!pixelCityOn}
+                                onClick={() => setShowColorGradeEditor((prev) => !prev)}
+                                className={`h-7 whitespace-nowrap shrink-0 px-2.5 text-[10px] font-medium border transition-colors ${
+                                  showColorGradeEditor
+                                    ? 'border-[#4fb477] bg-[#132118] text-[#ecebe4]'
+                                    : 'border-[#2d2d37] bg-[#141419] text-[#d8d4c8] hover:border-[#4fb477] hover:text-[#ecebe4]'
+                                } disabled:cursor-not-allowed`}
                               >
-                                Advanced (Soon)
+                                {showColorGradeEditor ? 'Hide Editor' : 'Advanced Editor'}
                               </button>
                             </div>
 
@@ -669,10 +727,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   key={preset.id}
                                   type="button"
                                   disabled={!pixelCityOn}
-                                  onClick={() =>
-                                    onUpdateSettings({ pixelColorGradePreset: preset.id })
-                                  }
-                                  className={btnCls(pixelCityOn && gradePreset === preset.id)}
+                                  onClick={() => applyQuickPreset(preset.id)}
+                                  className={btnCls(pixelCityOn && activeBuiltInId === preset.id)}
                                 >
                                   {preset.label}
                                 </button>
@@ -686,19 +742,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 min={0}
                                 max={100}
                                 step={5}
-                                disabled={!pixelCityOn || gradePreset === 'off'}
+                                disabled={!pixelCityOn || resolvedGrade.presetId === 'off'}
                                 value={gradeStrength}
-                                onChange={(e) =>
-                                  onUpdateSettings({
-                                    pixelColorGradeStrength: Number(e.target.value),
-                                  })
-                                }
+                                onChange={(e) => applyQuickStrength(Number(e.target.value))}
                                 className="w-full accent-[#4fb477] h-1.5 bg-[#202028] cursor-pointer disabled:cursor-not-allowed"
                               />
-                              <span className="text-[10px] font-mono text-[#c9c8d1] w-8 text-right shrink-0">
-                                {gradePreset === 'off' ? '0%' : `${gradeStrength}%`}
+                              <span className="text-[10px] font-mono tabular-nums text-[#c9c8d1] w-8 text-right shrink-0">
+                                {resolvedGrade.presetId === 'off' ? '0%' : `${gradeStrength}%`}
                               </span>
                             </div>
+
+                            {showColorGradeEditor && (
+                              <ColorGradeEditor
+                                settings={s}
+                                citySeed={state.city.seed}
+                                cityName={state.city.name}
+                                cityBiome={state.city.biome}
+                                pixelCityOn={pixelCityOn}
+                                onUpdateSettings={onUpdateSettings}
+                              />
+                            )}
                           </div>
                         </div>
                       );
