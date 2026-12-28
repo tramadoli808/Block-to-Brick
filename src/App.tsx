@@ -429,6 +429,7 @@ export default function App() {
   const [studioDissGangId, setStudioDissGangId] = useState<string>('');
 
   const transitTimerRef = useRef<number | null>(null);
+  const regionFadeTimersRef = useRef<number[]>([]);
   const saveTimerRef = useRef<number | null>(null);
   const saveDirtyRef = useRef<boolean>(false);
   const stateRef = useRef<GameState>(state);
@@ -496,6 +497,8 @@ export default function App() {
   useEffect(() => {
     return () => {
       if (transitTimerRef.current !== null) window.clearTimeout(transitTimerRef.current);
+      for (const id of regionFadeTimersRef.current) window.clearTimeout(id);
+      regionFadeTimersRef.current = [];
     };
   }, []);
 
@@ -1021,7 +1024,16 @@ export default function App() {
             createNpc
           );
           if (enc) {
-            setState((prev) => (prev.pendingEncounter || prev.pendingAmbush ? prev : { ...prev, pendingEncounter: enc }));
+            setState((prev) =>
+              prev.pendingEncounter ||
+              prev.pendingAmbush ||
+              prev.pendingTrial ||
+              prev.pendingEvent ||
+              prev.prison ||
+              prev.player.dead
+                ? prev
+                : { ...prev, pendingEncounter: enc }
+            );
             playSfx('click', curr.settings.muted);
             return;
           }
@@ -1074,8 +1086,12 @@ export default function App() {
     setState(res.state);
 
     playSfx(choice === 'fight' ? 'hit' : 'click', state.settings.muted);
-    if (res.resumePath.length > 0 && res.state.player.hp > 0) {
-      window.setTimeout(() => walkAlongPath(res.resumePath), 160);
+    if (res.resumePath.length > 0 && res.state.player.hp > 0 && !res.state.player.dead) {
+      if (transitTimerRef.current !== null) window.clearTimeout(transitTimerRef.current);
+      transitTimerRef.current = window.setTimeout(() => {
+        transitTimerRef.current = null;
+        walkAlongPath(res.resumePath);
+      }, 160);
     }
   };
 
@@ -1763,6 +1779,7 @@ export default function App() {
   };
 
   const handleRegionTravel = (targetKey: RegionSectorKey, method: RegionCrossingMethod) => {
+    if (regionFade) return;
     const res = travelToNeighborSector(state, targetKey, method, undefined, {
       interactiveCheckpoint: true,
       createNpcFn: createNpc,
@@ -1780,7 +1797,7 @@ export default function App() {
       return;
     }
     setRegionFade(true);
-    window.setTimeout(() => {
+    const t1 = window.setTimeout(() => {
       setState(res.state);
       setSelectedRegionKey(null);
       if (res.arrivalTileId) setSelectedTileId(res.arrivalTileId);
@@ -1794,11 +1811,14 @@ export default function App() {
       }
       setToast(res.msg);
       playSfx(res.checkpointTriggered ? 'ambush' : 'coin', state.settings.muted);
-      window.setTimeout(() => setRegionFade(false), 140);
+      const t2 = window.setTimeout(() => setRegionFade(false), 140);
+      regionFadeTimersRef.current.push(t2);
     }, 100);
+    regionFadeTimersRef.current.push(t1);
   };
 
   const handleResolveCheckpoint = (choice: CheckpointChoice) => {
+    if (regionFade) return;
     const chkMethod = state.pendingCheckpoint?.method;
     const res = resolveRegionCheckpoint(state, choice, undefined, createNpc);
     if (!res.ok) {
@@ -1810,7 +1830,7 @@ export default function App() {
       !res.state.prison && res.state.region?.activeSectorKey !== state.region?.activeSectorKey;
     if (movedSector) {
       setRegionFade(true);
-      window.setTimeout(() => {
+      const t1 = window.setTimeout(() => {
         setState(res.state);
         if (res.arrivalTileId) setSelectedTileId(res.arrivalTileId);
         setFocusRequest({
@@ -1823,8 +1843,10 @@ export default function App() {
         }
         setToast(res.msg);
         playSfx('coin', state.settings.muted);
-        window.setTimeout(() => setRegionFade(false), 140);
+        const t2 = window.setTimeout(() => setRegionFade(false), 140);
+        regionFadeTimersRef.current.push(t2);
       }, 100);
+      regionFadeTimersRef.current.push(t1);
     } else {
       setState(res.state);
       setToast(res.msg);
@@ -1880,6 +1902,7 @@ export default function App() {
     action: RegionSeaAction,
     targetCoastalKey?: RegionSectorKey
   ) => {
+    if (action === 'charter_around' && regionFade) return;
     const res = executeSeaAction(state, waterKey, action, targetCoastalKey);
     if (!res.ok) {
       setToast(res.msg);
@@ -1888,7 +1911,7 @@ export default function App() {
     }
     if (action === 'charter_around') {
       setRegionFade(true);
-      window.setTimeout(() => {
+      const t1 = window.setTimeout(() => {
         setState(res.state);
         setSelectedRegionKey(null);
         if (res.arrivalTileId) setSelectedTileId(res.arrivalTileId);
@@ -1899,8 +1922,10 @@ export default function App() {
         });
         setToast(res.msg);
         playSfx('coin', state.settings.muted);
-        window.setTimeout(() => setRegionFade(false), 140);
+        const t2 = window.setTimeout(() => setRegionFade(false), 140);
+        regionFadeTimersRef.current.push(t2);
       }, 100);
+      regionFadeTimersRef.current.push(t1);
     } else {
       setState(res.state);
       setSelectedRegionKey(null);

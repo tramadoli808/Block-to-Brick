@@ -35,6 +35,8 @@ export interface GenerateCityOptions {
   preferredGeography?: GeographyArchetype;
   /** true = force rail on, false = force rail off, null/undefined = roll naturally */
   forceRail?: boolean | null;
+  /** Optional pre-planned/visited rail corridor to preserve exact shape and waypoints across previews & reloads. */
+  pinnedRailLine?: CityRailLine | null;
   /** Optional hint from adjacent sector(s) so rail lines align across the 3x3 seam. */
   edgeRailHint?: {
     axis: 'row' | 'col';
@@ -1546,6 +1548,7 @@ export function generateProceduralCity(
       archetype,
       settlementKind: preSettlementKind,
       forceRail: options?.forceRail ?? null,
+      pinnedRailLine: options?.pinnedRailLine,
       edgeRailHint: options?.edgeRailHint ?? null,
       districtNameAt: (c, r) => allDistrictDefs[districtIdx[idxOf(c, r)]]?.name ?? 'District',
     }
@@ -2400,6 +2403,7 @@ function planRailCorridor(
     archetype: GeographyArchetype;
     settlementKind: 'city' | 'town';
     forceRail?: boolean | null;
+    pinnedRailLine?: CityRailLine | null;
     edgeRailHint?: {
       axis: 'row' | 'col';
       index: number;
@@ -2409,7 +2413,11 @@ function planRailCorridor(
   }
 ): PlannedRailResult | null {
   let shouldHaveRail: boolean;
-  if (opts.forceRail === true) {
+  if (opts.pinnedRailLine === null) {
+    shouldHaveRail = false;
+  } else if (opts.pinnedRailLine) {
+    shouldHaveRail = true;
+  } else if (opts.forceRail === true) {
     shouldHaveRail = true;
   } else if (opts.forceRail === false) {
     shouldHaveRail = false;
@@ -2733,24 +2741,38 @@ function planRailCorridor(
 
   if (scored.length === 0) return null;
 
-  // Probabilistically choose shape variety: straight (~36%), l_bend (~34%), s_curve (~30%)
-  const shapeRoll = rng();
-  const preferredShape: RailCorridorShape =
-    shapeRoll < 0.36 ? 'straight' : shapeRoll < 0.70 ? 'l_bend' : 's_curve';
-  const shapePool = scored.filter((s) => s.shape === preferredShape);
-  const activePool = (shapePool.length > 0 ? shapePool : scored).sort((a, b) => b.score - a.score);
-  const topScore = activePool[0].score;
-  const topTier = activePool.filter((c) => c.score >= topScore - 7).slice(0, 6);
-  const chosen = topTier[Math.floor(rng() * topTier.length)] ?? activePool[0];
+  const pinned = opts.pinnedRailLine;
+  let chosen: ScoredCandidate | undefined;
+  if (pinned?.waypoints && pinned.waypoints.length >= 2) {
+    const pw = pinned.waypoints;
+    chosen = scored.find(
+      (cand) =>
+        cand.waypoints.length === pw.length &&
+        cand.waypoints.every((w, i) => w.col === pw[i].col && w.row === pw[i].row)
+    );
+  }
+  if (!chosen) {
+    // Probabilistically choose shape variety: straight (~36%), l_bend (~34%), s_curve (~30%)
+    const shapeRoll = rng();
+    const preferredShape: RailCorridorShape =
+      shapeRoll < 0.36 ? 'straight' : shapeRoll < 0.70 ? 'l_bend' : 's_curve';
+    const shapePool = scored.filter((s) => s.shape === preferredShape);
+    const activePool = (shapePool.length > 0 ? shapePool : scored).sort((a, b) => b.score - a.score);
+    const topScore = activePool[0].score;
+    const topTier = activePool.filter((c) => c.score >= topScore - 7).slice(0, 6);
+    chosen = topTier[Math.floor(rng() * topTier.length)] ?? activePool[0];
+  }
 
   const isFreight =
-    opts.archetype === 'inland_corridor'
-      ? rng() < 0.72
-      : chosen.industrialCount >= 3
+    pinned?.kind
+      ? pinned.kind === 'freight'
+      : opts.archetype === 'inland_corridor'
         ? rng() < 0.72
-        : rng() < 0.54;
+        : chosen.industrialCount >= 3
+          ? rng() < 0.72
+          : rng() < 0.54;
   const kind: CityRailLine['kind'] = isFreight ? 'freight' : 'commuter';
-  const lineName = pick(isFreight ? RAIL_LINE_NAMES_FREIGHT : RAIL_LINE_NAMES_COMMUTER, rng);
+  const lineName = pinned?.name ?? pick(isFreight ? RAIL_LINE_NAMES_FREIGHT : RAIL_LINE_NAMES_COMMUTER, rng);
 
   // Pick Main Station + up to 2 spaced Platform Stops (cities)
   const sortedStations = [...chosen.stationCands].sort((a, b) => b.score - a.score);

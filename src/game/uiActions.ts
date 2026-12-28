@@ -530,6 +530,7 @@ export function toggleTattooAction(prev: GameState, removing: boolean, cost: num
 }
 
 export function bankTransferAction(prev: GameState, mode: 'deposit' | 'withdraw', amount: number): GameState {
+  if (!Number.isFinite(amount) || amount <= 0) return prev;
   if (prev.city.activeCrisis?.kind === 'solar_emp') {
     const next = cloneGameState(prev);
     next.banners.unshift({

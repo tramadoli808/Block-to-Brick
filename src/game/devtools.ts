@@ -872,6 +872,11 @@ export function devForceLandlockedCluster(prev: GameState): { state: GameState; 
       sec.geographyType = 'inland_corridor';
       sec.waterName = undefined;
       sec.edgeWaterProfiles = { n: '0'.repeat(GRID_SIZE), s: '0'.repeat(GRID_SIZE), e: '0'.repeat(GRID_SIZE), w: '0'.repeat(GRID_SIZE) };
+      if (!sec.snapshot) {
+        sec.previewRailLine = undefined;
+        sec.edgeRailCols = undefined;
+        sec.edgeRailRows = undefined;
+      }
     }
   }
   region.connectors = buildRegionConnectors(region.sectors, region.clusterSeed);
@@ -925,10 +930,18 @@ export function devRerollActiveCityDry(prev: GameState): { state: GameState; ok:
       sec.biome = generated.biome;
       sec.waterName = undefined;
       sec.hasRail = Boolean(generated.railLine);
+      sec.previewRailLine = generated.railLine ?? null;
       sec.edgeWaterProfiles = { n: '0'.repeat(generated.gridSize), s: '0'.repeat(generated.gridSize), e: '0'.repeat(generated.gridSize), w: '0'.repeat(generated.gridSize) };
       const rails = extractEdgeRailCoords(generated.tiles, generated.gridSize);
       sec.edgeRailCols = rails.cols;
       sec.edgeRailRows = rails.rows;
+    }
+    for (const s of Object.values(next.region.sectors)) {
+      if (s && s.key !== activeKey && !s.snapshot && !isWaterSector(s)) {
+        s.previewRailLine = undefined;
+        s.edgeRailCols = undefined;
+        s.edgeRailRows = undefined;
+      }
     }
     planRegionRailNetwork(next.region, generated.gridSize);
   }
@@ -963,9 +976,17 @@ export function devToggleActiveRail(
     const sec = next.region.sectors[next.region.activeSectorKey];
     if (sec) {
       sec.hasRail = Boolean(railLine);
+      sec.previewRailLine = railLine ?? null;
       const rails = extractEdgeRailCoords(next.tiles, N);
       sec.edgeRailCols = rails.cols;
       sec.edgeRailRows = rails.rows;
+    }
+    for (const s of Object.values(next.region.sectors)) {
+      if (s && s.key !== next.region.activeSectorKey && !s.snapshot && !isWaterSector(s)) {
+        s.previewRailLine = undefined;
+        s.edgeRailCols = undefined;
+        s.edgeRailRows = undefined;
+      }
     }
     planRegionRailNetwork(next.region, N);
   }

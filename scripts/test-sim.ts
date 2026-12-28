@@ -4446,6 +4446,8 @@ test('landlocked cities, dry 3x3 clusters, boat gating, tsunami block, and proba
   const crossingOpts = getCrossingOptions(railRegState, railDestKey);
   const railOpt = crossingOpts.find((o) => o.method === 'rail');
   assert.ok(railOpt && railOpt.available, 'Regional rail option must be immediately available to pre-planned unvisited rail neighbor');
+  const plannedPreview = regObj.sectors[railDestKey]?.previewRailLine;
+  assert.ok(plannedPreview && (plannedPreview.waypoints?.length ?? 0) >= 12, 'Pre-planned unvisited rail sector must store real previewRailLine waypoints');
   const railTravel = travelToNeighborSector(railRegState, railDestKey, 'rail', createRng(7), {
     interactiveCheckpoint: false,
     createNpcFn: createNpc,
@@ -4453,6 +4455,17 @@ test('landlocked cities, dry 3x3 clusters, boat gating, tsunami block, and proba
   assert.equal(railTravel.ok, true, railTravel.msg);
   assert.equal(railTravel.state.region?.activeSectorKey, railDestKey);
   assert.ok(railTravel.state.city.railLine, 'Destination rail sector must generate a live rail line matching its planned flag');
+  assert.equal(railTravel.state.city.railLine!.shape, plannedPreview.shape, 'Live rail shape must match ghost previewRailLine shape');
+  assert.deepEqual(
+    railTravel.state.city.railLine!.waypoints?.map((w) => [w.col, w.row]),
+    plannedPreview.waypoints?.map((w) => [w.col, w.row]),
+    'Live rail waypoints must match ghost previewRailLine 1:1'
+  );
+  assert.deepEqual(
+    railTravel.state.city.railLine!.stops?.map((s) => [s.col, s.row, s.isMain]),
+    plannedPreview.stops?.map((s) => [s.col, s.row, s.isMain]),
+    'Live rail stations & stops must match ghost previewRailLine 1:1'
+  );
   assert.equal(railTravel.state.region?.sectors.C.hasRail, true, 'Departed sector must preserve its hasRail flag');
   const landedTile = railTravel.state.tiles.find(
     (t) => t.col === railTravel.state.player.tileCol && t.row === railTravel.state.player.tileRow

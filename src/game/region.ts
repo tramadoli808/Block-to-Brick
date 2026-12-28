@@ -412,6 +412,7 @@ export function ensureRegionState(state: GameState): RegionState {
       active.playerHeat = state.player.heat;
       active.crisisHint = state.city.activeCrisis?.kind ?? null;
       active.hasRail = Boolean(state.city.railLine);
+      active.previewRailLine = state.city.railLine ?? null;
       if (state.tiles && state.tiles.length > 0 && !active.edgeRoadCols) {
         const roads = extractEdgeRoadCoords(state.tiles, state.city.gridSize || GRID_SIZE);
         active.edgeRoadCols = roads.cols;
@@ -425,7 +426,12 @@ export function ensureRegionState(state: GameState): RegionState {
     }
     const needsRailPlan = REGION_SLOTS.some((sl) => {
       const s = state.region!.sectors[sl.key];
-      return s && !isWaterKind(s.kind) && (s.hasRail === undefined || (s.hasRail && !s.edgeRailCols && !s.edgeRailRows));
+      return (
+        s &&
+        !isWaterKind(s.kind) &&
+        (s.hasRail === undefined ||
+          (s.hasRail && (s.previewRailLine === undefined || (!s.edgeRailCols && !s.edgeRailRows))))
+      );
     });
     if (needsRailPlan) {
       planRegionRailNetwork(state.region, state.city.gridSize || GRID_SIZE);
@@ -639,6 +645,7 @@ export function ensureRegionState(state: GameState): RegionState {
     region.sectors.C.edgeRailCols = rails.cols;
     region.sectors.C.edgeRailRows = rails.rows;
     region.sectors.C.hasRail = Boolean(state.city.railLine);
+    region.sectors.C.previewRailLine = state.city.railLine ?? null;
   }
   planRegionRailNetwork(region, state.city.gridSize || GRID_SIZE);
 
@@ -657,12 +664,6 @@ export function ensureRegionState(state: GameState): RegionState {
  */
 export function planRegionRailNetwork(region: RegionState, gridSize = GRID_SIZE): void {
   const N = Math.max(12, gridSize);
-  const findAt = (dx: number, dy: number): RegionSector | undefined => {
-    for (const slot of REGION_SLOTS) {
-      if (slot.dx === dx && slot.dy === dy) return region.sectors[slot.key];
-    }
-    return undefined;
-  };
   const hasRealPortals = (sec: RegionSector): boolean =>
     Boolean(
       sec.edgeRailCols?.n?.length ||
@@ -681,6 +682,7 @@ export function planRegionRailNetwork(region: RegionState, gridSize = GRID_SIZE)
       sec.hasRail = false;
       sec.edgeRailCols = undefined;
       sec.edgeRailRows = undefined;
+      sec.previewRailLine = null;
       continue;
     }
     if (sec.hasRail !== undefined) continue;
@@ -710,87 +712,45 @@ export function planRegionRailNetwork(region: RegionState, gridSize = GRID_SIZE)
     sec.hasRail = secRng() < prob;
   }
 
-  // Pass 2: Assign deterministic border portal coords outward from active/visited rail sectors
+  // Pass 2: Run real corridor planning outward from active/visited rail sectors so preview rail shapes,
+  // border portals, and station stops match the actual generated city 1:1.
   const orderedSlots = [...REGION_SLOTS].sort((a, b) => {
     const da = Math.abs(a.dx - (activeSec?.dx ?? 0)) + Math.abs(a.dy - (activeSec?.dy ?? 0));
     const db = Math.abs(b.dx - (activeSec?.dx ?? 0)) + Math.abs(b.dy - (activeSec?.dy ?? 0));
     return da - db;
   });
 
-  for (let pass = 0; pass < 2; pass++) {
-    for (const slot of orderedSlots) {
-      const sec = region.sectors[slot.key];
-      if (!sec || !sec.hasRail || isWaterKind(sec.kind)) continue;
-      if (sec.key === region.activeSectorKey || sec.snapshot || (pass === 0 && hasRealPortals(sec))) {
-        continue;
+  for (const slot of orderedSlots) {
+    const sec = region.sectors[slot.key];
+    if (!sec || isWaterKind(sec.kind)) continue;
+    if (sec.key === region.activeSectorKey) continue;
+    if (sec.snapshot) {
+      if (sec.previewRailLine === undefined && sec.snapshot.city.railLine !== undefined) {
+        sec.previewRailLine = sec.snapshot.city.railLine;
       }
+      continue;
+    }
+    if (!sec.hasRail) {
+      sec.previewRailLine = null;
+      sec.edgeRailCols = undefined;
+      sec.edgeRailRows = undefined;
+      continue;
+    }
+    if (sec.previewRailLine !== undefined && hasRealPortals(sec)) continue;
 
-      const secRng = makeSeededRng(hashSeed(sec.seed, 4219));
-      const nNbr = findAt(sec.dx, sec.dy - 1);
-      const sNbr = findAt(sec.dx, sec.dy + 1);
-      const wNbr = findAt(sec.dx - 1, sec.dy);
-      const eNbr = findAt(sec.dx + 1, sec.dy);
-
-      const incoming: Partial<Record<RailEdge, number>> = {};
-      if (nNbr?.hasRail && nNbr.edgeRailCols?.s?.length) incoming.n = nNbr.edgeRailCols.s[0];
-      if (sNbr?.hasRail && sNbr.edgeRailCols?.n?.length) incoming.s = sNbr.edgeRailCols.n[0];
-      if (wNbr?.hasRail && wNbr.edgeRailRows?.e?.length) incoming.w = wNbr.edgeRailRows.e[0];
-      if (eNbr?.hasRail && eNbr.edgeRailRows?.w?.length) incoming.e = eNbr.edgeRailRows.w[0];
-
-      const oppOf: Record<RailEdge, RailEdge> = { n: 's', s: 'n', w: 'e', e: 'w' };
-      const nbrByEdge: Record<RailEdge, RegionSector | undefined> = { n: nNbr, s: sNbr, w: wNbr, e: eNbr };
-      const incomingEdges = (Object.keys(incoming) as RailEdge[]);
-
-      const colsN: number[] = [];
-      const colsS: number[] = [];
-      const rowsW: number[] = [];
-      const rowsE: number[] = [];
-      const setEdge = (edge: RailEdge, coord: number) => {
-        const clamped = clamp(Math.round(coord), 3, N - 4);
-        if (edge === 'n') colsN.push(clamped);
-        else if (edge === 's') colsS.push(clamped);
-        else if (edge === 'w') rowsW.push(clamped);
-        else rowsE.push(clamped);
-      };
-
-      const defaultCoord = clamp(Math.round(N * (0.28 + secRng() * 0.44)), 3, N - 4);
-      if (incomingEdges.length >= 2) {
-        const e1 = incomingEdges[0];
-        const e2 = incomingEdges[1];
-        setEdge(e1, incoming[e1]!);
-        setEdge(e2, incoming[e2]!);
-      } else if (incomingEdges.length === 1) {
-        const e1 = incomingEdges[0];
-        const c1 = incoming[e1]!;
-        setEdge(e1, c1);
-        const opp = oppOf[e1];
-        const oppLandRail = nbrByEdge[opp] && !isWaterKind(nbrByEdge[opp]!.kind) && nbrByEdge[opp]!.hasRail;
-        if (oppLandRail) {
-          const drift = secRng() < 0.45 ? Math.round((secRng() - 0.5) * 6) : 0;
-          setEdge(opp, c1 + drift);
-        } else {
-          // Turn L-bend toward an adjacent land rail neighbor if available
-          const perpCandidates = (['n', 's', 'w', 'e'] as RailEdge[]).filter(
-            (ed) => ed !== e1 && ed !== opp && nbrByEdge[ed] && !isWaterKind(nbrByEdge[ed]!.kind) && nbrByEdge[ed]!.hasRail
-          );
-          const e2 = perpCandidates.length > 0 ? perpCandidates[0] : opp;
-          setEdge(e2, e2 === opp ? c1 : defaultCoord);
-        }
-      } else {
-        const horizScore = (wNbr?.hasRail ? 1 : 0) + (eNbr?.hasRail ? 1 : 0);
-        const vertScore = (nNbr?.hasRail ? 1 : 0) + (sNbr?.hasRail ? 1 : 0);
-        const useHoriz = horizScore > vertScore ? true : vertScore > horizScore ? false : secRng() < 0.55;
-        if (useHoriz) {
-          setEdge('w', defaultCoord);
-          setEdge('e', clamp(defaultCoord + (secRng() < 0.4 ? Math.round((secRng() - 0.5) * 6) : 0), 3, N - 4));
-        } else {
-          setEdge('n', defaultCoord);
-          setEdge('s', clamp(defaultCoord + (secRng() < 0.4 ? Math.round((secRng() - 0.5) * 6) : 0), 3, N - 4));
-        }
-      }
-
-      sec.edgeRailCols = { n: colsN, s: colsS };
-      sec.edgeRailRows = { w: rowsW, e: rowsE };
+    sec.previewRailLine = undefined;
+    const gen = generateSectorCity(sec, [], region);
+    if (gen.railLine) {
+      const rails = extractEdgeRailCoords(gen.tiles, gen.gridSize || N);
+      sec.previewRailLine = gen.railLine;
+      sec.hasRail = true;
+      sec.edgeRailCols = rails.cols;
+      sec.edgeRailRows = rails.rows;
+    } else {
+      sec.previewRailLine = null;
+      sec.hasRail = false;
+      sec.edgeRailCols = undefined;
+      sec.edgeRailRows = undefined;
     }
   }
 }
@@ -932,11 +892,16 @@ export function generateSectorCity(
     region && sector.key !== 'C' && !dryCluster ? getIncomingEdgeWaterProfiles(region, sector) : undefined;
   const edgeRailHint =
     region && sector.key !== 'C' ? getIncomingEdgeRailHint(region, sector) : null;
+  const pinnedRailLine =
+    sector.snapshot
+      ? (sector.snapshot.city.railLine !== undefined ? sector.snapshot.city.railLine : undefined)
+      : sector.previewRailLine;
   const generated = generateProceduralCity(sector.seed, GRID_SIZE, gangIds, {
     settlementKind: sector.kind === 'town' ? 'town' : 'city',
     biome: sector.biome,
     forceDry: dryCluster,
     forceRail: sector.hasRail !== undefined ? sector.hasRail : undefined,
+    pinnedRailLine,
     edgeRailHint,
     neighborWaterEdges,
     edgeWaterProfiles,
@@ -1108,6 +1073,7 @@ export function buyRegionCargo(
 ): { state: GameState; ok: boolean; msg: string } {
   if (!isRegionActive(prev)) return { state: prev, ok: false, msg: 'Regional trade requires Neighboring Region plugin.' };
   if (prev.prison) return { state: prev, ok: false, msg: 'Cannot trade regional cargo from County.' };
+  if (!Number.isFinite(qty) || qty <= 0) return { state: prev, ok: false, msg: 'Invalid cargo quantity.' };
   const amount = Math.max(1, Math.floor(qty));
   const activeKey = getActiveSectorKey(prev);
   const quote = getSectorCommodityQuote(prev, activeKey, commodityId);
@@ -1162,6 +1128,9 @@ export function sellRegionCargo(
   const lot = manifest[commodityId];
   if (!lot || lot.qty <= 0) {
     return { state: prev, ok: false, msg: 'None in your hold to sell.' };
+  }
+  if (!Number.isFinite(qty) || qty <= 0) {
+    return { state: prev, ok: false, msg: 'Invalid cargo quantity.' };
   }
   const amount = Math.min(lot.qty, Math.max(1, Math.floor(qty)));
   const activeKey = getActiveSectorKey(prev);
@@ -1897,6 +1866,7 @@ export function finalizeSectorArrival(
   leaving.edgeRailCols = leaveRails.cols;
   leaving.edgeRailRows = leaveRails.rows;
   leaving.hasRail = Boolean(next.city.railLine);
+  leaving.previewRailLine = next.city.railLine ?? null;
   leaving.heatLevel = next.city.heatLevel;
   leaving.economy = next.city.economy;
   leaving.policeSweepActive = next.city.policeSweepActive;
@@ -2077,6 +2047,7 @@ export function finalizeSectorArrival(
     hasRail: Boolean(next.city.railLine),
     edgeRailCols: targetRails.cols,
     edgeRailRows: targetRails.rows,
+    previewRailLine: next.city.railLine ?? null,
     lastVisitedTurn: next.turn,
   };
   planRegionRailNetwork(region, generated.gridSize);

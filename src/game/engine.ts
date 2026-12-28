@@ -1310,7 +1310,9 @@ export function executeLifeActivity(prev: GameState, act: LifeActivityId): GameS
     case 'doctor': {
       const fee = getKarmaPrice(65, k, 'clean');
       if (p.cash + p.bank < fee) return prev;
-      p.cash >= fee ? (p.cash -= fee) : (p.bank -= fee);
+      const fromCash = Math.min(p.cash, fee);
+      p.cash -= fromCash;
+      p.bank -= fee - fromCash;
       p.hp = p.maxHp;
       p.bruises = 0;
       const cleared: string[] = [];
@@ -1353,7 +1355,9 @@ export function executeLifeActivity(prev: GameState, act: LifeActivityId): GameS
     case 'therapy': {
       const fee = getKarmaPrice(80, k, 'clean');
       if (p.cash + p.bank < fee) return prev;
-      p.cash >= fee ? (p.cash -= fee) : (p.bank -= fee);
+      const fromCash = Math.min(p.cash, fee);
+      p.cash -= fromCash;
+      p.bank -= fee - fromCash;
       p.stress = 0;
       p.karma = clamp(k + 3, -100, 100);
       for (const c of [...(p.conditions ?? [])]) {
@@ -2224,7 +2228,7 @@ export function playGambling(
   wager: number
 ): GameState {
   if (prev.prison) return prev;
-  if (prev.player.cash < wager || wager <= 0) return prev;
+  if (!Number.isFinite(wager) || prev.player.cash < wager || wager <= 0) return prev;
   const gKey = game === 'lottery' ? 'gamble:lottery' : 'gamble:table';
   const gMax = game === 'lottery' ? 1 : 3;
   if (!canUseTurnAction(prev, gKey, gMax)) return prev;

@@ -419,7 +419,9 @@ export function bodyActionState(
     }
     if (p.cash + p.bank < 35) return { state: prev, ok: false, msg: 'Need $35.' };
     recordTurnAction(next, 'body:creatine');
-    p.cash >= 35 ? (p.cash -= 35) : (p.bank -= 35);
+    const fromCash = Math.min(p.cash, 35);
+    p.cash -= fromCash;
+    p.bank -= 35 - fromCash;
     p.body.creatineTurns = 4;
     return { state: next, ok: true, msg: 'Creatine cycle active (+25% gains for 4 turns).' };
   }
@@ -453,7 +455,9 @@ export function bodyActionState(
     if (active.length === 0) return { state: prev, ok: false, msg: 'No active injuries.' };
     if (p.cash + p.bank < 85) return { state: prev, ok: false, msg: 'Need $85 for Mercy Clinic rehab.' };
     recordTurnAction(next, 'body:rehab');
-    p.cash >= 85 ? (p.cash -= 85) : (p.bank -= 85);
+    const fromCash = Math.min(p.cash, 85);
+    p.cash -= fromCash;
+    p.bank -= 85 - fromCash;
     for (const inj of active) {
       inj.rehabbed = true;
       inj.monthsLeft = Math.max(0, inj.monthsLeft - 2);
@@ -469,7 +473,9 @@ export function bodyActionState(
   if (!worst) return { state: prev, ok: false, msg: 'No active injuries.' };
   if (p.cash + p.bank < 140) return { state: prev, ok: false, msg: 'Need $140 for Physical Therapy.' };
   recordTurnAction(next, 'body:rehab');
-  p.cash >= 140 ? (p.cash -= 140) : (p.bank -= 140);
+  const fromCash = Math.min(p.cash, 140);
+  p.cash -= fromCash;
+  p.bank -= 140 - fromCash;
   worst.rehabbed = true;
   worst.monthsLeft = 0;
   worst.permanent = false;
@@ -544,10 +550,10 @@ export function buyAndTakeSteroids(
 
   if (source === 'locker') {
     p.cash -= spec.cost;
-  } else if (p.cash >= spec.cost) {
-    p.cash -= spec.cost;
   } else {
-    p.bank -= spec.cost;
+    const fromCash = Math.min(p.cash, spec.cost);
+    p.cash -= fromCash;
+    p.bank -= spec.cost - fromCash;
   }
 
   const prevStack = b.gearStack ?? 0;
@@ -566,6 +572,8 @@ export function buyAndTakeSteroids(
   if (rolledOd) {
     const fatalRisk = (newStack >= 3 && rng() < 0.36) || (p.hp <= 22 && rng() < 0.45);
     if (fatalRisk) {
+      p.hp = 0;
+      p.dead = true;
       p.causeOfDeath = `Fatal cardiac arrest after stacking ${spec.label.toLowerCase()} (stack ${newStack}).`;
       recordDeath(next);
       next.feed.unshift({

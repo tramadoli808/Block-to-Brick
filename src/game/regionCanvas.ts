@@ -1,4 +1,5 @@
 import { BIOME_META } from './data';
+import { edgeMidOffset } from './railRenderer';
 import {
   findConnector,
   getIncomingEdgeWaterProfiles,
@@ -257,53 +258,123 @@ function bakeGhostStamp(
 
   // Paint ghost rail corridor & station pad across neighboring land sector stamps
   if (!isWaterSector(sector) && sector.hasRail) {
-    const portals: Array<{ edge: 'n' | 's' | 'w' | 'e'; c: number; r: number }> = [];
-    if (sector.edgeRailCols?.n?.length) portals.push({ edge: 'n', c: sector.edgeRailCols.n[0], r: 0 });
-    if (sector.edgeRailCols?.s?.length) portals.push({ edge: 's', c: sector.edgeRailCols.s[0], r: gridSize - 1 });
-    if (sector.edgeRailRows?.w?.length) portals.push({ edge: 'w', c: 0, r: sector.edgeRailRows.w[0] });
-    if (sector.edgeRailRows?.e?.length) portals.push({ edge: 'e', c: gridSize - 1, r: sector.edgeRailRows.e[0] });
+    const railLine = sector.snapshot?.city.railLine ?? sector.previewRailLine;
+    const waypoints = railLine?.waypoints;
 
-    if (portals.length >= 2) {
-      const pA = portals[0];
-      const pB = portals[1];
-      const ax = baseX(pA.c, pA.r);
-      const ay = baseY(pA.c, pA.r) + halfH;
-      const bx = baseX(pB.c, pB.r);
-      const by = baseY(pB.c, pB.r) + halfH;
-      const isPerp =
-        ((pA.edge === 'n' || pA.edge === 's') && (pB.edge === 'w' || pB.edge === 'e')) ||
-        ((pB.edge === 'n' || pB.edge === 's') && (pA.edge === 'w' || pA.edge === 'e'));
-      const cornerC = pA.edge === 'n' || pA.edge === 's' ? pA.c : pB.c;
-      const cornerR = pA.edge === 'n' || pA.edge === 's' ? pB.r : pA.r;
-      const cx = baseX(cornerC, cornerR);
-      const cy = baseY(cornerC, cornerR) + halfH;
+    if (waypoints && waypoints.length >= 2) {
+      const traceSpline = () => {
+        ctx.beginPath();
+        for (let k = 0; k < waypoints.length; k++) {
+          const wp = waypoints[k];
+          const [ec0, er0] = edgeMidOffset(wp.entry);
+          const [ec1, er1] = edgeMidOffset(wp.exit);
+          const x0 = baseX(wp.col + ec0, wp.row + er0);
+          const y0 = baseY(wp.col + ec0, wp.row + er0);
+          const x1 = baseX(wp.col + 0.5, wp.row + 0.5);
+          const y1 = baseY(wp.col + 0.5, wp.row + 0.5);
+          const x2 = baseX(wp.col + ec1, wp.row + er1);
+          const y2 = baseY(wp.col + ec1, wp.row + er1);
+          if (k === 0) ctx.moveTo(x0, y0);
+          if (wp.curve) ctx.quadraticCurveTo(x1, y1, x2, y2);
+          else ctx.lineTo(x2, y2);
+        }
+      };
 
       ctx.save();
       ctx.lineCap = 'round';
-      ctx.strokeStyle = 'rgba(54, 48, 42, 0.72)';
-      ctx.lineWidth = 4;
-      ctx.beginPath();
-      ctx.moveTo(ax, ay);
-      if (isPerp) ctx.quadraticCurveTo(cx, cy, bx, by);
-      else ctx.lineTo(bx, by);
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = 'rgba(54, 48, 42, 0.78)';
+      ctx.lineWidth = 3.6;
+      traceSpline();
       ctx.stroke();
 
-      ctx.strokeStyle = 'rgba(138, 146, 158, 0.56)';
-      ctx.lineWidth = 1.4;
-      ctx.setLineDash([3, 3]);
-      ctx.beginPath();
-      ctx.moveTo(ax, ay);
-      if (isPerp) ctx.quadraticCurveTo(cx, cy, bx, by);
-      else ctx.lineTo(bx, by);
+      ctx.strokeStyle = 'rgba(156, 166, 180, 0.68)';
+      ctx.lineWidth = 1.3;
+      ctx.setLineDash([2.5, 2.5]);
+      traceSpline();
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // Tiny ghost station platform marker along the corridor
-      const midX = isPerp ? (ax + 2 * cx + bx) * 0.25 : (ax + bx) * 0.5;
-      const midY = isPerp ? (ay + 2 * cy + by) * 0.25 : (ay + by) * 0.5;
-      ctx.fillStyle = 'rgba(111, 162, 212, 0.65)';
-      ctx.fillRect(Math.round(midX - 2.5), Math.round(midY - 2), 5, 4);
+      const stops = railLine?.stops;
+      if (stops && stops.length > 0) {
+        for (const st of stops) {
+          const stX = baseX(st.col + 0.5, st.row + 0.5);
+          const stY = baseY(st.col + 0.5, st.row + 0.5);
+          if (st.isMain) {
+            ctx.fillStyle = 'rgba(32, 42, 56, 0.85)';
+            ctx.fillRect(Math.round(stX - 3.5), Math.round(stY - 2.5), 7, 5);
+            ctx.fillStyle = 'rgba(118, 178, 232, 0.88)';
+            ctx.fillRect(Math.round(stX - 2.5), Math.round(stY - 1.5), 5, 3);
+          } else {
+            ctx.fillStyle = 'rgba(111, 162, 212, 0.68)';
+            ctx.fillRect(Math.round(stX - 1.5), Math.round(stY - 1.5), 3, 3);
+          }
+        }
+      } else {
+        const midWp = waypoints[Math.floor(waypoints.length / 2)];
+        const stX = baseX(midWp.col + 0.5, midWp.row + 0.5);
+        const stY = baseY(midWp.col + 0.5, midWp.row + 0.5);
+        ctx.fillStyle = 'rgba(111, 162, 212, 0.72)';
+        ctx.fillRect(Math.round(stX - 2.5), Math.round(stY - 2), 5, 4);
+      }
       ctx.restore();
+    } else {
+      const portals: Array<{ edge: 'n' | 's' | 'w' | 'e'; c: number; r: number }> = [];
+      if (sector.edgeRailCols?.n?.length) portals.push({ edge: 'n', c: sector.edgeRailCols.n[0], r: 0 });
+      if (sector.edgeRailCols?.s?.length) portals.push({ edge: 's', c: sector.edgeRailCols.s[0], r: gridSize - 1 });
+      if (sector.edgeRailRows?.w?.length) portals.push({ edge: 'w', c: 0, r: sector.edgeRailRows.w[0] });
+      if (sector.edgeRailRows?.e?.length) portals.push({ edge: 'e', c: gridSize - 1, r: sector.edgeRailRows.e[0] });
+
+      if (portals.length >= 2) {
+        const pA = portals[0];
+        const pB = portals[1];
+        const [eA0, eA1] = edgeMidOffset(pA.edge);
+        const [eB0, eB1] = edgeMidOffset(pB.edge);
+        const ax = baseX(pA.c + eA0, pA.r + eA1);
+        const ay = baseY(pA.c + eA0, pA.r + eA1);
+        const bx = baseX(pB.c + eB0, pB.r + eB1);
+        const by = baseY(pB.c + eB0, pB.r + eB1);
+        const isPerp =
+          ((pA.edge === 'n' || pA.edge === 's') && (pB.edge === 'w' || pB.edge === 'e')) ||
+          ((pB.edge === 'n' || pB.edge === 's') && (pA.edge === 'w' || pA.edge === 'e'));
+        const isAlignedOpp = !isPerp && ((pA.edge === 'n' || pA.edge === 's') ? pA.c === pB.c : pA.r === pB.r);
+
+        const traceFallback = () => {
+          ctx.beginPath();
+          ctx.moveTo(ax, ay);
+          if (isPerp) {
+            const cornerC = pA.edge === 'n' || pA.edge === 's' ? pA.c : pB.c;
+            const cornerR = pA.edge === 'n' || pA.edge === 's' ? pB.r : pA.r;
+            ctx.lineTo(baseX(cornerC + 0.5, cornerR + 0.5), baseY(cornerC + 0.5, cornerR + 0.5));
+          } else if (!isAlignedOpp) {
+            const mid = Math.floor(gridSize / 2);
+            if (pA.edge === 'w' || pA.edge === 'e') {
+              ctx.lineTo(baseX(mid + 0.5, pA.r + 0.5), baseY(mid + 0.5, pA.r + 0.5));
+              ctx.lineTo(baseX(mid + 0.5, pB.r + 0.5), baseY(mid + 0.5, pB.r + 0.5));
+            } else {
+              ctx.lineTo(baseX(pA.c + 0.5, mid + 0.5), baseY(pA.c + 0.5, mid + 0.5));
+              ctx.lineTo(baseX(pB.c + 0.5, mid + 0.5), baseY(pB.c + 0.5, mid + 0.5));
+            }
+          }
+          ctx.lineTo(bx, by);
+        };
+
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.strokeStyle = 'rgba(54, 48, 42, 0.72)';
+        ctx.lineWidth = 3.6;
+        traceFallback();
+        ctx.stroke();
+
+        ctx.strokeStyle = 'rgba(138, 146, 158, 0.56)';
+        ctx.lineWidth = 1.3;
+        ctx.setLineDash([2.5, 2.5]);
+        traceFallback();
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
+      }
     }
   }
 
@@ -437,8 +508,12 @@ function getOrBakeStamp(
   const incomingWater = getIncomingEdgeWaterProfiles(region, sector);
   const snapCount = sector.snapshot?.tilePatches?.length ?? 0;
   const gangCount = sector.snapshot?.gangSummaries?.length ?? 0;
+  const railLine = sector.snapshot?.city.railLine ?? sector.previewRailLine;
+  const wpCount = railLine?.waypoints?.length ?? 0;
+  const midWp = wpCount > 0 ? railLine!.waypoints![Math.floor(wpCount / 2)] : undefined;
+  const stopSig = (railLine?.stops ?? []).map((s) => `${s.col},${s.row},${s.isMain ? 1 : 0}`).join(';');
   const railSig = sector.hasRail
-    ? `1:${sector.edgeRailCols?.n?.[0] ?? ''},${sector.edgeRailCols?.s?.[0] ?? ''},${sector.edgeRailRows?.w?.[0] ?? ''},${sector.edgeRailRows?.e?.[0] ?? ''}`
+    ? `1:${sector.edgeRailCols?.n?.[0] ?? ''},${sector.edgeRailCols?.s?.[0] ?? ''},${sector.edgeRailRows?.w?.[0] ?? ''},${sector.edgeRailRows?.e?.[0] ?? ''}:${railLine?.shape ?? ''}:${wpCount}:${midWp ? `${midWp.col},${midWp.row}` : ''}:${stopSig}`
     : '0';
   const adjKey = `${getAdjWaterMask(adjWater)}:${incomingWater.n ?? ''}:${incomingWater.e ?? ''}:${incomingWater.s ?? ''}:${incomingWater.w ?? ''}:${sector.lastVisitedTurn ?? 0}:${sector.crisisHint ?? ''}:${sector.policeSweepActive ? 1 : 0}:${snapCount}:${gangCount}:${railSig}`;
   const existing = cache.stamps.get(sector.id);
@@ -807,7 +882,7 @@ export function drawRegionGhostLayer(
       let hasPair = false;
       if (rdx === 0 && rdy === -1) {
         const a = activeSector.edgeRailCols?.n?.[0];
-        const b = sec.edgeRailCols?.s?.[0] ?? a;
+        const b = sec.edgeRailCols?.s?.[0];
         if (a !== undefined && b !== undefined) {
           rc1 = a; rr1 = 0.6;
           rc2 = b; rr2 = -reach;
@@ -815,7 +890,7 @@ export function drawRegionGhostLayer(
         }
       } else if (rdx === 0 && rdy === 1) {
         const a = activeSector.edgeRailCols?.s?.[0];
-        const b = sec.edgeRailCols?.n?.[0] ?? a;
+        const b = sec.edgeRailCols?.n?.[0];
         if (a !== undefined && b !== undefined) {
           rc1 = a; rr1 = gridSize - 1.6;
           rc2 = b; rr2 = gridSize - 1 + reach;
@@ -823,7 +898,7 @@ export function drawRegionGhostLayer(
         }
       } else if (rdx === -1 && rdy === 0) {
         const a = activeSector.edgeRailRows?.w?.[0];
-        const b = sec.edgeRailRows?.e?.[0] ?? a;
+        const b = sec.edgeRailRows?.e?.[0];
         if (a !== undefined && b !== undefined) {
           rc1 = 0.6; rr1 = a;
           rc2 = -reach; rr2 = b;
@@ -831,7 +906,7 @@ export function drawRegionGhostLayer(
         }
       } else {
         const a = activeSector.edgeRailRows?.e?.[0];
-        const b = sec.edgeRailRows?.w?.[0] ?? a;
+        const b = sec.edgeRailRows?.w?.[0];
         if (a !== undefined && b !== undefined) {
           rc1 = gridSize - 1.6; rr1 = a;
           rc2 = gridSize - 1 + reach; rr2 = b;

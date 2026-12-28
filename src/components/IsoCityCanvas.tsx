@@ -2307,7 +2307,8 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
         let trainActiveNow = false;
         let activeHeadS = 0;
         const tsRef = trainStateRef.current;
-        if (trainTriggerNonce !== tsRef.lastTrigger) {
+        const triggeredNow = trainTriggerNonce !== tsRef.lastTrigger;
+        if (triggeredNow) {
           tsRef.lastTrigger = trainTriggerNonce;
           tsRef.pauseTimer = 0;
           tsRef.dwellTimer = 0;
@@ -2329,17 +2330,23 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
             ts.seedKey = seedKey;
             ts.dir = (citySeed % 2 === 0 ? 1 : -1) as 1 | -1;
             ts.maxSpeed = isCommuter ? 1.55 : 1.12;
-            ts.curSpeed = ts.maxSpeed * 0.85;
             ts.carCount = carCount;
-            ts.headPos = clamp(
-              ts.dir === 1 ? mainStopS - 1.8 : mainStopS + 1.8,
-              0.8,
-              Math.max(1.2, M - 0.8)
-            );
             ts.pauseTimer = 0;
             ts.dwellTimer = 0;
             ts.dwelledStops = new Set();
-            ts.forceRun = false;
+            if (triggeredNow) {
+              ts.forceRun = true;
+              ts.curSpeed = Math.max(0.75, ts.maxSpeed * 0.65);
+              ts.headPos = ts.dir === 1 ? 0.15 : Math.max(0.2, M - 0.15);
+            } else {
+              ts.curSpeed = ts.maxSpeed * 0.85;
+              ts.headPos = clamp(
+                ts.dir === 1 ? mainStopS - 1.8 : mainStopS + 1.8,
+                0.8,
+                Math.max(1.2, M - 0.8)
+              );
+              ts.forceRun = false;
+            }
           }
 
           const dtSec = dt / 1000;

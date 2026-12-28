@@ -1367,6 +1367,7 @@ export interface RegionSector {
   hasRail?: boolean;
   edgeRailCols?: { n?: number[]; s?: number[] };
   edgeRailRows?: { w?: number[]; e?: number[] };
+  previewRailLine?: CityRailLine | null;
   snapshot?: RegionSectorSnapshot | null;
 }
 
