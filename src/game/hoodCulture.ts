@@ -333,12 +333,14 @@ export function tickMusicCatalogMonthly(
   let activeCount = 0;
   const studioMod = state.city.activeModifier === 'studio_boom' ? 1.32 : state.city.activeModifier === 'recession' ? 0.86 : 1;
 
+  const labelMult = p.labelDealActive ? 1.45 : 1;
+
   for (const rel of releases) {
     if (rel.monthsLeft <= 0) continue;
     activeCount += 1;
     const dissBoost = rel.dissTargetName ? 1.25 : 1;
     const buzzFactor = 0.45 + rel.buzz / 105;
-    const payout = Math.max(12, Math.round(rel.monthlyBase * buzzFactor * studioMod * dissBoost));
+    const payout = Math.max(12, Math.round(rel.monthlyBase * buzzFactor * studioMod * dissBoost * labelMult));
     totalRoyalty += payout;
     rel.totalEarned += payout;
     rel.monthsLeft -= 1;
@@ -396,7 +398,8 @@ export function getDrugWholesalePrice(state: GameState, tier: DrugTierId): numbe
   const base = DRUG_TIER_CATALOG[tier].wholesaleCost;
   const streetDiscount = Math.min(0.14, ((state.player.skills?.street ?? 12) * 0.002));
   const gangDiscount = state.player.gangId ? 0.06 : 0;
-  return Math.max(45, Math.round(getKarmaPrice(base, state.player.karma ?? 0, 'plug') * (1 - streetDiscount - gangDiscount)));
+  const townDiscount = state.region && state.region.sectors[state.region.activeSectorKey]?.kind === 'town' ? 0.18 : 0;
+  return Math.max(38, Math.round(getKarmaPrice(base, state.player.karma ?? 0, 'plug') * (1 - streetDiscount - gangDiscount - townDiscount)));
 }
 
 export function buyDrugWholesale(
@@ -527,7 +530,13 @@ export function flipDrugStash(
   const unitPrice =
     spec.streetPriceMin + Math.floor(rng() * (spec.streetPriceMax - spec.streetPriceMin + 1));
   const streetMult = 1 + Math.min(0.28, (p.skills.street ?? 12) * 0.004) + (p.gangId ? 0.08 : 0);
-  const payout = Math.round(unitPrice * units * zoneBonus * streetMult * (mode === 'bulk' ? 0.94 : 1));
+  const activeSec = next.region ? next.region.sectors[next.region.activeSectorKey] : undefined;
+  const satVal = clamp(activeSec?.saturation ?? 0, 0, 100);
+  const satMult = satVal <= 20 ? 1 : 1 - ((satVal - 20) / 80) * 0.32;
+  const payout = Math.round(unitPrice * units * zoneBonus * streetMult * satMult * (mode === 'bulk' ? 0.94 : 1));
+  if (activeSec) {
+    activeSec.saturation = clamp(satVal + (mode === 'bulk' ? 14 : 8), 0, 100);
+  }
   const heatGain = Math.round(spec.flipHeat * (mode === 'bulk' ? 1.55 : 1));
 
   p.cash += payout;

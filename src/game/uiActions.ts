@@ -162,7 +162,13 @@ export function resolveAmbushAction(
     p.tileRow = a.prevRow;
     p.food = clamp(p.food - 8, 0, 100);
     if (v) damageActiveVehicle(next, 6);
-    const scrapeChance = clamp(0.42 + perc.fleePenalty - (v ? v.escapeBonus * 0.012 : 0), 0.08, 0.85);
+    const condPenalty = v && (v.condition ?? 100) < 45 ? 0.14 : 0;
+    const tuneBonus = v ? (v.tuneLevel ?? 0) * 0.05 : 0;
+    const scrapeChance = clamp(
+      0.42 + perc.fleePenalty + condPenalty - (v ? v.escapeBonus * 0.012 : 0) - tuneBonus,
+      0.06,
+      0.88
+    );
     const scrape = Math.random() < scrapeChance ? 9 : 0;
     p.hp = clamp(p.hp - scrape, 0, p.maxHp);
     title = v ? `Reversed Out in ${v.name}` : perc.limp ? 'Limped Back Down the Alley' : 'Cut Back Down the Alley';
@@ -232,7 +238,14 @@ export function resolveAmbushAction(
   return { state: next, resumePath };
 }
 
-export function buyPropertyAction(prev: GameState, tile: Tile): GameState {
+export function buyPropertyAction(
+  prev: GameState,
+  tile: Tile,
+  opts?: { requirePresence?: boolean }
+): GameState {
+  if (opts?.requirePresence && (prev.player.tileCol !== tile.col || prev.player.tileRow !== tile.row)) {
+    return prev;
+  }
   const pct = prev.player.nextPropDiscountPct ?? 0;
   const finalPrice = pct > 0 ? Math.max(40, Math.round(tile.price * (1 - pct / 100))) : tile.price;
   if (prev.prison || tile.owner === 'player' || prev.player.cash + prev.player.bank < finalPrice) return prev;
@@ -677,10 +690,17 @@ export function gasStationAction(prev: GameState): GameState {
 
 export function laborShiftAction(prev: GameState, kind: 'dock' | 'factory', locationLabel: string): GameState {
   if (prev.prison || !canUseTurnAction(prev, 'tile:labor', 1)) return prev;
-  const pay = kind === 'dock' ? 580 : 490;
+  const basePay = kind === 'dock' ? 580 : 490;
+  const activeSec = prev.region?.sectors[prev.region.activeSectorKey];
+  const satVal = clamp(activeSec?.saturation ?? 0, 0, 100);
+  const satMult = satVal <= 20 ? 1 : 1 - ((satVal - 20) / 80) * 0.32;
+  const pay = Math.round(basePay * satMult);
   const heatGain = kind === 'dock' ? 9 : 2;
   const next = cloneGameState(prev);
   recordTurnAction(next, 'tile:labor');
+  if (next.region?.sectors[next.region.activeSectorKey]) {
+    next.region.sectors[next.region.activeSectorKey].saturation = clamp(satVal + 10, 0, 100);
+  }
   next.player.cash += pay;
   next.player.peakCash = Math.max(next.player.peakCash, next.player.cash + next.player.bank);
   next.player.food = clamp(next.player.food - 10, 0, 100);

@@ -22,7 +22,7 @@ import {
   getSetTransferRelation,
   type FoundGangOptions,
 } from '../game/gangPolitics';
-import { getSectorDisplayName, isRecordInActiveSector, isRegionActive } from '../game/engine';
+import { getRegionalGangLinks, getSectorDisplayName, isRecordInActiveSector, isRegionActive } from '../game/engine';
 import { ensureTrackedNpcStats } from '../game/npcStats';
 import type { Gang, GangId, GameState, Npc, RegionSectorKey } from '../game/types';
 import { canUseTurnAction } from '../game/utils';
@@ -55,6 +55,10 @@ interface SelfGangTabProps {
   onOpenNpc: (npcId: string) => void;
   onJumpToTile: (col: number, row: number) => void;
   onSyncRoster: () => void;
+  onReinforceSatellite?: (sectorKey: RegionSectorKey, gangId: GangId) => void;
+  onBrokerPact?: (sectorKey: RegionSectorKey, gangId: GangId) => void;
+  onBorderRaid?: (sectorKey: RegionSectorKey, gangId: GangId) => void;
+  onOpenRegionSector?: (sectorKey: RegionSectorKey) => void;
 }
 
 export const SelfGangTab: React.FC<SelfGangTabProps> = ({
@@ -69,6 +73,10 @@ export const SelfGangTab: React.FC<SelfGangTabProps> = ({
   onOpenNpc,
   onJumpToTile,
   onSyncRoster,
+  onReinforceSatellite,
+  onBrokerPact,
+  onBorderRaid,
+  onOpenRegionSector,
 }) => {
   const p = state.player;
   const gang = p.gangId ? state.gangs.find((g) => g.id === p.gangId && g.isActive) ?? null : null;
@@ -867,6 +875,124 @@ export const SelfGangTab: React.FC<SelfGangTabProps> = ({
         </div>
       </section>
 
+      {/* Regional Crew Network (Border Raids, Sister Sets & Cross-Sector Pacts) */}
+      {isRegionActive(state) && (() => {
+        const links = getRegionalGangLinks(state);
+        const reinforceCd = gang.lastReinforceTurn !== undefined ? Math.max(0, 2 - (state.turn - gang.lastReinforceTurn)) : 0;
+        const raidCd = gang.lastBorderRaidTurn !== undefined ? Math.max(0, 3 - (state.turn - gang.lastBorderRaidTurn)) : 0;
+        const isJailed = Boolean(state.prison && state.prison.monthsLeft > 0);
+        return (
+          <section className="border border-[#262632] bg-[#111115] p-4 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="flex items-center gap-1.5 text-xs font-semibold text-[#ecebe4]">
+                <GitBranch className="h-3.5 w-3.5 text-[#d6a754]" /> Regional Crew Network
+              </h4>
+              <span className="text-[10px] text-[#9896a3] tabular-nums">
+                {links.length > 0 ? `${links.length} scouted crew${links.length === 1 ? '' : 's'}` : 'No neighbors scouted'}
+                {reinforceCd > 0 ? ` · Runners ${reinforceCd}m` : ''}
+                {raidCd > 0 ? ` · Raid cd ${raidCd}m` : ''}
+              </span>
+            </div>
+            {links.length === 0 ? (
+              <p className="text-[11px] text-[#9896a3]">
+                Visit a neighboring city or town to reveal rival crews, back a sister set, or run cross-border raids.
+              </p>
+            ) : (
+              <div className="divide-y divide-[#262632]">
+                {links.map((lk) => {
+                  const isSister = lk.parentRegionalGangId === gang.id;
+                  const canReinforce = !isJailed && reinforceCd === 0 && state.player.cash >= 150 && (isSister || lk.posture === 'allied');
+                  const canPact = !isJailed && state.player.cash >= 120 && lk.posture !== 'allied';
+                  const canRaid = !isJailed && lk.adjacent && !isSister && gang.strength >= 35 && raidCd === 0;
+                  const postureText =
+                    isSister
+                      ? 'Sister Set'
+                      : lk.posture === 'allied'
+                        ? 'Ally · Peace'
+                        : lk.posture === 'hostile'
+                          ? 'Hostile'
+                          : lk.posture === 'strained'
+                            ? 'Strained'
+                            : 'Neutral';
+                  const postureTone =
+                    isSister || lk.posture === 'allied'
+                      ? 'text-[#4fb477]'
+                      : lk.posture === 'hostile'
+                        ? 'text-[#d96363]'
+                        : lk.posture === 'strained'
+                          ? 'text-[#d6a754]'
+                          : 'text-[#9896a3]';
+                  return (
+                    <div key={`${lk.sectorKey}_${lk.gangId}`} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs">
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className="inline-block h-2.5 w-2.5 shrink-0 border border-[#0a0a0c]"
+                            style={{ backgroundColor: lk.color }}
+                            aria-hidden="true"
+                          />
+                          <span className="font-semibold text-[#ecebe4]">{lk.name}</span>
+                          <span className="text-[10px] text-[#9896a3]">[{lk.tag}]</span>
+                          <span className={`text-[10px] font-medium ${postureTone}`}>{postureText}</span>
+                        </div>
+                        <div className="text-[10px] text-[#9896a3] tabular-nums">
+                          {lk.sectorName} ({lk.sectorKey}){lk.adjacent ? ' · Border' : ''} · Str {lk.strength} · {lk.turfCount} blocks
+                          {lk.borderRaid ? (
+                            <span className="text-[#d96363]"> · Raid Alert ({lk.borderRaid.aggressorTag})</span>
+                          ) : null}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {onOpenRegionSector && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenRegionSector(lk.sectorKey)}
+                            className="h-8 border border-[#262632] bg-[#0a0a0c] px-2.5 text-[10px] text-[#d8d4c8] hover:border-[#d8d4c8] whitespace-nowrap"
+                          >
+                            Map
+                          </button>
+                        )}
+                        {onReinforceSatellite && (isSister || lk.posture === 'allied') && (
+                          <button
+                            type="button"
+                            disabled={!canReinforce}
+                            onClick={() => onReinforceSatellite(lk.sectorKey, lk.gangId)}
+                            className="h-8 border border-[#2e8b57] bg-[#132118] px-2.5 text-[10px] font-medium text-[#4fb477] hover:border-[#4fb477] disabled:opacity-40 whitespace-nowrap"
+                          >
+                            Back $150
+                          </button>
+                        )}
+                        {onBrokerPact && !isSister && lk.posture !== 'allied' && (
+                          <button
+                            type="button"
+                            disabled={!canPact}
+                            onClick={() => onBrokerPact(lk.sectorKey, lk.gangId)}
+                            className="h-8 border border-[#4a7ba7] bg-[#121c26] px-2.5 text-[10px] font-medium text-[#6fa2d4] hover:border-[#6fa2d4] disabled:opacity-40 whitespace-nowrap"
+                          >
+                            Pact $120
+                          </button>
+                        )}
+                        {onBorderRaid && !isSister && (
+                          <button
+                            type="button"
+                            disabled={!canRaid}
+                            title={!lk.adjacent ? 'Must be an adjacent sector' : gang.strength < 35 ? 'Requires 35+ strength' : undefined}
+                            onClick={() => onBorderRaid(lk.sectorKey, lk.gangId)}
+                            className="h-8 border border-[#b23a3a] bg-[#1f1313] px-2.5 text-[10px] font-medium text-[#e08282] hover:border-[#d96363] disabled:opacity-40 whitespace-nowrap"
+                          >
+                            Border Raid
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        );
+      })()}
+
       {/* 5-State Diplomacy Matrix */}
       {(() => {
         const diploAccess = getDiplomacyAccess(state, gang);
@@ -876,7 +1002,7 @@ export const SelfGangTab: React.FC<SelfGangTabProps> = ({
               <h4 className="flex items-center gap-1.5 text-xs font-semibold text-[#ecebe4]">
                 <Handshake className="h-3.5 w-3.5 text-[#6fa2d4]" /> Street Diplomacy ({rivals.length} active factions)
               </h4>
-              <span className="text-[10px] uppercase text-[#6c6a76]">
+              <span className="text-[10px] text-[#9896a3]">
                 {diploAccess.canBloodWar
                   ? 'Full Authority (Shot Caller)'
                   : diploAccess.canDiplo
@@ -901,22 +1027,22 @@ export const SelfGangTab: React.FC<SelfGangTabProps> = ({
                 const canBlood = diploAccess.canBloodWar && canUseTurnAction(state, `gang:diplo:${r.id}`, 1);
                 return (
                   <div key={r.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs">
-                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
                       <PaletteSwatch gang={r} size="sm" />
                       <span className="font-semibold text-[#ecebe4]">{r.name}</span>
-                      <span className="text-[10px] text-[#6c6a76]">[{r.tag}]</span>
+                      <span className="text-[10px] text-[#9896a3]">[{r.tag}]</span>
                       {rParent && (
-                        <span className="text-[9px] uppercase text-[#9896a3]">
-                          {r.betrayedParent ? `ex-${rParent.tag}` : `set/${rParent.tag}`}
+                        <span className="text-[10px] text-[#9896a3]">
+                          · {r.betrayedParent ? `ex-${rParent.tag}` : `set/${rParent.tag}`}
                         </span>
                       )}
                       {setRel.isOnGoodTerms && (
-                        <span className="text-[9px] uppercase text-[#4fb477]">
-                          {setRel.relationLabel}
+                        <span className="text-[10px] text-[#4fb477]">
+                          · {setRel.relationLabel}
                         </span>
                       )}
                       <span
-                        className={`text-[10px] font-semibold uppercase ${
+                        className={`text-[10px] font-semibold capitalize ${
                           tr.status === 'blood'
                             ? 'text-[#d96363]'
                             : tr.status === 'alliance'
@@ -925,26 +1051,26 @@ export const SelfGangTab: React.FC<SelfGangTabProps> = ({
                                 ? 'text-[#4fb477]'
                                 : tr.status === 'beef'
                                   ? 'text-[#c8963e]'
-                                  : 'text-[#6c6a76]'
+                                  : 'text-[#9896a3]'
                         }`}
                       >
                         {tr.status === 'truce'
-                          ? `truce${turnsLeft > 0 ? ` (${turnsLeft}m)` : ''}`
+                          ? `Truce${turnsLeft > 0 ? ` (${turnsLeft}m)` : ''}`
                           : tr.status}
                       </span>
                       {tr.disrespect > 0 && (
-                        <span className="text-[9px] text-[#9896a3] tabular-nums">dis {tr.disrespect}%</span>
+                        <span className="text-[10px] text-[#9896a3] tabular-nums">· Dis {tr.disrespect}%</span>
                       )}
                       {sharesBorder && (
-                        <span className="text-[9px] uppercase text-[#d6a754]">border</span>
+                        <span className="text-[10px] text-[#d6a754]">· Border</span>
                       )}
                       {r.cavalryActive && (
-                        <span className="border border-[#b23a3a] bg-[#211313] px-1.5 py-0.5 text-[9px] text-[#f0a3a3]">
-                          Cavalry
+                        <span className="text-[10px] font-medium text-[#f0a3a3]">
+                          · Cavalry
                         </span>
                       )}
                       {diploAccess.canDiplo && !canUseTurnAction(state, `gang:diplo:${r.id}`, 1) && (
-                        <span className="text-[9px] uppercase text-[#6c6a76]">· Done</span>
+                        <span className="text-[10px] text-[#9896a3]">· Done</span>
                       )}
                     </div>
                     <div className="flex flex-wrap gap-1.5">

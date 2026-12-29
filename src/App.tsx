@@ -180,12 +180,16 @@ import {
   stepDownFromGang,
   togglePropertyFront,
   tuneVehicle,
+  getVehicleTuneCost,
   uid,
   CATACLYSMS_PLUGIN_ID,
   CRISIS_META,
   clearCataclysmIfDisabled,
   clearCityCrisis,
   getChaosScore,
+  brokerRegionalPact,
+  launchRegionalBorderRaid,
+  reinforceSatelliteGang,
   triggerManualCrisis,
 } from './game/engine';
 import { logAssetManifestToConsole } from './game/assetRegistry';
@@ -221,12 +225,16 @@ import {
   buyRegionCargo,
   ensureRegionState,
   executeSeaAction,
+  getActiveBoat,
   getActiveRegionExits,
   getActiveSectorKey,
   getBorderExitForTile,
   getCrossingOptions,
   getNpcSectorKey,
+  getPlayerCargoCapacity,
+  getPlayerCargoUsed,
   getSectorDisplayName,
+  REGION_COMMODITIES,
   isAdjacentKeys,
   isNpcInActiveSector,
   isRecordInActiveSector,
@@ -272,6 +280,19 @@ import {
   runStreetCypher,
   useFromDrugStash,
 } from './game/hoodCulture';
+import {
+  claimBlockLead,
+  estimateRouteRisk,
+  generateMonthlyLeads,
+  getActiveSectorKind,
+  getFrontWashCap,
+  getSaturationLabel,
+  getSectorSaturation,
+  getSectorUnlockInfo,
+  isPlayerAtTile,
+  signCityLabelDeal,
+  washAtFrontProperty,
+} from './game/presenceAndLeads';
 import { canUseTurnAction, getTurnActionCount, recordTurnAction } from './game/utils';
 import type {
   BrowStyle,
@@ -297,6 +318,7 @@ import type {
   HealthConditionId,
   HeritageMixEntry,
   IrisToneId,
+  MonthlyLead,
   MouthExpression,
   MusicReleaseFormat,
   MuscleGroup,
@@ -398,6 +420,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<TabId>('map');
   const [feedSubTab, setFeedSubTab] = useState<FeedSubTab>('life');
   const [selfSubTab, setSelfSubTab] = useState<SelfSubTab>('profile');
+  const [gearSection, setGearSection] = useState<'armory' | 'assets'>('armory');
   const [selectedTileId, setSelectedTileId] = useState<string | null>(() => state.player.homeTileId || getFallbackHomeTileId(state));
   const [mobileTileExpanded, setMobileTileExpanded] = useState(false);
   const [mobileLandmarksOpen, setMobileLandmarksOpen] = useState(false);
@@ -1116,7 +1139,7 @@ export default function App() {
       return;
     }
     playSfx('coin', state.settings.muted);
-    setState((prev) => buyPropertyAction(prev, tile));
+    setState((prev) => buyPropertyAction(prev, tile, { requirePresence: true }));
   };
 
   const handleUpgradeProperty = (tileId: string, sectorKey?: RegionSectorKey) => {
@@ -1174,8 +1197,8 @@ export default function App() {
     playSfx(res.ok ? 'coin' : 'click', state.settings.muted);
   };
 
-  const handleTuneVehicle = (vehicleId: string) => {
-    const res = tuneVehicle(state, vehicleId);
+  const handleTuneVehicle = (vehicleId: string, requirePresence = false) => {
+    const res = tuneVehicle(state, vehicleId, requirePresence ? { requirePresence: true } : undefined);
     setState(res.state);
     setToast(res.msg);
     playSfx(res.ok ? 'milestone' : 'click', state.settings.muted);
@@ -1448,6 +1471,33 @@ export default function App() {
     playSfx('click', state.settings.muted);
   };
 
+  const handleReinforceSatellite = (sectorKey: RegionSectorKey, gangId: GangId) => {
+    const res = reinforceSatelliteGang(state, sectorKey, gangId);
+    setState(res.state);
+    setToast(res.msg);
+    playSfx(res.ok ? 'coin' : 'click', state.settings.muted);
+  };
+
+  const handleBrokerPact = (sectorKey: RegionSectorKey, gangId: GangId) => {
+    const res = brokerRegionalPact(state, sectorKey, gangId);
+    setState(res.state);
+    setToast(res.msg);
+    playSfx(res.ok ? 'milestone' : 'click', state.settings.muted);
+  };
+
+  const handleBorderRaid = (sectorKey: RegionSectorKey, gangId: GangId) => {
+    const res = launchRegionalBorderRaid(state, sectorKey, gangId);
+    setState(res.state);
+    setToast(res.msg);
+    playSfx(res.ok ? 'hit' : 'click', state.settings.muted);
+  };
+
+  const handleOpenRegionSector = (sectorKey: RegionSectorKey) => {
+    setSelectedRegionKey(sectorKey);
+    setActiveTab('map');
+    playSfx('click', state.settings.muted);
+  };
+
   const handleEnroll = (prog: Exclude<EducationLevel, 'none'>) => {
     const res = enrollProgram(state, prog);
     setState(res.state);
@@ -1654,6 +1704,38 @@ export default function App() {
     playSfx('click', state.settings.muted);
   };
 
+  const handlePlotLead = (lead: MonthlyLead) => {
+    playSfx('click', state.settings.muted);
+    if (regionEnabled && state.region && lead.sectorKey !== getActiveSectorKey(state)) {
+      setActiveTab('map');
+      setSelectedRegionKey(lead.sectorKey);
+      return;
+    }
+    setActiveTab('map');
+    if (lead.tileId) setSelectedTileId(lead.tileId);
+    if (lead.col !== undefined && lead.row !== undefined) {
+      setFocusRequest({ col: lead.col, row: lead.row, nonce: Date.now() });
+    }
+  };
+
+  const handleRideRailShortcut = (destStop: { tileId: string; col: number; row: number; label: string }) => {
+    if (state.prison) return setToast('Locked in county.');
+    if (state.player.cash < 5) return setToast('Rail fare is $5.');
+    playSfx('milestone', state.settings.muted);
+    setState((prev) => ({
+      ...prev,
+      player: {
+        ...prev.player,
+        cash: prev.player.cash - 5,
+        tileCol: destStop.col,
+        tileRow: destStop.row,
+      },
+    }));
+    setSelectedTileId(destStop.tileId);
+    setFocusRequest({ col: destStop.col, row: destStop.row, nonce: Date.now() });
+    setToast(`Rode safe rail to ${destStop.label} ($5)`);
+  };
+
   const updateSettings = (patch: Partial<GameSettings>) => {
     setState((prev) => ({
       ...prev,
@@ -1797,13 +1879,17 @@ export default function App() {
       return;
     }
     setRegionFade(true);
+    const arrivalState = {
+      ...res.state,
+      monthlyLeads: generateMonthlyLeads(res.state, createRng(res.state.city.seed + res.state.turn * 97)),
+    };
     const t1 = window.setTimeout(() => {
-      setState(res.state);
+      setState(arrivalState);
       setSelectedRegionKey(null);
       if (res.arrivalTileId) setSelectedTileId(res.arrivalTileId);
       setFocusRequest({
-        col: res.state.player.tileCol,
-        row: res.state.player.tileRow,
+        col: arrivalState.player.tileCol,
+        row: arrivalState.player.tileRow,
         nonce: Date.now(),
       });
       if (method === 'rail') {
@@ -1830,12 +1916,16 @@ export default function App() {
       !res.state.prison && res.state.region?.activeSectorKey !== state.region?.activeSectorKey;
     if (movedSector) {
       setRegionFade(true);
+      const arrivalState = {
+        ...res.state,
+        monthlyLeads: generateMonthlyLeads(res.state, createRng(res.state.city.seed + res.state.turn * 97)),
+      };
       const t1 = window.setTimeout(() => {
-        setState(res.state);
+        setState(arrivalState);
         if (res.arrivalTileId) setSelectedTileId(res.arrivalTileId);
         setFocusRequest({
-          col: res.state.player.tileCol,
-          row: res.state.player.tileRow,
+          col: arrivalState.player.tileCol,
+          row: arrivalState.player.tileRow,
           nonce: Date.now(),
         });
         if (chkMethod === 'rail') {
@@ -2610,7 +2700,14 @@ export default function App() {
     const tGang = tGangId ? state.gangs.find((g) => g.id === tGangId) : null;
     const district = getDistrict(state, selectedTile.districtId);
     const activePoi = selectedTile.poiType ?? selectedTile.landmark;
-    const isHere = selectedTile.col === state.player.tileCol && selectedTile.row === state.player.tileRow;
+    const isHere = isPlayerAtTile(state, selectedTile);
+    const routeRisk =
+      !isHere && !state.prison && selectedTile.isWalkable && !selectedTile.isWater
+        ? estimateRouteRisk(state, selectedTile.col, selectedTile.row)
+        : null;
+    const tileLeads = (state.monthlyLeads ?? []).filter(
+      (l) => !l.claimed && l.sectorKey === activeSectorKey && l.tileId === selectedTile.id
+    );
     const isOwned = selectedTile.owner === 'player';
     const prop = state.properties.find(
       (p) => p.tileId === selectedTile.id && isRecordInActiveSector(state, p.sectorKey)
@@ -2795,6 +2892,38 @@ export default function App() {
               >
                 {!selectedTile.isWalkable ? 'Waterway' : isHere ? 'Current Block' : isMoving ? 'Traveling…' : 'Travel Here'}
               </button>
+              {routeRisk && (
+                <div className="col-span-2 flex flex-wrap items-center justify-between gap-1.5 border border-[#262632] bg-[#0a0a0c] px-2 py-1.5 text-[10px]">
+                  <span className="flex items-center gap-1.5 tabular-nums">
+                    <span
+                      className={`font-semibold ${
+                        routeRisk.level === 'HOT'
+                          ? 'text-[#d96363]'
+                          : routeRisk.level === 'TURF'
+                            ? 'text-[#d6a754]'
+                            : 'text-[#4fb477]'
+                      }`}
+                    >
+                      {routeRisk.level}
+                    </span>
+                    <span className="text-[#9896a3]">{routeRisk.steps} blocks away</span>
+                    {routeRisk.revealGangs && routeRisk.rivalGangTags.length > 0 && (
+                      <span className="text-[#d6a754]">· {routeRisk.rivalGangTags.join(', ')}</span>
+                    )}
+                  </span>
+                  {routeRisk.hasRailShortcut && routeRisk.destStop && (
+                    <button
+                      type="button"
+                      disabled={state.player.cash < 5 || isMoving}
+                      onClick={() => handleRideRailShortcut(routeRisk.destStop!)}
+                      className="border border-[#4a7ba7] bg-[#121c26] px-1.5 py-0.5 text-[10px] font-medium text-[#6fa2d4] hover:border-[#6fa2d4] disabled:opacity-40"
+                    >
+                      Ride Rail $5
+                    </button>
+                  )}
+                </div>
+              )}
+
               {regionEnabled && state.region && (() => {
                 const borderExit = getBorderExitForTile(state, selectedTile);
                 if (!borderExit) return null;
@@ -2818,6 +2947,29 @@ export default function App() {
                   </button>
                 );
               })()}
+
+              {!isHere ? (
+                <div className="col-span-2 border border-[#262632] bg-[#0a0a0c] px-2.5 py-2 text-[10px] text-[#9896a3]">
+                  Go to this block to unlock local actions, deals, and services.
+                </div>
+              ) : (
+                <>
+                  {tileLeads.map((ld) => (
+                    <button
+                      key={ld.id}
+                      type="button"
+                      onClick={() => {
+                        const r = claimBlockLead(state, ld.id);
+                        setState(r.state);
+                        setToast(r.msg);
+                        playSfx(r.ok ? 'milestone' : 'click', state.settings.muted);
+                      }}
+                      className="col-span-2 flex h-9 items-center justify-between gap-2 border border-[#d6a754] bg-[#211a10] px-2.5 text-[11px] font-semibold text-[#ecebe4] hover:border-[#ecebe4]"
+                    >
+                      <span className="truncate">◆ Claim: {ld.title}</span>
+                      <span className="shrink-0 text-[10px] text-[#d6a754]">{ld.rewardHint}</span>
+                    </button>
+                  ))}
 
               {canBuy ? (
                 <button
@@ -2869,6 +3021,23 @@ export default function App() {
                   >
                     {prop.isFront ? 'Business Front Active (-3 heat/mo · 0% deposit fee)' : 'Convert to Business Front ($180)'}
                   </button>
+                  {prop.isFront && (
+                    <button
+                      type="button"
+                      disabled={prop.lastWashTurn === state.turn || state.player.cash <= 0}
+                      onClick={() => {
+                        const r = washAtFrontProperty(state, selectedTile.id);
+                        setState(r.state);
+                        setToast(r.msg);
+                        playSfx(r.ok ? 'coin' : 'click', state.settings.muted);
+                      }}
+                      className="col-span-2 h-8 border border-[#4fb477] bg-[#132018] px-2 text-[10px] font-medium text-[#ecebe4] hover:border-[#ecebe4] disabled:opacity-40 tabular-nums"
+                    >
+                      {prop.lastWashTurn === state.turn
+                        ? 'Front Register Washed (Done)'
+                        : `Wash Cash at Front (0% fee · up to $${getFrontWashCap(state)})`}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => handleSellProperty(selectedTile.id)}
@@ -3021,7 +3190,8 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     setActiveTab('self');
-                    setSelfSubTab('armory');
+                    setSelfSubTab('gear');
+                    setGearSection('armory');
                   }}
                   className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#c8963e] bg-[#211a10] text-[11px] text-[#ecebe4]"
                 >
@@ -3034,7 +3204,8 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     setActiveTab('self');
-                    setSelfSubTab('armory');
+                    setSelfSubTab('gear');
+                    setGearSection('armory');
                   }}
                   className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#b23a3a] bg-[#1f1313] text-[11px] text-[#e08282]"
                 >
@@ -3050,7 +3221,8 @@ export default function App() {
                       type="button"
                       onClick={() => {
                         setActiveTab('self');
-                        setSelfSubTab('assets');
+                        setSelfSubTab('gear');
+                        setGearSection('assets');
                       }}
                       className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#4a7ba7] bg-[#141d26] text-[11px] text-[#6fa2d4]"
                     >
@@ -3059,10 +3231,10 @@ export default function App() {
                     {activeVehicle && (activeVehicle.tuneLevel ?? 0) < 2 && (
                       <button
                         type="button"
-                        onClick={() => handleTuneVehicle(activeVehicle.id)}
-                        className="col-span-2 h-8 border border-[#c8963e] bg-[#211a10] text-[10px] font-medium text-[#d6a754]"
+                        onClick={() => handleTuneVehicle(activeVehicle.id, true)}
+                        className="col-span-2 h-8 border border-[#c8963e] bg-[#211a10] text-[10px] font-medium text-[#d6a754] tabular-nums"
                       >
-                        Tune {activeVehicle.name} S{(activeVehicle.tuneLevel ?? 0) + 1} ($220)
+                        Tune {activeVehicle.name} S{(activeVehicle.tuneLevel ?? 0) + 1} (${getVehicleTuneCost(state)})
                       </button>
                     )}
                     {activeVehicle && activeVehicle.hot && (
@@ -3070,7 +3242,7 @@ export default function App() {
                         type="button"
                         disabled={!canUseTurnAction(state, 'clean:replate', 1)}
                         onClick={() => {
-                          const r = replateVehicle(state, activeVehicle.id);
+                          const r = replateVehicle(state, activeVehicle.id, { requirePresence: true });
                           setState(r.state);
                           setToast(r.msg);
                           playSfx(r.ok ? 'metal' : 'click', state.settings.muted);
@@ -3085,14 +3257,14 @@ export default function App() {
                         type="button"
                         disabled={!canUseTurnAction(state, 'clean:chop', 1)}
                         onClick={() => {
-                          const r = chopVehicle(state, activeVehicle.id);
+                          const r = chopVehicle(state, activeVehicle.id, { requirePresence: true });
                           setState(r.state);
                           setToast(r.msg);
                           playSfx(r.ok ? 'coin' : 'click', state.settings.muted);
                         }}
                         className="col-span-2 h-8 border border-[#c8963e]/70 bg-[#211a10] text-[10px] font-medium text-[#d6a754] disabled:opacity-40"
                       >
-                        Chop {activeVehicle.name} (~${Math.max(40, Math.round(activeVehicle.value * 0.74 * clamp((activeVehicle.condition ?? 100) / 100, 0.45, 1)))})
+                        Chop {activeVehicle.name} (~${Math.max(40, Math.round(activeVehicle.value * 0.74 * (getActiveSectorKind(state) === 'town' ? 1.15 : 1) * clamp((activeVehicle.condition ?? 100) / 100, 0.45, 1)))})
                       </button>
                     )}
                     {impCar && (
@@ -3271,6 +3443,25 @@ export default function App() {
                     >
                       {canUseTurnAction(state, 'skill:music', 1) ? 'Train Music ($35)' : 'Train Music (Done)'}
                     </button>
+                    {getActiveSectorKind(state) === 'city' && !state.player.labelDealActive && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const r = signCityLabelDeal(state);
+                          setState(r.state);
+                          setToast(r.msg);
+                          playSfx(r.ok ? 'milestone' : 'click', state.settings.muted);
+                        }}
+                        className="h-7 w-full border border-[#d6a754] bg-[#211a10] text-[10px] font-semibold text-[#d6a754] hover:border-[#ecebe4]"
+                      >
+                        City Unlock: Sign Label Deal (1.45× Royalties)
+                      </button>
+                    )}
+                    {state.player.labelDealActive && (
+                      <div className="border border-[#d6a754]/50 bg-[#18140e] px-2 py-1 text-center text-[10px] text-[#d6a754]">
+                        Label Deal Active (1.45× Royalties)
+                      </div>
+                    )}
                   </div>
                 );
               })()}
@@ -3487,7 +3678,7 @@ export default function App() {
                         type="button"
                         onClick={() => {
                           setActiveTab('self');
-                          setSelfSubTab('actions');
+                          setSelfSubTab('ledger');
                         }}
                         className="h-8 border border-[#c8963e] bg-[#211a10] text-[10px] text-[#d6a754]"
                       >
@@ -3509,7 +3700,7 @@ export default function App() {
                     if (updated === state) return setToast('Already worked a labor shift this month.');
                     playSfx('coin', state.settings.muted);
                     setState(updated);
-                    setToast(`${kind === 'dock' ? 'Pier gig' : 'Factory shift'} +$${pay}`);
+                    setToast(`${kind === 'dock' ? 'Pier gig' : 'Factory shift'} ~$${pay}`);
                   }}
                   className="col-span-2 flex h-9 items-center justify-center gap-1 border border-[#c8963e] bg-[#211a10] text-[11px] text-[#ecebe4] disabled:opacity-40"
                 >
@@ -3517,10 +3708,48 @@ export default function App() {
                   {!canUseTurnAction(state, 'tile:labor', 1)
                     ? 'Shift Worked (Done)'
                     : activePoi === 'dock'
-                      ? 'Unload Harbor Cargo (+$580)'
-                      : 'Work Foundry Shift (+$490)'}
+                      ? 'Unload Harbor Cargo (~$580)'
+                      : 'Work Foundry Shift (~$490)'}
                 </button>
               )}
+
+              {activePoi === 'dock' && regionEnabled && state.region && (() => {
+                const waterNeighbor = REGION_SLOTS
+                  .map((sl) => state.region!.sectors[sl.key])
+                  .find((s) => s && isAdjacentKeys(activeSectorKey, s.key) && isWaterSector(s));
+                if (!waterNeighbor) return null;
+                return (
+                  <div className="col-span-2 space-y-1.5 border border-[#4a7ba7]/60 bg-[#101822] p-2">
+                    <div className="flex items-center justify-between text-[10px]">
+                      <span className="font-semibold text-[#9ecbf0]">Harbor Slip &amp; Sea Ops</span>
+                      <span className="text-[#9896a3]">{waterNeighbor.name}</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleRegionSeaAction(waterNeighbor.key, 'lay_low')}
+                        className="h-8 border border-[#4a7ba7] bg-[#14202c] px-1.5 text-[10px] font-medium text-[#ecebe4] hover:border-[#6fa2d4]"
+                      >
+                        Lay Low Offshore
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleRegionSeaAction(waterNeighbor.key, 'dump_hot_evidence')}
+                        className="h-8 border border-[#6fa2d4]/70 bg-[#121c26] px-1.5 text-[10px] font-medium text-[#9ecbf0] hover:border-[#ecebe4]"
+                      >
+                        Dump Evidence
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedRegionKey(waterNeighbor.key)}
+                      className="h-7 w-full border border-[#d6a754]/70 bg-[#1a150e] text-[10px] font-medium text-[#d6a754] hover:border-[#d6a754]"
+                    >
+                      Open Boat Slip &amp; Cargo Routes
+                    </button>
+                  </div>
+                );
+              })()}
 
               {activePoi === 'strip_mall' && (
                 <button
@@ -3671,6 +3900,8 @@ export default function App() {
                   <UserPlus className="h-3.5 w-3.5 text-[#4fb477]" />
                   {canUseTurnAction(state, 'tile:meet', 1) ? 'Meet Someone Here' : 'Met Someone (Done)'}
                 </button>
+              )}
+                </>
               )}
             </>
           )}
@@ -3956,7 +4187,7 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     setActiveTab('self');
-                    setSelfSubTab('actions');
+                    setSelfSubTab('ledger');
                     setActionCategory('crisis');
                     playSfx('click', state.settings.muted);
                   }}
@@ -4011,6 +4242,47 @@ export default function App() {
                   </span>
                   <span className="shrink-0 text-[10px] text-[#6fa2d4] tabular-nums">APY {state.city.bankApyPct}%/mo</span>
                 </div>
+              )}
+
+              {/* This Month's Leads */}
+              {!state.prison && (state.monthlyLeads ?? []).some((l) => !l.claimed) && (
+                <section className="border border-[#c8963e]/60 bg-[#16130f] p-2.5">
+                  <div className="mb-1.5 flex items-center justify-between text-[10px]">
+                    <span className="font-semibold tracking-wider text-[#d6a754] uppercase">
+                      ◆ This Month&apos;s Leads
+                    </span>
+                    <span className="text-[#9896a3] tabular-nums">
+                      {(state.monthlyLeads ?? []).filter((l) => !l.claimed).length} active
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+                    {(state.monthlyLeads ?? [])
+                      .filter((l) => !l.claimed)
+                      .map((ld) => (
+                        <div
+                          key={ld.id}
+                          className="flex flex-col justify-between gap-1.5 border border-[#262632] bg-[#0a0a0c] p-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="truncate text-[11px] font-semibold text-[#ecebe4]">{ld.title}</div>
+                            <div className="mt-0.5 line-clamp-2 text-[10px] leading-snug text-[#9896a3]">
+                              {ld.subtext}
+                            </div>
+                          </div>
+                          <div className="flex items-center justify-between gap-1.5 pt-0.5">
+                            <span className="text-[10px] font-medium text-[#d6a754] tabular-nums">{ld.rewardHint}</span>
+                            <button
+                              type="button"
+                              onClick={() => handlePlotLead(ld)}
+                              className="border border-[#c8963e] bg-[#211a10] px-2 py-0.5 text-[10px] font-semibold text-[#ecebe4] hover:border-[#ecebe4]"
+                            >
+                              Plot
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                  </div>
+                </section>
               )}
 
               {/* 2-way Segmented Sub-Tab */}
@@ -4240,6 +4512,7 @@ export default function App() {
                 cityBiome={state.city.biome}
                 railLine={state.city.railLine ?? null}
                 trainTriggerNonce={trainTriggerNonce}
+                monthlyLeads={state.monthlyLeads ?? []}
                 onSelectTile={(id) => {
                   setSelectedTileId(id);
                   playSfx('click', state.settings.muted);
@@ -4252,6 +4525,46 @@ export default function App() {
                   playSfx('click', state.settings.muted);
                 }}
               />
+
+              {!state.prison && !state.pendingAmbush && !selectedRegionKey && !state.pendingCheckpoint && (() => {
+                const satVal = getSectorSaturation(state);
+                const satMeta = getSaturationLabel(satVal);
+                const secUnlock = getSectorUnlockInfo(getActiveSectorKind(state));
+                const activeLeads = (state.monthlyLeads ?? []).filter((l) => !l.claimed);
+                return (
+                  <div className="pointer-events-none absolute top-2 left-2 z-20 flex max-w-[70vw] flex-wrap items-center gap-1">
+                    <div
+                      className="pointer-events-auto border border-[#262632] bg-[#111115]/92 px-2 py-1 text-[10px] backdrop-blur-sm tabular-nums"
+                      title={secUnlock.perks.join(' · ')}
+                    >
+                      <span className="font-semibold text-[#ecebe4]">{secUnlock.badge}</span>
+                      <span className="mx-1 text-[#5c5a66]">·</span>
+                      <span
+                        className={
+                          satMeta.tone === 'sat'
+                            ? 'text-[#d96363]'
+                            : satMeta.tone === 'warm'
+                              ? 'text-[#d6a754]'
+                              : 'text-[#4fb477]'
+                        }
+                      >
+                        {satMeta.label} {satMeta.pct}%
+                      </span>
+                    </div>
+                    {activeLeads.slice(0, 2).map((ld) => (
+                      <button
+                        key={ld.id}
+                        type="button"
+                        onClick={() => handlePlotLead(ld)}
+                        className="pointer-events-auto flex items-center gap-1 border border-[#c8963e]/75 bg-[#16130f]/94 px-2 py-1 text-[10px] font-medium text-[#ecebe4] hover:border-[#ecebe4]"
+                      >
+                        <span className="text-[#d6a754]">◆</span>
+                        <span className="max-w-[130px] truncate">{ld.title}</span>
+                      </button>
+                    ))}
+                  </div>
+                );
+              })()}
 
               {regionFade && (
                 <div className="pointer-events-none absolute inset-0 z-40 bg-[#0a0a0c]/80 transition-opacity duration-150" />
@@ -4574,10 +4887,19 @@ export default function App() {
                           <p className="truncate text-[10px] text-[#9896a3]">
                             {npc.role} · {npc.inPrison ? `County ${npc.prisonMonths}m` : npc.alive ? `${npc.age}y · ${npc.gender}` : 'Dead'}
                             {regionEnabled && npc.alive && !npc.inPrison ? (
-                              <span className={isNpcInActiveSector(state, npc) ? 'text-[#8c8a96]' : 'text-[#6fa2d4]'}>
+                              <span
+                                className={
+                                  npc.travelState?.kind === 'fleeing'
+                                    ? 'text-[#d96363]'
+                                    : isNpcInActiveSector(state, npc)
+                                      ? 'text-[#9896a3]'
+                                      : 'text-[#6fa2d4]'
+                                }
+                              >
                                 {' '}
-                                · In {getSectorDisplayName(state, getNpcSectorKey(npc))}
-                                {npc.travelState?.kind === 'visiting'
+                                · {npc.travelState?.kind === 'fleeing' ? 'Fled → ' : 'In '}
+                                {getSectorDisplayName(state, getNpcSectorKey(npc))}
+                                {npc.travelState
                                   ? ` (${Math.max(1, npc.travelState.returnTurn - state.turn)}m)`
                                   : ''}
                               </span>
@@ -4722,11 +5044,20 @@ export default function App() {
                           <p className="text-[11px] text-[#9896a3]">
                             {selectedNpc.role} · {selectedNpc.gender} ({nPr.subj}/{nPr.obj}) · {selectedNpc.traits.join(', ')} · age {selectedNpc.age}
                             {regionEnabled && selectedNpc.alive && !selectedNpc.inPrison ? (
-                              <span className={isNpcInActiveSector(state, selectedNpc) ? 'text-[#c4c1b8]' : 'text-[#6fa2d4]'}>
+                              <span
+                                className={
+                                  selectedNpc.travelState?.kind === 'fleeing'
+                                    ? 'text-[#d96363]'
+                                    : isNpcInActiveSector(state, selectedNpc)
+                                      ? 'text-[#c4c1b8]'
+                                      : 'text-[#6fa2d4]'
+                                }
+                              >
                                 {' '}
-                                · In {getSectorDisplayName(state, getNpcSectorKey(selectedNpc))}
-                                {selectedNpc.travelState?.kind === 'visiting'
-                                  ? ` · Visiting (${Math.max(1, selectedNpc.travelState.returnTurn - state.turn)}m)`
+                                · {selectedNpc.travelState?.kind === 'fleeing' ? 'Fled → ' : 'In '}
+                                {getSectorDisplayName(state, getNpcSectorKey(selectedNpc))}
+                                {selectedNpc.travelState
+                                  ? ` (${Math.max(1, selectedNpc.travelState.returnTurn - state.turn)}m${selectedNpc.travelState.reason ? ` · ${selectedNpc.travelState.reason}` : ''})`
                                   : ''}
                               </span>
                             ) : null}
@@ -4849,12 +5180,26 @@ export default function App() {
                       !selectedNpc.inPrison &&
                       !state.prison &&
                       !isNpcInActiveSector(state, selectedNpc) && (
-                        <div className="mt-2.5 border border-[#4a7ba7]/50 bg-[#121821] px-2.5 py-1.5 text-[10px] text-[#9ec4e6]">
-                          Currently in {getSectorDisplayName(state, getNpcSectorKey(selectedNpc))}
-                          {selectedNpc.travelState?.kind === 'visiting'
-                            ? ` (visiting for ${Math.max(1, selectedNpc.travelState.returnTurn - state.turn)}m)`
-                            : ''}{' '}
-                          — calls, notes, cash wires, invites &amp; long-distance moves active; curb actions require traveling there.
+                        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border border-[#4a7ba7]/50 bg-[#121821] px-2.5 py-1.5 text-[10px] text-[#9ec4e6]">
+                          <span className="min-w-0">
+                            {selectedNpc.travelState?.kind === 'fleeing' ? (
+                              <span className="font-semibold text-[#f0a3a3]">Fled to </span>
+                            ) : (
+                              'Currently in '
+                            )}
+                            {getSectorDisplayName(state, getNpcSectorKey(selectedNpc))}
+                            {selectedNpc.travelState
+                              ? ` (${selectedNpc.travelState.kind} · ${Math.max(1, selectedNpc.travelState.returnTurn - state.turn)}m${selectedNpc.travelState.reason ? ` · ${selectedNpc.travelState.reason}` : ''})`
+                              : ''}{' '}
+                            — remote calls &amp; wires active; curb actions require traveling there.
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenRegionSector(getNpcSectorKey(selectedNpc))}
+                            className="shrink-0 border border-[#4a7ba7] bg-[#0e151d] px-2 py-1 text-[10px] font-medium text-[#dcebf9] hover:border-[#ecebe4] whitespace-nowrap"
+                          >
+                            View Sector
+                          </button>
                         </div>
                       )}
 
@@ -5120,18 +5465,18 @@ export default function App() {
                 />
               ) : (
                 <>
-                  {/* 7-way Segmented Sub-Nav */}
+                  {/* 5-way Consolidated Sub-Nav */}
                   <div className="flex overflow-x-auto border border-[#262632] bg-[#0a0a0c]">
-                    {(['profile', 'gang', 'life', 'body', 'actions', 'armory', 'assets'] as const).map((sub) => (
+                    {(['profile', 'gang', 'body', 'gear', 'ledger'] as const).map((sub) => (
                       <button
                         key={sub}
                         type="button"
                         onClick={() => setSelfSubTab(sub)}
-                        className={`h-9 min-w-[68px] flex-1 shrink-0 border-r last:border-r-0 border-[#262632] px-2 text-[11px] font-medium capitalize sm:text-xs ${
-                          selfSubTab === sub ? 'bg-[#18181f] text-[#ecebe4]' : 'text-[#9896a3]'
+                        className={`h-9 min-w-[68px] flex-1 shrink-0 border-r last:border-r-0 border-[#262632] px-2 text-[11px] font-medium capitalize transition-colors duration-150 whitespace-nowrap sm:text-xs ${
+                          selfSubTab === sub ? 'bg-[#18181f] text-[#ecebe4]' : 'text-[#9896a3] hover:text-[#ecebe4]'
                         }`}
                       >
-                        {sub === 'gang' && state.player.gangId ? 'Gang *' : sub}
+                        {sub === 'gang' ? 'Crew' : sub}
                       </button>
                     ))}
                   </div>
@@ -5555,20 +5900,59 @@ export default function App() {
                       onOpenNpc={handleOpenNpc}
                       onJumpToTile={jumpToTile}
                       onSyncRoster={handleSyncRoster}
+                      onReinforceSatellite={handleReinforceSatellite}
+                      onBrokerPact={handleBrokerPact}
+                      onBorderRaid={handleBorderRaid}
+                      onOpenRegionSector={handleOpenRegionSector}
                     />
                   )}
 
-                  {/* SUB-TAB: LIFE, BILLS, EDUCATION, SKILLS & RECORD */}
-                  {selfSubTab === 'life' && (
-                    <SelfLifeTab
-                      state={state}
-                      onEnroll={handleEnroll}
-                      onPracticeSkill={handlePracticeSkill}
-                      onLoan={handleLoan}
-                      onExpunge={handleExpunge}
-                      onQuashWarrant={handleQuashWarrant}
-                      onSetHousing={handleSetHousing}
-                    />
+                  {/* SUB-TAB: LEDGER (LIFE, BILLS, EDUCATION, SKILLS, RECORD & QUICK MAP STOPS) */}
+                  {selfSubTab === 'ledger' && (
+                    <div className="space-y-4">
+                      <SelfLifeTab
+                        state={state}
+                        onEnroll={handleEnroll}
+                        onPracticeSkill={handlePracticeSkill}
+                        onLoan={handleLoan}
+                        onExpunge={handleExpunge}
+                        onQuashWarrant={handleQuashWarrant}
+                        onSetHousing={handleSetHousing}
+                      />
+                      <section className="border border-[#262632] bg-[#111115] p-3">
+                        <div className="mb-2 flex items-center justify-between text-[11px]">
+                          <span className="font-semibold text-[#ecebe4]">Quick Map Stops</span>
+                          <span className="text-[10px] text-[#9896a3]">Go on-block to transact</span>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {(
+                            [
+                              ['stash_house', 'Stash House'],
+                              ['autoshop', 'Auto Shop'],
+                              ['laundromat', 'Laundromat'],
+                              ['studio', 'Studio'],
+                              ['dock', 'Harbor Dock'],
+                              ['courthouse', 'Courthouse'],
+                              ['bank', 'Bank'],
+                              ['court', 'Park / Court'],
+                            ] as const
+                          ).map(([lm, label]) => {
+                            const t = state.tiles.find((x) => x.poiType === lm || x.landmark === lm);
+                            if (!t) return null;
+                            return (
+                              <button
+                                key={lm}
+                                type="button"
+                                onClick={() => jumpToTile(t.col, t.row)}
+                                className="border border-[#262632] bg-[#0a0a0c] px-2.5 py-1 text-[10px] font-medium text-[#ecebe4] hover:border-[#d6a754]"
+                              >
+                                {label} →
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </section>
+                    </div>
                   )}
 
                   {/* SUB-TAB: BODY, WORKOUTS, NUTRITION, MEDICAL & INJURIES */}
@@ -5920,8 +6304,8 @@ export default function App() {
                     );
                   })()}
 
-                  {/* SUB-TAB: ACTIONS, HUSTLES, UNDERWORLD, CRISIS & GAMBLING */}
-                  {selfSubTab === 'actions' && (() => {
+                  {/* STREET OPS, HUSTLES, UNDERWORLD, CRISIS & GAMBLING (folded cleanly inside Ledger) */}
+                  {selfSubTab === 'ledger' && (() => {
                     const ck = state.city.activeCrisis?.kind ?? null;
                     const chaosPct = getChaosScore(state);
                     const pSkills = state.player.skills;
@@ -5944,7 +6328,12 @@ export default function App() {
                       actionCategory === 'all' || actionCategory === cat;
 
                     return (
-                      <div className="space-y-4">
+                      <details className="border border-[#262632] bg-[#111115]" open={actionCategory === 'crisis' && Boolean(ck)}>
+                        <summary className="cursor-pointer px-3.5 py-2.5 text-xs font-semibold text-[#ecebe4] select-none hover:bg-[#18181f]">
+                          Personal Ops, Crisis &amp; Gambling
+                          <span className="ml-2 font-normal text-[#9896a3] tabular-nums">Chaos {chaosPct}%</span>
+                        </summary>
+                        <div className="space-y-4 border-t border-[#262632] p-3">
                         {/* Category Filter Bar + Chaos Status */}
                         <div className="flex flex-wrap items-center justify-between gap-2 border border-[#262632] bg-[#111115] p-2.5">
                           <div className="grid grid-cols-5 border border-[#262632] bg-[#0a0a0c]">
@@ -6433,35 +6822,93 @@ export default function App() {
                             );
                           })()}
                         </div>
-                      </div>
+                        </div>
+                      </details>
                     );
                   })()}
 
-                  {/* SUB-TAB 3: ARMORY (CARRY VS HOME STASH + PAWN + PLUG) */}
-                  {selfSubTab === 'armory' && (
-                    <ArmorySubTab
-                      state={state}
-                      carryWeapon={carryWeapon}
-                      onSetState={setState}
-                      onToast={setToast}
-                    />
-                  )}
-
-                  {/* SUB-TAB 4: ASSETS (VEHICLES, PROPERTIES, BANK SUMMARY) */}
-                  {selfSubTab === 'assets' && (
-                    <AssetsSubTab
-                      state={state}
-                      totalMonthlyRent={totalMonthlyRent}
-                      onSetState={setState}
-                      onToast={setToast}
-                      onReclaimImpound={handleReclaimImpound}
-                      onTuneVehicle={handleTuneVehicle}
-                      onLaunderCash={handleLaunderCash}
-                      onToggleFront={handleToggleFront}
-                      onMoveHome={handleMoveHome}
-                      onUpgradeProperty={handleUpgradeProperty}
-                      onSellProperty={handleSellProperty}
-                    />
+                  {/* SUB-TAB: GEAR (MERGED ARMORY + VEHICLES & DEEDS) */}
+                  {selfSubTab === 'gear' && (
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-2 border border-[#262632] bg-[#0a0a0c]">
+                        <button
+                          type="button"
+                          onClick={() => setGearSection('armory')}
+                          className={`h-8 text-xs font-medium ${gearSection === 'armory' ? 'bg-[#18181f] text-[#ecebe4]' : 'text-[#9896a3]'}`}
+                        >
+                          Armory &amp; Loadout
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setGearSection('assets')}
+                          className={`h-8 border-l border-[#262632] text-xs font-medium ${gearSection === 'assets' ? 'bg-[#18181f] text-[#ecebe4]' : 'text-[#9896a3]'}`}
+                        >
+                          Vehicles &amp; Deeds
+                        </button>
+                      </div>
+                      {regionEnabled && (() => {
+                        const boat = getActiveBoat(state);
+                        const used = getPlayerCargoUsed(state);
+                        const cap = getPlayerCargoCapacity(state);
+                        const heldItems = REGION_COMMODITIES.map((c) => ({
+                          def: c,
+                          qty: state.player.cargoManifest?.[c.id]?.qty ?? 0,
+                        })).filter((x) => x.qty > 0);
+                        const dockTile = state.tiles.find((x) => x.poiType === 'dock' || x.landmark === 'dock');
+                        return (
+                          <section className="border border-[#4a7ba7]/60 bg-[#101822] p-3 text-[11px]">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <span className="font-semibold text-[#9ecbf0]">Boats &amp; Cargo Hold</span>
+                                <span className="ml-2 text-[10px] text-[#9896a3] tabular-nums">
+                                  {boat ? `${boat.name} (+${boat.cargoBonus} cap)` : 'No boat owned'} · Hold {used}/{cap}
+                                </span>
+                              </div>
+                              {dockTile && (
+                                <button
+                                  type="button"
+                                  onClick={() => jumpToTile(dockTile.col, dockTile.row)}
+                                  className="border border-[#6fa2d4] bg-[#121c26] px-2 py-0.5 text-[10px] font-medium text-[#ecebe4] hover:border-[#ecebe4]"
+                                >
+                                  Go to Dock →
+                                </button>
+                              )}
+                            </div>
+                            {heldItems.length > 0 && (
+                              <div className="mt-1.5 flex flex-wrap gap-2 text-[10px] text-[#d6a754] tabular-nums">
+                                {heldItems.map((it) => (
+                                  <span key={it.def.id}>
+                                    {it.def.shortName} ×{it.qty}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </section>
+                        );
+                      })()}
+                      {gearSection === 'armory' ? (
+                        <ArmorySubTab
+                          state={state}
+                          carryWeapon={carryWeapon}
+                          onSetState={setState}
+                          onToast={setToast}
+                        />
+                      ) : (
+                        <AssetsSubTab
+                          state={state}
+                          totalMonthlyRent={totalMonthlyRent}
+                          onSetState={setState}
+                          onToast={setToast}
+                          onReclaimImpound={handleReclaimImpound}
+                          onTuneVehicle={handleTuneVehicle}
+                          onLaunderCash={handleLaunderCash}
+                          onToggleFront={handleToggleFront}
+                          onMoveHome={handleMoveHome}
+                          onUpgradeProperty={handleUpgradeProperty}
+                          onSellProperty={handleSellProperty}
+                        />
+                      )}
+                    </div>
                   )}
                 </>
               )}

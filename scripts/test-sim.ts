@@ -152,6 +152,10 @@ import {
   REGION_BUFFER_TILES,
   REGION_SLOTS,
   resolveRegionCheckpoint,
+  brokerRegionalPact,
+  getRegionalGangLinks,
+  launchRegionalBorderRaid,
+  reinforceSatelliteGang,
   sellRegionCargo,
   tickRegionMonthly,
   travelToNeighborSector,
@@ -179,10 +183,14 @@ import {
 import {
   chopVehicle,
   dumpWeapon,
+  getVehicleRepairCost,
+  getVehicleTuneCost,
   markActiveVehicleHot,
   markCarryWeaponHot,
+  repairVehicle,
   replateVehicle,
   togglePropertyFront,
+  tuneVehicle,
   wipeWeaponSerial,
 } from '../src/game/economy';
 import { seedAllGangNpcs } from '../src/game/worldDrama';
@@ -260,10 +268,25 @@ import {
 } from '../src/game/lineage';
 import {
   ensureHoodCultureFields,
+  getDrugWholesalePrice,
   resolveNpcSpiralAction,
   tickDrugTrapRiskMonthly,
+  tickMusicCatalogMonthly,
   useFromDrugStash,
 } from '../src/game/hoodCulture';
+import {
+  bumpSectorSaturation,
+  claimBlockLead,
+  estimateRouteRisk,
+  generateMonthlyLeads,
+  getFrontWashCap,
+  getSaturationMultiplier,
+  getSectorSaturation,
+  isPlayerAtTile,
+  signCityLabelDeal,
+  tickSaturationMonthly,
+  washAtFrontProperty,
+} from '../src/game/presenceAndLeads';
 import { tickWeaponCoolingAndStashes } from '../src/game/economy';
 import { ALL_PLUGINS, policeAndPrisonPlugin } from '../src/game/plugins';
 import { tickPregnancies } from '../src/game/pregnancy';
@@ -4488,6 +4511,427 @@ test('landlocked cities, dry 3x3 clusters, boat gating, tsunami block, and proba
   assert.equal(railOff.ok, true);
   assert.equal(railOff.state.city.railLine, null);
   assert.equal(railOff.state.tiles.some((t) => t.rail), false);
+});
+
+// 43. Physical Presence, Route Risk, Saturation Diminishing Returns, Crisis Arbitrage, Sector Unlocks & Monthly Leads
+test('43. Physical presence, route risk, saturation decay, crisis arbitrage, sector unlocks, and monthly leads work cleanly', () => {
+  let s = createNewGameState(808080, 'Harborline', undefined, 2026, 'landlocked');
+  s = devToggleRegionPlugin(s, true);
+  s.player.cash = 80000;
+  s.player.bank = 2000;
+
+  // 1) isPlayerAtTile strict equality
+  const home = s.tiles.find((t) => t.col === s.player.tileCol && t.row === s.player.tileRow)!;
+  const remote = s.tiles.find((t) => t.isWalkable && !t.isWater && (t.col !== home.col || t.row !== home.row))!;
+  assert.equal(isPlayerAtTile(s, home), true);
+  assert.equal(isPlayerAtTile(s, remote), false);
+
+  // 2) estimateRouteRisk flags turf and reveals gangs at street >= 20
+  const hostileTile = s.tiles.find((t) => {
+    const owner = t.turfOwnerId ?? t.gangId;
+    return owner && owner !== s.player.gangId && Math.abs(t.col - home.col) + Math.abs(t.row - home.row) >= 4;
+  });
+  if (hostileTile) {
+    if (s.player.skills) s.player.skills.street = 10;
+    const lowRisk = estimateRouteRisk(s, hostileTile.col, hostileTile.row);
+    assert.ok(lowRisk.level === 'TURF' || lowRisk.level === 'HOT', `Expected TURF/HOT, got ${lowRisk.level}`);
+    assert.equal(lowRisk.revealGangs, false);
+    if (s.player.skills) s.player.skills.street = 28;
+    const highRisk = estimateRouteRisk(s, hostileTile.col, hostileTile.row);
+    assert.equal(highRisk.revealGangs, true);
+    assert.ok(highRisk.rivalGangTags.length >= 1, 'Expected rival gang tags revealed at street >= 20');
+  }
+
+  // 3) Saturation scaling & monthly off-sector recovery
+  assert.equal(getSaturationMultiplier(10), 1);
+  assert.ok(getSaturationMultiplier(100) <= 0.7 && getSaturationMultiplier(100) >= 0.65);
+  bumpSectorSaturation(s, 60, 'C');
+  assert.equal(getSectorSaturation(s, 'C'), 60);
+  const townKey = REGION_SLOTS.map((sl) => sl.key).find((k) => k !== 'C' && s.region!.sectors[k]?.kind === 'town');
+  if (townKey) {
+    bumpSectorSaturation(s, 50, townKey);
+    tickSaturationMonthly(s);
+    assert.equal(getSectorSaturation(s, 'C'), 56, 'Active sector should only decay -4/mo');
+    assert.equal(getSectorSaturation(s, townKey), 32, 'Off-sector town should recover -18/mo');
+  }
+
+  // 4) Crisis arbitrage creates > 1.5x sell/buy spread on crisis neighbor
+  const neighborKey = REGION_SLOTS.map((sl) => sl.key).find((k) => k !== 'C' && !isWaterSector(s.region!.sectors[k]))!;
+  s.region!.sectors[neighborKey].crisisHint = 'riot';
+  s.region!.sectors[neighborKey].policeSweepActive = true;
+  const localQuotes = getSectorCommodityQuotes(s, 'C');
+  const destQuotes = getSectorCommodityQuotes(s, neighborKey);
+  const bestSpread = Math.max(
+    ...localQuotes.map((lq) => {
+      const dq = destQuotes.find((x) => x.def.id === lq.def.id)!;
+      return dq.sellPrice / Math.max(1, lq.buyPrice);
+    })
+  );
+  assert.ok(bestSpread >= 1.5, `Expected crisis arbitrage spread >= 1.5x, got ${bestSpread.toFixed(2)}x`);
+
+  // 5) Town wholesale stash discount (18%) & chop bonus (+15%)
+  const cityWholesale = getDrugWholesalePrice(s, 'herb');
+  const cityVehBuy = buyVehicle(s, VEHICLE_CATALOG[0].id);
+  assert.equal(cityVehBuy.ok, true);
+  const cityVehId = cityVehBuy.state.player.vehicles[0].id;
+  const cityChop = chopVehicle(cityVehBuy.state, cityVehId);
+  assert.equal(cityChop.ok, true);
+  const cityChopGain = cityChop.state.player.cash - cityVehBuy.state.player.cash;
+
+  const townClone = cloneGameState(s);
+  townClone.region!.sectors.C.kind = 'town';
+  const townWholesale = getDrugWholesalePrice(townClone, 'herb');
+  assert.ok(townWholesale < cityWholesale, `Expected town wholesale (${townWholesale}) < city (${cityWholesale})`);
+  const townVehBuy = buyVehicle(townClone, VEHICLE_CATALOG[0].id);
+  const townChop = chopVehicle(townVehBuy.state, townVehBuy.state.player.vehicles[0].id);
+  const townChopGain = townChop.state.player.cash - townVehBuy.state.player.cash;
+  assert.ok(townChopGain > cityChopGain, `Expected town chop (${townChopGain}) > city (${cityChopGain})`);
+
+  // 6) Front property on-block cash wash enforces strict presence and skill-scaled cap
+  const buyableProp = s.tiles.find(
+    (t) =>
+      !t.isRoad &&
+      !t.isWater &&
+      t.isWalkable &&
+      t.price > 80 &&
+      t.owner !== 'player' &&
+      t.owner !== 'city' &&
+      (t.col !== s.player.tileCol || t.row !== s.player.tileRow)
+  )!;
+  let propState = buyPropertyAction(s, buyableProp);
+  const frontToggle = togglePropertyFront(propState, buyableProp.id);
+  assert.equal(frontToggle.ok, true, frontToggle.msg);
+  propState = frontToggle.state;
+  const remoteWash = washAtFrontProperty(propState, buyableProp.id);
+  assert.equal(remoteWash.ok, false, 'Front cash wash must reject remote player');
+  propState.player.tileCol = buyableProp.col;
+  propState.player.tileRow = buyableProp.row;
+  const cap = getFrontWashCap(propState);
+  const localWash = washAtFrontProperty(propState, buyableProp.id);
+  assert.equal(localWash.ok, true, localWash.msg);
+  assert.equal(localWash.state.player.bank, propState.player.bank + cap, 'Front wash should deposit exact capped amount at 0% fee');
+  assert.equal(washAtFrontProperty(localWash.state, buyableProp.id).ok, false, 'Front wash must enforce 1/mo limit');
+
+  // 7) City Label Deal is City-only and boosts monthly music royalties by 1.45x
+  const musicTown = cloneGameState(s);
+  musicTown.region!.sectors.C.kind = 'town';
+  if (musicTown.player.skills) musicTown.player.skills.music = 30;
+  assert.equal(signCityLabelDeal(musicTown).ok, false, 'Label deal must be blocked in Town sectors');
+  const musicCity = cloneGameState(s);
+  musicCity.region!.sectors.C.kind = 'city';
+  if (musicCity.player.skills) musicCity.player.skills.music = 30;
+  const dealRes = signCityLabelDeal(musicCity);
+  assert.equal(dealRes.ok, true, dealRes.msg);
+  assert.equal(dealRes.state.player.labelDealActive, true);
+  assert.ok(dealRes.state.player.bank > musicCity.player.bank, 'Label deal should deposit advance');
+
+  ensureHoodCultureFields(musicCity);
+  ensureHoodCultureFields(dealRes.state);
+  const sampleRelease = {
+    id: 'rel_lbl_1',
+    title: 'City Nights',
+    format: 'single' as const,
+    quality: 80,
+    buzz: 70,
+    monthsLeft: 3,
+    monthlyBase: 200,
+    totalEarned: 0,
+    releasedTurn: musicCity.turn,
+  };
+  musicCity.player.musicReleases = [{ ...sampleRelease }];
+  dealRes.state.player.musicReleases = [{ ...sampleRelease }];
+  const noDealBankBefore = musicCity.player.bank;
+  const dealBankBefore = dealRes.state.player.bank;
+  tickMusicCatalogMonthly(musicCity, createRng(17), () => {}, () => {});
+  tickMusicCatalogMonthly(dealRes.state, createRng(17), () => {}, () => {});
+  const noDealEarn = musicCity.player.bank - noDealBankBefore;
+  const dealEarn = dealRes.state.player.bank - dealBankBefore;
+  assert.ok(dealEarn > noDealEarn, `Label deal royalties (${dealEarn}) must exceed indie (${noDealEarn})`);
+
+  // 8) Monthly Leads generate & enforce strict presence on claim
+  const leads = generateMonthlyLeads(s, createRng(99));
+  assert.ok(leads.length >= 1 && leads.length <= 3, `Expected 1-3 monthly leads, got ${leads.length}`);
+  const localClaimable = leads.find((l) => l.sectorKey === 'C' && l.tileId && (l.kind === 'block_bonus' || l.kind === 'dock_drop' || l.kind === 'cypher_night'));
+  if (localClaimable) {
+    s.monthlyLeads = leads;
+    const target = s.tiles.find((t) => t.id === localClaimable.tileId)!;
+    // Move away first
+    s.player.tileCol = target.col === 0 ? 1 : target.col - 1;
+    s.player.tileRow = target.row;
+    assert.equal(claimBlockLead(s, localClaimable.id).ok, false, 'Lead claim must reject remote player');
+    // Move onto block
+    s.player.tileCol = target.col;
+    s.player.tileRow = target.row;
+    const claimed = claimBlockLead(s, localClaimable.id);
+    assert.equal(claimed.ok, true, claimed.msg);
+    assert.equal(claimed.state.monthlyLeads?.find((l) => l.id === localClaimable.id)?.claimed, true);
+  }
+});
+
+// 44. Engine-Level requirePresence Guards & Extra Skill Hooks (Tech/Business/Music)
+test('44. Engine-level requirePresence guards and tech/business/music skill hooks work cleanly', () => {
+  let s = createNewGameState(727272, 'Ironport', undefined, 2026, 'landlocked');
+  s = devToggleRegionPlugin(s, true);
+  s.player.cash = 50000;
+  s.player.bank = 10000;
+
+  // 1) Tech skill cuts Auto Shop repair & tune costs up to 35%
+  if (s.player.skills) s.player.skills.tech = 0;
+  const baseTune = getVehicleTuneCost(s);
+  const baseRepair = getVehicleRepairCost(s, 40);
+  if (s.player.skills) s.player.skills.tech = 80;
+  const discTune = getVehicleTuneCost(s);
+  const discRepair = getVehicleRepairCost(s, 40);
+  assert.ok(discTune < baseTune, `Expected tech-discounted tune (${discTune}) < base (${baseTune})`);
+  assert.ok(discRepair < baseRepair, `Expected tech-discounted repair (${discRepair}) < base (${baseRepair})`);
+
+  // 2) requirePresence: true rejects remote Auto Shop & Buy calls and allows on-block calls
+  const vb = buyVehicle(s, VEHICLE_CATALOG[0].id);
+  let vs = vb.state;
+  const vid = vs.player.vehicles[0].id;
+  vs.player.vehicles[0].hot = true;
+  vs.player.vehicles[0].condition = 55;
+  const shop = vs.tiles.find((t) => t.landmark === 'autoshop' || t.poiType === 'autoshop')!;
+  if (shop) {
+    vs.player.tileCol = shop.col === 0 ? 1 : shop.col - 1;
+    vs.player.tileRow = shop.row;
+    assert.equal(tuneVehicle(vs, vid, { requirePresence: true }).ok, false);
+    assert.equal(repairVehicle(vs, vid, { requirePresence: true }).ok, false);
+    assert.equal(replateVehicle(vs, vid, { requirePresence: true }).ok, false);
+    assert.equal(chopVehicle(vs, vid, { requirePresence: true }).ok, false);
+
+    vs.player.tileCol = shop.col;
+    vs.player.tileRow = shop.row;
+    assert.equal(repairVehicle(vs, vid, { requirePresence: true }).ok, true);
+    assert.equal(tuneVehicle(vs, vid, { requirePresence: true }).ok, true);
+  }
+
+  const buyable = vs.tiles.find(
+    (t) =>
+      !t.isRoad &&
+      !t.isWater &&
+      t.isWalkable &&
+      t.price > 80 &&
+      t.owner !== 'player' &&
+      t.owner !== 'city' &&
+      (t.col !== vs.player.tileCol || t.row !== vs.player.tileRow)
+  )!;
+  assert.equal(buyPropertyAction(vs, buyable, { requirePresence: true }), vs, 'Remote buyPropertyAction must be rejected with requirePresence');
+  vs.player.tileCol = buyable.col;
+  vs.player.tileRow = buyable.row;
+  assert.notEqual(buyPropertyAction(vs, buyable, { requirePresence: true }), vs, 'On-block buyPropertyAction must succeed');
+
+  // 3) Business skill improves buy/sell spread without creating same-sector infinite arbitrage
+  const bizLow = cloneGameState(s);
+  const bizHigh = cloneGameState(s);
+  if (bizLow.player.skills) bizLow.player.skills.business = 0;
+  if (bizHigh.player.skills) bizHigh.player.skills.business = 90;
+  const qLow = getSectorCommodityQuotes(bizLow, 'C');
+  const qHigh = getSectorCommodityQuotes(bizHigh, 'C');
+  for (let i = 0; i < qLow.length; i++) {
+    assert.ok(qHigh[i].buyPrice <= qLow[i].buyPrice, 'High Business skill should lower or hold buyPrice');
+    assert.ok(qHigh[i].sellPrice < qHigh[i].buyPrice, 'Same-sector sellPrice must remain strictly below buyPrice');
+    assert.ok(
+      qHigh[i].sellPrice / qHigh[i].buyPrice >= qLow[i].sellPrice / qLow[i].buyPrice,
+      'High Business skill should improve sell/buy ratio'
+    );
+  }
+
+  // 4) Music skill reduces tax_run gang cash buy-in fee
+  const gTax = s.gangs.find((g) => g.isActive && g.initiationType === 'tax_run') ?? s.gangs.find((g) => g.isActive)!;
+  gTax.initiationType = 'tax_run';
+  gTax.grudge = 'none';
+  const lowMus = cloneGameState(s);
+  lowMus.player.vehicles = [];
+  lowMus.player.gangId = null;
+  lowMus.player.cash = 1000;
+  if (lowMus.player.skills) lowMus.player.skills.music = 0;
+  assert.equal(attemptJoinGang(lowMus, gTax.id).ok, false, 'Lv 0 music should need full $1,200 tribute');
+  const highMus = cloneGameState(lowMus);
+  if (highMus.player.skills) highMus.player.skills.music = 100;
+  const joined = attemptJoinGang(highMus, gTax.id);
+  assert.equal(joined.ok, true, 'Lv 100 music should unlock 20% discounted $960 tribute');
+  assert.equal(joined.state.player.cash, 40, 'Expected $1,000 - $960 = $40 remaining after Music discount');
+});
+
+// 45. Neighboring Regions: Cross-Sector Lead Refresh, Crisis Neighbor Arbitrage Lead & Saturation Isolation
+test('45. Neighboring regions isolate saturation, emit cross-sector crisis arbitrage leads, and refresh leads on arrival', () => {
+  let s = createNewGameState(515151, 'Eastgate', undefined, 2026, 'landlocked');
+  s = devToggleRegionPlugin(s, true);
+  s.player.cash = 5000;
+  s.player.bank = 2000;
+
+  const adjKey = REGION_SLOTS.map((sl) => sl.key).find(
+    (k) => k !== 'C' && isAdjacentKeys('C', k) && !isWaterSector(s.region!.sectors[k])
+  )!;
+  assert.ok(adjKey, 'Expected adjacent non-water neighbor');
+
+  // Saturate home sector C and spark a crisis in adjacent neighbor
+  bumpSectorSaturation(s, 75, 'C');
+  s.region!.sectors[adjKey].crisisHint = 'riot';
+  s.region!.sectors[adjKey].policeSweepActive = true;
+  const leadsBefore = generateMonthlyLeads(s, createRng(12));
+  assert.ok(
+    leadsBefore.some((l) => l.kind === 'crisis_arb' && l.sectorKey === adjKey),
+    'Expected crisis_arb monthly lead pointing to crisis neighbor'
+  );
+
+  // Neighbor saturation stays isolated from home saturation
+  assert.equal(getSectorSaturation(s, 'C'), 75);
+  assert.equal(getSectorSaturation(s, adjKey), 0);
+
+  // Crossing into neighbor preserves departed saturation and lets refreshed leads target the new active sector
+  const travel = travelToNeighborSector(s, adjKey, 'bus', createRng(33), {
+    interactiveCheckpoint: false,
+    createNpcFn: createNpc,
+  });
+  assert.equal(travel.ok, true, travel.msg);
+  assert.equal(travel.state.region?.activeSectorKey, adjKey);
+  assert.equal(getSectorSaturation(travel.state, 'C'), 75, 'Departed sector saturation must persist');
+  assert.equal(getSectorSaturation(travel.state, adjKey), 0, 'Arrival sector saturation must remain independent');
+
+  const arrivalLeads = generateMonthlyLeads(travel.state, createRng(travel.state.city.seed + travel.state.turn * 97));
+  assert.ok(arrivalLeads.length >= 1 && arrivalLeads.length <= 3, 'Expected 1-3 leads after arriving in neighbor');
+  assert.ok(
+    arrivalLeads.some((l) => l.sectorKey === adjKey),
+    'Expected at least one local lead pinned inside the newly entered sector'
+  );
+
+  // Advancing turns cools departed sector faster than active sector
+  bumpSectorSaturation(travel.state, 40, adjKey);
+  tickSaturationMonthly(travel.state);
+  assert.ok(
+    getSectorSaturation(travel.state, 'C') < 75 - 4,
+    'Off-sector home should cool faster than active sector'
+  );
+});
+
+// 46. Cross-Sector Gang Politics: Border Raids, Alliances, Reinforcements & Directed NPC Flight
+test('46. Cross-sector gang politics supports sister set reinforcement, border pacts, raids, and fleeing NPCs', () => {
+  let s = createNewGameState(626262, 'Bridgeport', undefined, 2026, 'landlocked');
+  s = devToggleRegionPlugin(s, true);
+  s.player.cash = 5000;
+  s.player.bank = 2000;
+  s.player.clout = 100;
+
+  // Found player gang so we have an active crew with strength >= 35
+  const founded = foundPlayerGang(
+    s,
+    { name: 'Harbor Kings', tag: 'HBK', primaryColor: '#3b82f6', accentColor: '#f59e0b' },
+    createNpc
+  );
+  assert.equal(founded.ok, true, founded.msg);
+  s = founded.state;
+  const myGang = s.gangs.find((g) => g.id === s.player.gangId)!;
+  myGang.strength = 68;
+  myGang.treasury = 1200;
+
+  // Find adjacent land neighbor & travel there and back so its snapshot + gangs are scouted
+  const adjKey = REGION_SLOTS.map((sl) => sl.key).find(
+    (k) => k !== 'C' && isAdjacentKeys('C', k) && !isWaterSector(s.region!.sectors[k])
+  )!;
+  assert.ok(adjKey, 'Expected adjacent non-water neighbor');
+  const goThere = travelToNeighborSector(s, adjKey, 'bus', createRng(7), {
+    interactiveCheckpoint: false,
+    createNpcFn: createNpc,
+  });
+  assert.equal(goThere.ok, true, goThere.msg);
+  const goBack = travelToNeighborSector(goThere.state, 'C', 'bus', createRng(9), {
+    interactiveCheckpoint: false,
+    createNpcFn: createNpc,
+  });
+  assert.equal(goBack.ok, true, goBack.msg);
+  s = goBack.state;
+
+  const links = getRegionalGangLinks(s);
+  assert.ok(links.length > 0, 'Expected scouted crews in neighbor snapshot');
+
+  // Seed a sister set and a rival gang inside the adjacent neighbor
+  const adjSec = s.region!.sectors[adjKey];
+  assert.ok(adjSec.snapshot?.localGangs);
+  const rivalGang = adjSec.snapshot!.localGangs![0];
+  assert.ok(rivalGang, 'Expected at least one local gang in neighbor');
+  rivalGang.parentRegionalGangId = null;
+  rivalGang.regionalPosture = undefined;
+  rivalGang.strength = 55;
+  rivalGang.treasury = 500;
+
+  const sisterGang = {
+    ...myGang,
+    id: `sat_${adjKey}_${myGang.id}`,
+    name: `West ${myGang.name}`,
+    tag: 'HBW',
+    strength: 40,
+    treasury: 100,
+    isSatellite: true,
+    originSectorKey: 'C' as const,
+    parentRegionalGangId: myGang.id,
+    regionalPosture: 'allied' as const,
+  };
+  adjSec.snapshot!.localGangs!.push(sisterGang);
+
+  // Place a rival NPC inside adjKey so border raid causes directed flight
+  const fleeingNpc = createNpc(
+    'npc_flee_test',
+    'Corner Soldier',
+    'rival',
+    rivalGang.id,
+    s.tiles[0].id,
+    25,
+    -15,
+    createRng(88)
+  );
+  fleeingNpc.sectorKey = adjKey;
+  fleeingNpc.homeSectorKey = adjKey;
+  fleeingNpc.travelState = null;
+  s.npcs.push(fleeingNpc);
+
+  // 1) Reinforce sister set + cooldown check
+  const reinf = reinforceSatelliteGang(s, adjKey, sisterGang.id);
+  assert.equal(reinf.ok, true, reinf.msg);
+  assert.equal(reinf.state.player.cash, s.player.cash - 150);
+  const updatedSister = reinf.state.region!.sectors[adjKey].snapshot!.localGangs!.find((g) => g.id === sisterGang.id)!;
+  assert.equal(updatedSister.strength, 48);
+  assert.equal(reinforceSatelliteGang(reinf.state, adjKey, sisterGang.id).ok, false, 'Reinforce must respect 2m cooldown');
+  s = reinf.state;
+
+  // 2) Launch border raid + verify alert, loot, rival loss, cooldown & directed NPC flight
+  const raid = launchRegionalBorderRaid(s, adjKey, rivalGang.id);
+  assert.equal(raid.ok, true, raid.msg);
+  const rSec = raid.state.region!.sectors[adjKey];
+  assert.ok(rSec.borderRaid, 'Border raid must set sector borderRaid alert');
+  const rGangAfter = rSec.snapshot!.localGangs!.find((g) => g.id === rivalGang.id)!;
+  assert.equal(rGangAfter.strength, 45);
+  assert.equal(rGangAfter.regionalPosture, 'hostile');
+  assert.equal(launchRegionalBorderRaid(raid.state, adjKey, rivalGang.id).ok, false, 'Border raid must respect 3m cooldown');
+
+  const fledNpc = raid.state.npcs.find(
+    (n) => n.gangId === rivalGang.id && n.travelState?.kind === 'fleeing' && n.travelState.originSectorKey === adjKey
+  );
+  assert.ok(fledNpc, 'A rival NPC in target sector must flee after border raid');
+  assert.notEqual(fledNpc!.sectorKey, adjKey, 'Fleeing NPC must move to a different safe sector');
+  s = raid.state;
+
+  // 3) Pact clears borderRaid when accepted (law skill boosted)
+  const pactState = cloneGameState(s);
+  if (pactState.player.skills) pactState.player.skills.law = 100;
+  pactState.gangs.find((g) => g.id === myGang.id)!.strength = 95;
+  const pact = brokerRegionalPact(pactState, adjKey, rivalGang.id);
+  assert.equal(pact.state.player.cash, pactState.player.cash - 120);
+  if (pact.ok) {
+    assert.equal(pact.state.region!.sectors[adjKey].borderRaid, null, 'Accepted pact should clear border raid alert');
+  }
+
+  // 4) Monthly tick expires old borderRaid and returns fleeing NPC home
+  s.turn += 4;
+  tickRegionMonthly(s, createRng(42));
+  assert.equal(s.region!.sectors[adjKey].borderRaid, null, 'Expired borderRaid must clear on monthly tick');
+  assert.equal(
+    s.npcs.find((n) => n.id === fledNpc!.id)!.travelState,
+    null,
+    'Fleeing NPC must return once returnTurn is reached'
+  );
+  assert.equal(s.npcs.find((n) => n.id === fledNpc!.id)!.sectorKey, adjKey);
 });
 
 console.log('\nAll simulation tests passed!');

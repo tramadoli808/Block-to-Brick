@@ -1477,7 +1477,7 @@ export function computeReminders(state: GameState): ReminderItem[] {
       detail: 'Stash illegal iron & lay low',
       severity: 'warn',
       targetTab: 'self',
-      targetSelfSubTab: 'armory',
+      targetSelfSubTab: 'gear',
     });
   }
   const carry = p.carryWeaponId ? p.weapons.find((w) => w.id === p.carryWeaponId) : null;
@@ -1485,20 +1485,20 @@ export function computeReminders(state: GameState): ReminderItem[] {
     items.push({
       id: 'rem_ammo',
       label: `${carry.name} out of ammo`,
-      detail: 'Reload inside Armory',
+      detail: 'Reload inside Gear',
       severity: 'warn',
       targetTab: 'self',
-      targetSelfSubTab: 'armory',
+      targetSelfSubTab: 'gear',
     });
   }
   if (carry && (carry.durability ?? 100) < 35) {
     items.push({
       id: 'rem_wep_wear',
       label: `${carry.name} worn (${carry.durability}%)`,
-      detail: 'Repair in Armory to prevent jams',
+      detail: 'Repair in Gear to prevent jams',
       severity: 'warn',
       targetTab: 'self',
-      targetSelfSubTab: 'armory',
+      targetSelfSubTab: 'gear',
     });
   }
   const activeVeh = p.activeVehicleId ? p.vehicles.find((v) => v.id === p.activeVehicleId) : null;
@@ -1506,10 +1506,10 @@ export function computeReminders(state: GameState): ReminderItem[] {
     items.push({
       id: 'rem_veh_wear',
       label: `${activeVeh.name} damaged (${activeVeh.condition}%)`,
-      detail: 'Repair at Main St Auto (Assets)',
+      detail: 'Repair at Auto Shop / Gear',
       severity: 'info',
       targetTab: 'self',
-      targetSelfSubTab: 'assets',
+      targetSelfSubTab: 'gear',
     });
   }
   if (p.fresh <= 28) {
@@ -1547,10 +1547,10 @@ export function computeReminders(state: GameState): ReminderItem[] {
     items.push({
       id: `rem_preg_${latePreg.id}`,
       label: latePreg.carrier === 'player' ? `Baby due in ${dueIn}m` : `${latePreg.partnerName} due in ${dueIn}m`,
-      detail: latePreg.status === 'denied' ? 'Denied pregnancy nearing term' : 'Final trimester — Self → Life',
+      detail: latePreg.status === 'denied' ? 'Denied pregnancy nearing term' : 'Final trimester — Self → Ledger',
       severity: dueIn <= 1 ? 'warn' : 'info',
       targetTab: 'self',
-      targetSelfSubTab: 'life',
+      targetSelfSubTab: 'ledger',
     });
   }
   const upgradeable = state.properties.find((pr) => pr.upgradeLevel < 3 && p.cash + p.bank >= (pr.upgradeLevel + 1) * 180);

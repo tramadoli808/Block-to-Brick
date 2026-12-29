@@ -20,6 +20,7 @@ import {
   REGION_KEY_GRID,
   type CheckpointChoice,
 } from '../game/region';
+import { getSaturationLabel, getSectorUnlockInfo } from '../game/presenceAndLeads';
 import type {
   GameState,
   PendingCheckpoint,
@@ -61,7 +62,7 @@ export const BorderCheckpointSheet: React.FC<BorderCheckpointSheetProps> = ({
             {severityLabel} · Crossing: {checkpoint.method.replace('_', ' ')}
           </p>
         </div>
-        <span className="shrink-0 text-[10px] font-semibold text-[#d96363] uppercase tracking-wider">
+        <span className="shrink-0 text-[10px] font-semibold text-[#d96363] whitespace-nowrap">
           Stopped
         </span>
       </div>
@@ -278,12 +279,104 @@ export const RegionCrossingSheet: React.FC<RegionCrossingSheetProps> = ({
         </div>
       )}
 
-      {effectiveTab === 'cross' && (
+      {effectiveTab === 'cross' && (() => {
+        const targetUnlock = getSectorUnlockInfo(target.kind);
+        const targetSat = getSaturationLabel(target.saturation ?? 0);
+        const targetLeads = (state.monthlyLeads ?? []).filter((l) => !l.claimed && l.sectorKey === targetKey);
+        return (
         <>
           <p className="mt-2 text-[11px] leading-snug text-[#c4c1b8]">
             {target.vibe}
             {target.lastVisitedTurn ? ` · Visited turn ${target.lastVisitedTurn}` : ''}
           </p>
+
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5 border border-[#262632] bg-[#0a0a0c] px-2.5 py-1.5 text-[10px]">
+            <span className="text-[#d8d4c8]">
+              <span className="font-semibold text-[#ecebe4]">{targetUnlock.badge}:</span>{' '}
+              {targetUnlock.perks[0]}
+            </span>
+            {!isWater && (
+              <span
+                className={`shrink-0 font-semibold tabular-nums ${
+                  targetSat.tone === 'sat'
+                    ? 'text-[#d96363]'
+                    : targetSat.tone === 'warm'
+                      ? 'text-[#d6a754]'
+                      : 'text-[#4fb477]'
+                }`}
+              >
+                {targetSat.label} {targetSat.pct}%
+              </span>
+            )}
+          </div>
+
+          {target.borderRaid && !isWater && (
+            <div className="mt-2 flex items-center justify-between gap-2 border border-[#b23a3a]/70 bg-[#211313] px-2.5 py-1.5 text-[10px] text-[#f0a3a3]">
+              <span className="min-w-0 truncate font-medium">
+                Border Raid: {target.borderRaid.summary}
+              </span>
+              <span className="shrink-0 font-semibold text-[#d96363] whitespace-nowrap">Hot</span>
+            </div>
+          )}
+
+          {!isWater && (
+            <div className="mt-2 border-t border-[#262632] pt-2 text-[10px]">
+              <div className="flex items-center justify-between text-[#9896a3]">
+                <span className="font-medium text-[#d8d4c8]">Local Crew Presence</span>
+                <span className="tabular-nums">
+                  {target.snapshot?.gangSummaries?.length
+                    ? `${target.snapshot.gangSummaries.length} active`
+                    : 'Unscouted'}
+                </span>
+              </div>
+              {target.snapshot?.gangSummaries && target.snapshot.gangSummaries.length > 0 ? (
+                <div className="mt-1 space-y-1">
+                  {target.snapshot.gangSummaries.slice(0, 3).map((gs) => {
+                    const isAlly =
+                      gs.regionalPosture === 'allied' ||
+                      (state.player.gangId && gs.parentRegionalGangId === state.player.gangId);
+                    const isHostile = gs.regionalPosture === 'hostile';
+                    return (
+                      <div key={gs.id} className="flex items-center justify-between gap-2 text-[#c4c1b8]">
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <span
+                            className="inline-block h-2 w-2 shrink-0"
+                            style={{ backgroundColor: gs.color }}
+                            aria-hidden="true"
+                          />
+                          <span className="truncate font-medium text-[#ecebe4]">{gs.name}</span>
+                          <span className="shrink-0 text-[#9896a3]">[{gs.tag}]</span>
+                        </span>
+                        <span
+                          className={`shrink-0 tabular-nums whitespace-nowrap ${
+                            isAlly ? 'text-[#4fb477]' : isHostile ? 'text-[#d96363]' : 'text-[#9896a3]'
+                          }`}
+                        >
+                          {isAlly ? 'Ally' : isHostile ? 'Hostile' : gs.isSatellite ? 'Set' : 'Local'} · Str {gs.strength}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="mt-0.5 text-[#9896a3]">
+                  Visit {target.name} to reveal active crews and open border actions.
+                </p>
+              )}
+            </div>
+          )}
+
+          {targetLeads.map((ld) => (
+            <div
+              key={ld.id}
+              className="mt-2 flex items-center justify-between gap-2 border border-[#c8963e]/75 bg-[#1b160e] px-2.5 py-1.5 text-[10px]"
+            >
+              <span className="min-w-0 truncate font-medium text-[#ecebe4]">
+                <span className="text-[#d6a754]">◆</span> {ld.title}
+              </span>
+              <span className="shrink-0 font-semibold text-[#d6a754] tabular-nums whitespace-nowrap">{ld.rewardHint}</span>
+            </div>
+          ))}
 
           {state.player.wantedFugitive && !isWater && (
             <div className="mt-2 flex items-center gap-1.5 border border-[#b23a3a]/60 bg-[#211313] px-2.5 py-1.5 text-[10px] text-[#f0a3a3]">
@@ -382,7 +475,7 @@ export const RegionCrossingSheet: React.FC<RegionCrossingSheetProps> = ({
                     <div className="text-[11px] font-semibold text-[#d6a754] whitespace-nowrap">
                       {opt.cost > 0 ? `$${opt.cost}` : 'Free'}
                     </div>
-                    <div className={`text-[9px] whitespace-nowrap ${opt.riskPct >= 35 ? 'text-[#d96363]' : 'text-[#6c6a76]'}`}>
+                    <div className={`text-[10px] whitespace-nowrap ${opt.riskPct >= 35 ? 'text-[#d96363]' : 'text-[#9896a3]'}`}>
                       Risk {opt.riskPct}%
                     </div>
                   </div>
@@ -391,7 +484,8 @@ export const RegionCrossingSheet: React.FC<RegionCrossingSheetProps> = ({
             </div>
           )}
         </>
-      )}
+        );
+      })()}
 
       {effectiveTab === 'cargo' && onBuyCargo && onSellCargo && (
         <div className="mt-2.5 max-h-[270px] space-y-1.5 overflow-y-auto pr-1">
@@ -408,23 +502,32 @@ export const RegionCrossingSheet: React.FC<RegionCrossingSheetProps> = ({
             const heldQty = held?.qty ?? 0;
             const destQuote = !isWater ? getSectorCommodityQuote(state, targetKey, q.def.id) : null;
             const spread = destQuote ? destQuote.sellPrice - q.buyPrice : 0;
+            const ratio = destQuote ? destQuote.sellPrice / Math.max(1, q.buyPrice) : 1;
+            const isHotSpread = Boolean(destQuote && ratio >= 1.25);
             const canBuy = state.player.cash >= q.buyPrice && cargoUsed + q.def.unitWeight <= cargoCap;
             return (
               <div
                 key={q.def.id}
-                className="flex items-center justify-between gap-2 border border-[#262632] bg-[#0a0a0c] px-2.5 py-1.5"
+                className={`flex items-center justify-between gap-2 border px-2.5 py-1.5 ${
+                  isHotSpread ? 'border-[#c8963e]/75 bg-[#17130e]' : 'border-[#262632] bg-[#0a0a0c]'
+                }`}
               >
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#ecebe4]">
                     <span className="truncate">{q.def.shortName}</span>
-                    <span className="text-[9px] font-normal text-[#6c6a76] tabular-nums">
+                    <span className="text-[10px] font-normal text-[#9896a3] tabular-nums whitespace-nowrap">
                       {q.def.unitWeight}u · {q.trend}
                     </span>
+                    {isHotSpread && (
+                      <span className="text-[10px] font-semibold text-[#d6a754] tabular-nums whitespace-nowrap">
+                        {ratio.toFixed(1)}× Hot
+                      </span>
+                    )}
                   </div>
-                  <div className="text-[9px] text-[#9896a3] tabular-nums">
+                  <div className="text-[10px] text-[#9896a3] tabular-nums">
                     Buy ${q.buyPrice} · Sell ${q.sellPrice}
                     {destQuote ? (
-                      <span className={spread > 0 ? ' text-[#4fb477]' : ' text-[#6c6a76]'}>
+                      <span className={isHotSpread ? ' text-[#d6a754]' : spread > 0 ? ' text-[#4fb477]' : ' text-[#9896a3]'}>
                         {' '}· {target.name.split(' ')[0]} ${destQuote.sellPrice} ({spread >= 0 ? `+$${spread}` : `-$${Math.abs(spread)}`})
                       </span>
                     ) : null}
@@ -472,7 +575,7 @@ export const RegionCrossingSheet: React.FC<RegionCrossingSheetProps> = ({
                       <div className="truncate text-[11px] font-semibold text-[#ecebe4]">
                         {b.name} {isEquipped ? '· Active' : ''}
                       </div>
-                      <div className="text-[9px] text-[#9896a3] tabular-nums">
+                      <div className="text-[10px] text-[#9896a3] tabular-nums">
                         +{b.cargoBonus}u hold · -{b.riskReduction}% patrol risk · resale ~${b.value}
                       </div>
                     </div>
@@ -514,7 +617,7 @@ export const RegionCrossingSheet: React.FC<RegionCrossingSheetProps> = ({
                 >
                   <div className="min-w-0">
                     <div className="truncate text-[11px] font-semibold text-[#ecebe4]">{def.name}</div>
-                    <div className="text-[9px] text-[#9896a3] tabular-nums">
+                    <div className="text-[10px] text-[#9896a3] tabular-nums">
                       +${def.cargoBonus}u hold · -{def.riskReduction}% risk · ${def.price}
                     </div>
                   </div>
@@ -572,6 +675,17 @@ export const RegionCompassPanel: React.FC<RegionCompassPanelProps> = ({
           const contactCount = state.npcs.filter(
             (n) => n.alive && !n.cutOff && !n.inPrison && getNpcSectorKey(n) === key
           ).length;
+          const satMeta = getSaturationLabel(sec.saturation ?? 0);
+          const hasLead = (state.monthlyLeads ?? []).some((l) => !l.claimed && l.sectorKey === key);
+          const hasRaid = Boolean(sec.borderRaid);
+          const hasAlly = Boolean(
+            sec.snapshot?.gangSummaries?.some(
+              (gs) => gs.regionalPosture === 'allied' || (state.player.gangId && gs.parentRegionalGangId === state.player.gangId)
+            )
+          );
+          const fleeingHere = state.npcs.filter(
+            (n) => n.alive && !n.cutOff && n.travelState?.kind === 'fleeing' && getNpcSectorKey(n) === key
+          ).length;
 
           return (
             <button
@@ -579,33 +693,46 @@ export const RegionCompassPanel: React.FC<RegionCompassPanelProps> = ({
               type="button"
               disabled={isActive}
               onClick={() => onSelectNeighbor(key)}
-              className={`flex min-h-[76px] flex-col justify-between border p-2 text-left transition-colors ${
+              className={`flex min-h-[84px] flex-col justify-between border p-2.5 text-left transition-colors duration-150 ${
                 isActive
                   ? 'border-[#d8d4c8] bg-[#1a1a22] text-[#ecebe4]'
-                  : isWater
-                    ? 'border-[#25364a] bg-[#0f1822] text-[#a9c8e2] hover:border-[#6fa2d4]'
-                    : sec.policeSweepActive
-                      ? 'border-[#612c2c] bg-[#1a1112] text-[#d8d4c8] hover:border-[#b23a3a]'
-                      : sec.kind === 'town'
-                        ? 'border-[#28332c] bg-[#111613] text-[#d8d4c8] hover:border-[#4fb477]'
-                        : 'border-[#262632] bg-[#0a0a0c] text-[#d8d4c8] hover:border-[#d8d4c8]'
+                  : hasRaid
+                    ? 'border-[#b23a3a]/85 bg-[#1c1113] text-[#ecebe4] hover:border-[#d96363]'
+                    : hasLead
+                      ? 'border-[#c8963e]/80 bg-[#19140d] text-[#ecebe4] hover:border-[#d6a754]'
+                      : isWater
+                        ? 'border-[#25364a] bg-[#0f1822] text-[#a9c8e2] hover:border-[#6fa2d4]'
+                        : sec.policeSweepActive
+                          ? 'border-[#612c2c] bg-[#1a1112] text-[#d8d4c8] hover:border-[#b23a3a]'
+                          : sec.kind === 'town'
+                            ? 'border-[#28332c] bg-[#111613] text-[#d8d4c8] hover:border-[#4fb477]'
+                            : 'border-[#262632] bg-[#0a0a0c] text-[#d8d4c8] hover:border-[#d8d4c8]'
               }`}
             >
               <div className="flex items-center justify-between gap-1">
-                <span className="truncate text-[11px] font-semibold">{sec.name}</span>
-                <span className="shrink-0 text-[9px] text-[#6c6a76]">{key}</span>
+                <span className="truncate text-[11px] font-semibold">
+                  {hasLead && <span className="mr-1 text-[#d6a754]">◆</span>}
+                  {sec.name}
+                </span>
+                <span className="shrink-0 text-[10px] text-[#9896a3]">{key}</span>
               </div>
-              <div className="space-y-0.5 text-[9px] text-[#9896a3] tabular-nums">
+              <div className="space-y-0.5 text-[10px] text-[#9896a3] tabular-nums">
                 <div>
                   {isActive
-                    ? 'Current grid'
+                    ? `Current · ${satMeta.label}`
                     : isWater
                       ? `${sec.kind === 'ocean' ? 'Ocean' : 'Lake'} · Sea ops`
-                      : `${sec.kind === 'city' ? 'City' : 'Town'} · H${sec.heatLevel} · E${sec.economy}${sec.policeSweepActive ? ' · Sweep' : ''}`}
+                      : `${sec.kind === 'city' ? 'City' : 'Town'} · H${sec.heatLevel} · ${satMeta.label}${sec.policeSweepActive ? ' · Sweep' : sec.crisisHint ? ` · ${sec.crisisHint.charAt(0).toUpperCase()}${sec.crisisHint.slice(1)}` : ''}`}
                 </div>
-                {!isWater && (propCount > 0 || contactCount > 0) && (
+                {!isWater && (propCount > 0 || contactCount > 0 || hasRaid || hasAlly || fleeingHere > 0) && (
                   <div className="text-[#c4c1b8]">
-                    {[propCount > 0 ? `${propCount} props` : '', contactCount > 0 ? `${contactCount} contacts` : '']
+                    {[
+                      hasRaid ? `Raid ${sec.borderRaid?.aggressorTag ?? ''}` : '',
+                      !hasRaid && hasAlly ? 'Ally' : '',
+                      fleeingHere > 0 ? `${fleeingHere} fled` : '',
+                      propCount > 0 ? `${propCount} props` : '',
+                      contactCount > 0 ? `${contactCount} contacts` : '',
+                    ]
                       .filter(Boolean)
                       .join(' · ')}
                   </div>

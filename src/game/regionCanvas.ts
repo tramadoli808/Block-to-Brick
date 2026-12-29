@@ -708,7 +708,8 @@ export function drawRegionGhostLayer(
   viewW: number,
   viewH: number,
   now: number,
-  hoveredSectorKey: RegionSectorKey | null
+  hoveredSectorKey: RegionSectorKey | null,
+  leadSectorKeys?: Set<RegionSectorKey>
 ): void {
   if (cache.clusterSeed !== region.clusterSeed) {
     cache.clusterSeed = region.clusterSeed;
@@ -764,8 +765,14 @@ export function drawRegionGhostLayer(
     const centerX = stampTopX;
     const centerY = stampTopY + gridSize * halfH;
 
-    // Subtle red/amber haze for sweeps or crisis hints on off-screen land sectors
-    if (sector.policeSweepActive || sector.crisisHint) {
+    // Subtle red/amber haze for sweeps, active border raids, or crisis hints on off-screen land sectors
+    const hasRaid = Boolean(sector.borderRaid);
+    const hasAlly = Boolean(
+      sector.snapshot?.gangSummaries?.some(
+        (gs) => gs.isSatellite || gs.regionalPosture === 'allied'
+      )
+    );
+    if (sector.policeSweepActive || sector.crisisHint || hasRaid) {
       ctx.save();
       ctx.beginPath();
       ctx.moveTo(stampTopX, stampTopY);
@@ -773,8 +780,8 @@ export function drawRegionGhostLayer(
       ctx.lineTo(stampTopX, stampTopY + gridSize * halfH * 2);
       ctx.lineTo(stampTopX - gridSize * halfW, stampTopY + gridSize * halfH);
       ctx.closePath();
-      ctx.fillStyle = sector.policeSweepActive
-        ? 'rgba(178, 58, 58, 0.14)'
+      ctx.fillStyle = hasRaid || sector.policeSweepActive
+        ? 'rgba(178, 58, 58, 0.16)'
         : 'rgba(200, 150, 62, 0.12)';
       ctx.fill();
       ctx.restore();
@@ -793,8 +800,10 @@ export function drawRegionGhostLayer(
       ctx.restore();
     }
 
-    // Hover outline diamond (crisp unboxed feedback)
-    if (isHovered) {
+    const hasLead = Boolean(leadSectorKeys?.has(sector.key));
+
+    // Hover, border-raid, or active-lead outline diamond (crisp unboxed feedback)
+    if (isHovered || hasLead || hasRaid) {
       ctx.save();
       ctx.beginPath();
       ctx.moveTo(stampTopX, stampTopY);
@@ -802,42 +811,80 @@ export function drawRegionGhostLayer(
       ctx.lineTo(stampTopX, stampTopY + gridSize * halfH * 2);
       ctx.lineTo(stampTopX - gridSize * halfW, stampTopY + gridSize * halfH);
       ctx.closePath();
-      ctx.strokeStyle = isWaterSector(sector) ? 'rgba(111, 162, 212, 0.85)' : 'rgba(216, 212, 200, 0.85)';
-      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = isHovered
+        ? isWaterSector(sector)
+          ? 'rgba(111, 162, 212, 0.92)'
+          : 'rgba(236, 235, 228, 0.9)'
+        : hasRaid
+          ? `rgba(217, 99, 99, ${(0.48 + 0.26 * Math.sin(now * 0.005)).toFixed(2)})`
+          : `rgba(214, 167, 84, ${(0.42 + 0.25 * Math.sin(now * 0.004)).toFixed(2)})`;
+      ctx.lineWidth = isHovered ? 1.8 : 1.3;
       ctx.stroke();
       ctx.restore();
     }
 
-    // Floating unboxed sector label (no pill badge!)
-    if (zoom <= 0.88 || isHovered) {
-      const fontSize = Math.max(9, Math.min(13, Math.round(11 + (0.6 - zoom) * 4)));
+    // Floating unboxed sector label with zoom-gated detail (avoids text soup when zoomed far out)
+    if (zoom <= 0.9 || isHovered || hasLead || hasRaid) {
+      const fontSize = Math.max(10, Math.min(13, Math.round(11 + (0.6 - zoom) * 4)));
+      const showSubLine = zoom >= 0.28 || isHovered || hasLead || hasRaid;
       const biomeShort = sector.biome ? BIOME_META[sector.biome].shortLabel : '';
+      const satVal = sector.saturation ?? 0;
+      const satTag = satVal >= 60 ? ' · Sat' : satVal >= 25 ? ' · Warm' : ' · Fresh';
+      const raidTag = hasRaid ? ` · Raid ${sector.borderRaid?.aggressorTag ?? ''}` : '';
+      const allyTag = !hasRaid && hasAlly ? ' · Ally' : '';
+      const crisisTag = sector.crisisHint ? ` · ${sector.crisisHint.charAt(0).toUpperCase()}${sector.crisisHint.slice(1)}` : '';
       const subText = isWaterSector(sector)
         ? `${sector.kind === 'ocean' ? 'Ocean' : 'Lake'} · ${sector.populationLabel}`
-        : `${biomeShort ? `${biomeShort} ` : ''}${sector.kind === 'city' ? 'City' : 'Town'} · Heat ${sector.heatLevel}${sector.hasRail ? ' · Rail' : ''}${sector.policeSweepActive ? ' · Sweep' : ''}`;
+        : `${biomeShort ? `${biomeShort} ` : ''}${sector.kind === 'city' ? 'City' : 'Town'} · H${sector.heatLevel}${sector.hasRail ? ' · Rail' : ''}${sector.policeSweepActive ? ' · Sweep' : crisisTag}${raidTag}${allyTag}${satTag}`;
 
       ctx.save();
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
+      if (hasLead || hasRaid) {
+        const bob = Math.sin(now * 0.005 + sector.seed * 0.02) * 2.5;
+        const dx = Math.round(centerX);
+        const dy = Math.round(centerY - fontSize - 10 + bob);
+        const r = Math.max(4.5, Math.min(7, fontSize * 0.52));
+        ctx.beginPath();
+        ctx.moveTo(dx, dy - r);
+        ctx.lineTo(dx + r, dy);
+        ctx.lineTo(dx, dy + r);
+        ctx.lineTo(dx - r, dy);
+        ctx.closePath();
+        ctx.fillStyle = hasLead ? '#d6a754' : '#d96363';
+        ctx.fill();
+        ctx.strokeStyle = '#0a0a0c';
+        ctx.lineWidth = 1.25;
+        ctx.stroke();
+      }
       ctx.font = `600 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-      ctx.fillStyle = 'rgba(0,0,0,0.72)';
+      ctx.fillStyle = 'rgba(0,0,0,0.82)';
       ctx.fillText(sector.name, centerX + 1, centerY - 5);
       ctx.fillStyle = isHovered
         ? '#ecebe4'
-        : isWaterSector(sector)
-          ? 'rgba(164, 206, 236, 0.78)'
-          : 'rgba(216, 212, 200, 0.72)';
+        : hasRaid
+          ? '#f0a3a3'
+          : hasLead
+            ? '#f0d28b'
+            : isWaterSector(sector)
+              ? 'rgba(176, 214, 242, 0.88)'
+              : 'rgba(224, 220, 208, 0.84)';
       ctx.fillText(sector.name, centerX, centerY - 6);
 
-      ctx.font = `400 ${Math.max(8, fontSize - 2)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-      ctx.fillStyle = 'rgba(0,0,0,0.72)';
-      ctx.fillText(subText, centerX + 1, centerY + 8);
-      ctx.fillStyle = sector.policeSweepActive
-        ? 'rgba(224, 122, 122, 0.88)'
-        : isHovered
-          ? '#d6a754'
-          : 'rgba(152, 150, 163, 0.78)';
-      ctx.fillText(subText, centerX, centerY + 7);
+      if (showSubLine) {
+        const subFontSize = Math.max(9.5, fontSize - 1.5);
+        ctx.font = `500 ${subFontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+        ctx.fillStyle = 'rgba(0,0,0,0.82)';
+        ctx.fillText(subText, centerX + 1, centerY + 9);
+        ctx.fillStyle = hasRaid || sector.policeSweepActive
+          ? 'rgba(232, 134, 134, 0.94)'
+          : sector.crisisHint || hasLead || isHovered
+            ? '#e2ba6e'
+            : hasAlly
+              ? 'rgba(116, 204, 150, 0.88)'
+              : 'rgba(172, 170, 184, 0.88)';
+        ctx.fillText(subText, centerX, centerY + 8);
+      }
       ctx.restore();
     }
   }
@@ -1011,14 +1058,14 @@ export function drawActiveRegionExits(
     ctx.closePath();
     ctx.stroke();
 
-    if (zoom >= 0.48) {
+    if (zoom >= 0.45) {
       const label = isDock ? `Ferry → ${ex.target.name}` : `Exit → ${ex.target.name}`;
-      ctx.font = `600 ${Math.max(8, Math.round(9 * zoom + 2))}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+      ctx.font = `600 ${Math.max(10, Math.round(9.5 * zoom + 2.5))}px ui-monospace, SFMono-Regular, Menlo, monospace`;
       ctx.textAlign = 'center';
-      ctx.fillStyle = 'rgba(0,0,0,0.82)';
-      ctx.fillText(label, sx + 1, sy - halfH - 5);
-      ctx.fillStyle = isDock ? '#8cc2f0' : '#e0b868';
-      ctx.fillText(label, sx, sy - halfH - 6);
+      ctx.fillStyle = 'rgba(0,0,0,0.88)';
+      ctx.fillText(label, sx + 1, sy - halfH - 6);
+      ctx.fillStyle = isDock ? '#96caf6' : '#ecc574';
+      ctx.fillText(label, sx, sy - halfH - 7);
     }
     ctx.restore();
   }

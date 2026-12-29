@@ -1303,6 +1303,9 @@ export function establishRacket(
     monthsActive: 0,
   };
   next.rackets = [...(next.rackets ?? []), rec];
+  if (next.region?.sectors[activeKey]) {
+    next.region.sectors[activeKey].saturation = clamp((next.region.sectors[activeKey].saturation ?? 0) + 12, 0, 100);
+  }
   p.karma = clamp((p.karma ?? 0) - 10, -100, 100);
   p.clout += 10;
   p.heat = clamp(p.heat + 12, 0, 100);
@@ -1343,7 +1346,13 @@ export function squeezeRacket(
   const nr =
     (next.rackets ?? []).find((x) => x.tileId === tileId && (x.sectorKey ?? 'C') === rKey) ??
     (next.rackets ?? []).find((x) => x.tileId === tileId)!;
-  const payout = Math.round(nr.monthlyCut * 1.45);
+  const activeSec = next.region?.sectors[rKey];
+  const satVal = clamp(activeSec?.saturation ?? 0, 0, 100);
+  const satMult = satVal <= 20 ? 1 : 1 - ((satVal - 20) / 80) * 0.32;
+  const payout = Math.round(nr.monthlyCut * 1.45 * satMult);
+  if (activeSec) {
+    activeSec.saturation = clamp(satVal + 14, 0, 100);
+  }
   next.player.cash += payout;
   next.player.peakCash = Math.max(next.player.peakCash, next.player.cash + next.player.bank);
   next.player.heat = clamp(next.player.heat + 14, 0, 100);

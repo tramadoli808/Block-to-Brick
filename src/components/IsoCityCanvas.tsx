@@ -93,6 +93,7 @@ import type {
   Gang,
   GangId,
   MemorialRecord,
+  MonthlyLead,
   PendingAmbush,
   PlayerState,
   RoadRecord,
@@ -140,6 +141,7 @@ interface IsoCityCanvasProps {
   region?: RegionState;
   regionExits?: RegionExitInfo[];
   onSelectNeighbor?: (sectorKey: RegionSectorKey) => void;
+  monthlyLeads?: MonthlyLead[];
 }
 
 const CAR_PALETTE = ['#d8d4c8', '#c8963e', '#4a7ba7', '#b23a3a', '#7c5cbf', '#8c94a0'];
@@ -231,6 +233,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
   region,
   regionExits,
   onSelectNeighbor,
+  monthlyLeads = [],
 }) => {
   const minZoom = regionEnabled ? 0.18 : 0.34;
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -640,6 +643,14 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
       const screenCamY = camRef.current.y + tremorY;
       const zoom = camRef.current.zoom;
       if (regionEnabled && region) {
+        const leadSectorKeys = new Set<RegionSectorKey>();
+        if (!player.prisonMonths && monthlyLeads && monthlyLeads.length > 0) {
+          for (const ld of monthlyLeads) {
+            if (!ld.claimed && ld.sectorKey !== region.activeSectorKey) {
+              leadSectorKeys.add(ld.sectorKey);
+            }
+          }
+        }
         drawRegionGhostLayer(
           screenCtx,
           region,
@@ -653,7 +664,8 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
           rect.width,
           rect.height,
           now,
-          hoverSectorRef.current
+          hoverSectorRef.current,
+          leadSectorKeys
         );
       }
       const pulse = 0.5 + 0.5 * Math.sin(now * 0.006);
@@ -2236,6 +2248,108 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
           drawActiveRegionExits(ctx, regionExits, camX, camY, halfW, halfH, zoom, now);
         }
 
+        // Subtle dashed route preview line from player to selected remote tile
+        if (selectedTileId && !player.prisonMonths) {
+          const destTile = tileById.get(selectedTileId);
+          if (
+            destTile &&
+            destTile.isWalkable &&
+            !destTile.isWater &&
+            (destTile.col !== player.tileCol || destTile.row !== player.tileRow)
+          ) {
+            let rc = player.tileCol;
+            let rr = player.tileRow;
+            let hostileSteps = 0;
+            const pts: Array<{ x: number; y: number }> = [
+              {
+                x: (rc - rr) * halfW + camX,
+                y: (rc + rr) * halfH + camY + halfH,
+              },
+            ];
+            let guard = 0;
+            while ((rc !== destTile.col || rr !== destTile.row) && guard < gridSize * 2) {
+              guard++;
+              if (rc !== destTile.col) rc += rc < destTile.col ? 1 : -1;
+              else if (rr !== destTile.row) rr += rr < destTile.row ? 1 : -1;
+              const stepTile = tileById.get(`${rc},${rr}`);
+              if (stepTile) {
+                const own = stepTile.turfOwnerId ?? stepTile.gangId;
+                if (own && own !== player.gangId) hostileSteps++;
+              }
+              pts.push({
+                x: (rc - rr) * halfW + camX,
+                y: (rc + rr) * halfH + camY + halfH,
+              });
+            }
+            const routeCol =
+              hostileSteps >= 4 || (hostileSteps >= 2 && policeSweepActive)
+                ? 'rgba(217, 99, 99, 0.72)'
+                : hostileSteps >= 1
+                  ? 'rgba(214, 167, 84, 0.68)'
+                  : 'rgba(79, 180, 119, 0.62)';
+            ctx.save();
+            ctx.strokeStyle = routeCol;
+            ctx.lineWidth = Math.max(1.2, 2.1 * zoom);
+            ctx.setLineDash([Math.max(3, 5 * zoom), Math.max(3, 4 * zoom)]);
+            ctx.beginPath();
+            pts.forEach((pt, idx) => {
+              if (idx === 0) ctx.moveTo(pt.x, pt.y);
+              else ctx.lineTo(pt.x, pt.y);
+            });
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.restore();
+          }
+        }
+
+        // Pulsing pixel diamond beacons for active local "This Month's Leads"
+        if (monthlyLeads && monthlyLeads.length > 0 && !player.prisonMonths) {
+          const activeSecKey = region?.activeSectorKey ?? 'C';
+          const leadBob = Math.sin(now * 0.005) * Math.max(2, 4 * zoom);
+          for (const lead of monthlyLeads) {
+            if (lead.claimed || lead.col === undefined || lead.row === undefined) continue;
+            if (lead.sectorKey !== activeSecKey) continue;
+            const lx = (lead.col - lead.row) * halfW + camX;
+            const ly = (lead.col + lead.row) * halfH + camY;
+            if (lx < -40 || lx > viewW + 40 || ly < -40 || ly > viewH + 40) continue;
+            const beaconColor = lead.kind === 'dock_drop' ? '#6fa2d4' : '#d6a754';
+            ctx.save();
+            // Ground halo diamond
+            ctx.beginPath();
+            ctx.moveTo(lx, ly);
+            ctx.lineTo(lx + halfW, ly + halfH);
+            ctx.lineTo(lx, ly + tileH);
+            ctx.lineTo(lx - halfW, ly + halfH);
+            ctx.closePath();
+            ctx.strokeStyle =
+              lead.kind === 'dock_drop'
+                ? `rgba(111, 162, 212, ${(0.45 + pulse * 0.45).toFixed(2)})`
+                : `rgba(214, 167, 84, ${(0.45 + pulse * 0.45).toFixed(2)})`;
+            ctx.lineWidth = Math.max(1.2, 1.8 * zoom);
+            ctx.stroke();
+            // Floating crisp marker diamond
+            const my = ly - Math.max(12, 22 * zoom) + leadBob;
+            const r = Math.max(3.5, 5.5 * zoom);
+            ctx.fillStyle = '#0a0a0c';
+            ctx.beginPath();
+            ctx.moveTo(lx, my - r - 1);
+            ctx.lineTo(lx + r + 1, my);
+            ctx.lineTo(lx, my + r + 1);
+            ctx.lineTo(lx - r - 1, my);
+            ctx.closePath();
+            ctx.fill();
+            ctx.fillStyle = beaconColor;
+            ctx.beginPath();
+            ctx.moveTo(lx, my - r);
+            ctx.lineTo(lx + r, my);
+            ctx.lineTo(lx, my + r);
+            ctx.lineTo(lx - r, my);
+            ctx.closePath();
+            ctx.fill();
+            ctx.restore();
+          }
+        }
+
         {
           const sx = (player.tileCol - player.tileRow) * halfW + camX;
           const sy = (player.tileCol + player.tileRow) * halfH + camY;
@@ -2982,6 +3096,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
     regionEnabled,
     region,
     regionExits,
+    monthlyLeads,
     citySeed,
     cityBiome,
   ]);

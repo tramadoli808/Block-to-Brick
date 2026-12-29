@@ -1048,16 +1048,21 @@ export function getSectorCommodityQuote(
   }
   const crisis = sector.key === region?.activeSectorKey ? state.city.activeCrisis?.kind : sector.crisisHint;
   if (crisis && def.priceyIn.includes(crisis)) {
-    mult += 0.34;
+    mult += 0.62;
   }
   if (sector.policeSweepActive) {
-    mult += 0.14;
+    mult += 0.18;
   }
   mult += (sector.economy - 50) * 0.0025;
 
-  const buyPrice = Math.max(12, Math.round(def.basePrice * clamp(mult, 0.56, 1.88)));
-  const sellPrice = Math.max(10, Math.round(buyPrice * (sector.policeSweepActive ? 0.96 : 0.92)));
-  const trend: 'LOW' | 'AVG' | 'HOT' = mult <= 0.86 ? 'LOW' : mult >= 1.2 ? 'HOT' : 'AVG';
+  const biz = state.player.skills?.business ?? 0;
+  const bizBuyMult = 1 - Math.min(0.08, biz * 0.0008);
+  const rawBuy = Math.max(12, Math.round(def.basePrice * clamp(mult, 0.54, 2.55) * bizBuyMult));
+  const baseSellRatio = sector.policeSweepActive ? 0.96 : 0.92;
+  const bizSellRatio = clamp(baseSellRatio + Math.min(0.07, biz * 0.0007), 0.85, 0.99);
+  const buyPrice = rawBuy;
+  const sellPrice = Math.max(10, Math.min(buyPrice - 1, Math.round(buyPrice * bizSellRatio)));
+  const trend: 'LOW' | 'AVG' | 'HOT' = mult <= 0.86 ? 'LOW' : mult >= 1.25 ? 'HOT' : 'AVG';
   const stock = sector.kind === 'town' ? 4 + (cycleSeed % 4) : 6 + (cycleSeed % 6);
   return { def, buyPrice, sellPrice, trend, stock };
 }
@@ -1653,6 +1658,8 @@ function buildSectorSnapshot(state: GameState): RegionSectorSnapshot {
     turfCount: state.tiles.filter((t) => t.gangId === g.id).length,
     isSatellite: g.isSatellite,
     originSectorKey: g.originSectorKey,
+    parentRegionalGangId: g.parentRegionalGangId ?? null,
+    regionalPosture: g.regionalPosture,
   }));
 
   const activeKey = state.region?.activeSectorKey ?? 'C';
@@ -1717,6 +1724,7 @@ function buildSectorLocalGangsAndNpcs(
       originSectorKey: fromKey,
       isSatellite: true,
       parentRegionalGangId: strongCandidate.id,
+      regionalPosture: 'allied',
       treaties: {},
       relations: {},
       leaders: [],
@@ -2309,7 +2317,10 @@ export function resolveRegionCheckpoint(
     const activeVeh = p.vehicles.find((v) => v.id === p.activeVehicleId && !v.impounded);
     const boat = chk.method === 'charter_boat' ? getActiveBoat(next) : null;
     const speed = boat ? boat.speedBonus : activeVeh ? activeVeh.speedBonus : p.hasCar ? 1 : 0;
-    const odds = clamp(0.32 + speed * 0.14 + ((p.skills?.street ?? 10) * 0.003) - (chk.severity === 'dragnet' ? 0.15 : 0), 0.18, 0.9);
+    const condMod = activeVeh && !boat ? (activeVeh.condition < 45 ? -0.12 : activeVeh.condition >= 85 ? 0.04 : 0) : 0;
+    const tuneMod = activeVeh && !boat ? (activeVeh.tuneLevel ?? 0) * 0.06 : 0;
+    const hotPenalty = activeVeh && !boat && activeVeh.hot ? -0.06 : 0;
+    const odds = clamp(0.32 + speed * 0.14 + tuneMod + condMod + hotPenalty + ((p.skills?.street ?? 10) * 0.003) - (chk.severity === 'dragnet' ? 0.15 : 0), 0.15, 0.92);
     next.pendingCheckpoint = null;
     if (rng() < odds) {
       if (target) target.playerHeat = clamp(target.playerHeat + 18, 0, 100);
@@ -2625,7 +2636,7 @@ export function tickRegionMonthly(
     const heatNorm = sec.kind === 'city' ? 42 : 20;
     const pull = heatNorm > sec.heatLevel ? 1 : -1;
     sec.heatLevel = clamp(sec.heatLevel + pull * (rng() < 0.55 ? 2 : 0) + Math.round((rng() - 0.5) * 6), 5, 92);
-    sec.playerHeat = clamp(sec.playerHeat - (sec.kind === 'town' ? 8 : 5), 0, 100);
+    sec.playerHeat = clamp(sec.playerHeat - (sec.kind === 'town' ? 14 : 6), 0, 100);
 
     if (sec.heatLevel >= 68 && rng() < 0.28) {
       sec.policeSweepActive = true;
@@ -2659,7 +2670,14 @@ export function tickRegionMonthly(
         turfCount: sec.snapshot?.tilePatches.filter((t) => t.gangId === g.id).length ?? 0,
         isSatellite: g.isSatellite,
         originSectorKey: g.originSectorKey,
+        parentRegionalGangId: g.parentRegionalGangId ?? null,
+        regionalPosture: g.regionalPosture,
       }));
+    }
+
+    // Expire old border raid alerts
+    if (sec.borderRaid && state.turn >= sec.borderRaid.expiresTurn) {
+      sec.borderRaid = null;
     }
 
     if (!headlinePosted && (sec.policeSweepActive || sec.crisisHint) && rng() < 0.16) {
@@ -2689,7 +2707,7 @@ export function tickRegionMonthly(
     }
   }
 
-  // 2) Cross-border gang expansion: strong active-city gangs occasionally establish a satellite set in an unvisited city
+  // 2) Cross-border gang expansion: strong active-city gangs occasionally establish a satellite set in a visited city
   const strongHome = state.gangs
     .filter((g) => g.isActive && !g.isSatellite && g.strength >= 74)
     .sort((a, b) => b.strength - a.strength)[0];
@@ -2708,9 +2726,11 @@ export function tickRegionMonthly(
         isSatellite: true,
         originSectorKey: activeKey,
         parentRegionalGangId: strongHome.id,
+        regionalPosture: 'allied',
         treaties: {},
         relations: {},
       });
+      syncSnapshotSummaries(dest);
       if (addFeed) {
         addFeed({
           category: 'gang',
@@ -2724,24 +2744,109 @@ export function tickRegionMonthly(
     }
   }
 
-  // 3) NPC temporary trip returns & autonomous regional mobility
+  // 2b) Parent-satellite alliance reinforcement (keeps linked sets connected across county lines)
+  for (const slot of REGION_SLOTS) {
+    const sec = region.sectors[slot.key];
+    if (slot.key === activeKey || !sec.snapshot?.localGangs) continue;
+    for (const lg of sec.snapshot.localGangs) {
+      if (!lg.isSatellite || !lg.parentRegionalGangId) continue;
+      if (lg.regionalPosture === 'hostile') continue;
+      const parent = state.gangs.find((g) => g.id === lg.parentRegionalGangId && g.isActive);
+      if (!parent) continue;
+      if (lg.strength < 48 && parent.strength >= 52 && (parent.treasury ?? 0) >= 180 && rng() < 0.25) {
+        lg.strength = clamp(lg.strength + 6, 18, 95);
+        lg.treasury = (lg.treasury ?? 0) + 120;
+        lg.regionalPosture = 'allied';
+        parent.treasury = Math.max(0, (parent.treasury ?? 0) - 120);
+        syncSnapshotSummaries(sec);
+        if (addFeed) {
+          addFeed({
+            category: 'gang',
+            sectorKey: sec.key,
+            location: sec.name,
+            title: `${parent.tag} Backed Sister Set in ${sec.name}`,
+            body: `${parent.name} wired runners and $120 across the border to stabilize ${lg.name}.`,
+            deltas: [{ label: `${lg.tag} +6 str`, tone: 'pos' }],
+          });
+        }
+      }
+    }
+  }
+
+  // 2c) Autonomous cross-sector border raids between adjacent land sectors
+  const activeSec = region.sectors[activeKey];
+  if (activeSec && !isWaterKind(activeSec.kind) && rng() < 0.14) {
+    const adjCities = REGION_SLOTS.map((sl) => region.sectors[sl.key]).filter(
+      (sec) =>
+        sec.key !== activeKey &&
+        !isWaterKind(sec.kind) &&
+        isAdjacentKeys(activeKey, sec.key) &&
+        sec.snapshot?.localGangs &&
+        sec.snapshot.localGangs.length > 0 &&
+        !sec.borderRaid
+    );
+    const targetSec = adjCities[Math.floor(rng() * adjCities.length)];
+    const aggressor = state.gangs
+      .filter((g) => g.isActive && g.strength >= 58)
+      .sort((a, b) => b.strength - a.strength)[0];
+    if (targetSec && targetSec.snapshot?.localGangs && aggressor) {
+      const rival = targetSec.snapshot.localGangs.find(
+        (lg) =>
+          lg.isActive &&
+          lg.parentRegionalGangId !== aggressor.id &&
+          lg.regionalPosture !== 'allied'
+      );
+      if (rival) {
+        const hitAmt = 5 + Math.floor(rng() * 5);
+        rival.strength = clamp(rival.strength - hitAmt, 16, 95);
+        rival.treasury = Math.max(0, (rival.treasury ?? 0) - 140);
+        rival.regionalPosture = 'hostile';
+        targetSec.heatLevel = clamp(targetSec.heatLevel + 5, 5, 95);
+        targetSec.borderRaid = {
+          fromKey: activeKey,
+          aggressorTag: aggressor.tag,
+          targetTag: rival.tag,
+          turn: state.turn,
+          expiresTurn: state.turn + 2,
+          summary: `${aggressor.tag} raided ${rival.tag} across the ${activeSec.name} line.`,
+        };
+        syncSnapshotSummaries(targetSec);
+        if (addFeed) {
+          addFeed({
+            category: 'conflict',
+            sectorKey: targetSec.key,
+            location: targetSec.name,
+            title: `Border Raid: ${aggressor.tag} → ${targetSec.name}`,
+            body: `${aggressor.name} slipped across the line and hit ${rival.name} (${rival.tag} -${hitAmt} str).`,
+            deltas: [{ label: 'border raid', tone: 'heat' }],
+          });
+        }
+      }
+    }
+  }
+
+  // 3) NPC temporary trip returns & autonomous regional mobility (including directed war/sweep flight)
   const landSectors = REGION_SLOTS.map((sl) => region.sectors[sl.key]).filter((s) => !isWaterKind(s.kind));
+  const hasActiveWar = state.gangs.some((g) => g.isActive && Object.values(g.treaties ?? {}).some((t) => t.status === 'blood'));
   for (const npc of state.npcs) {
     if (!npc.alive || npc.inPrison || npc.age < 16) continue;
 
-    // Return expired visiting trips
-    if (npc.travelState?.kind === 'visiting' && state.turn >= npc.travelState.returnTurn) {
+    // Return expired visiting or fleeing trips
+    if (npc.travelState && state.turn >= npc.travelState.returnTurn) {
       const homeKey = npc.travelState.originSectorKey ?? npc.homeSectorKey ?? 'C';
       const homeSec = region.sectors[homeKey];
+      const wasFleeing = npc.travelState.kind === 'fleeing';
       npc.sectorKey = homeKey;
       npc.travelState = null;
-      if (homeSec && addFeed) {
+      if (homeSec && addFeed && (wasFleeing || npc.bond >= 20 || npc.group === 'crew' || npc.group === 'family')) {
         addFeed({
           category: 'social',
           sectorKey: homeKey,
           location: homeSec.name,
           title: `${npc.name} Returned to ${homeSec.name}`,
-          body: `${npc.name} wrapped up their trip and headed back to ${homeSec.name}.`,
+          body: wasFleeing
+            ? `${npc.name} waited out the heat and slipped back into ${homeSec.name}.`
+            : `${npc.name} wrapped up their trip and headed back to ${homeSec.name}.`,
           speakerId: npc.id,
           speakerName: npc.name,
           deltas: [{ label: `back in ${homeSec.name}`, tone: 'blue' }],
@@ -2750,51 +2855,340 @@ export function tickRegionMonthly(
       continue;
     }
 
-    // Autonomous temporary trip or rare permanent move for adult non-child NPCs
+    // Autonomous temporary trip or directed flight away from heat/blood war
     if (!npc.travelState && npc.age >= 18 && !npc.isChild && landSectors.length > 1) {
       const curKey = getNpcSectorKey(npc);
-      // Flee blood grudge more often, otherwise low monthly wander rate
-      const moveChance = npc.grudge === 'blood' ? 0.05 : 0.018;
+      const curSec = region.sectors[curKey];
+      const underSweep = Boolean(curSec?.policeSweepActive || curSec?.borderRaid);
+      const inBloodWar = Boolean(npc.gangId && hasActiveWar);
+      const isFleeCandidate = npc.grudge === 'blood' || inBloodWar || underSweep;
+      const moveChance = npc.grudge === 'blood' ? 0.065 : underSweep ? 0.032 : inBloodWar ? 0.025 : 0.014;
       if (rng() < moveChance) {
         const choices = landSectors.filter((s) => s.key !== curKey);
-        const dest = choices[Math.floor(rng() * choices.length)];
+        // When fleeing, prefer the lowest-heat safe neighbor
+        const dest = isFleeCandidate
+          ? [...choices].sort((a, b) => (a.heatLevel + (a.policeSweepActive ? 30 : 0)) - (b.heatLevel + (b.policeSweepActive ? 30 : 0)))[0]
+          : choices[Math.floor(rng() * choices.length)];
         if (dest) {
-          const isPermanent = npc.grudge === 'blood' ? rng() < 0.65 : rng() < 0.25;
+          const isPermanent = npc.grudge === 'blood' ? rng() < 0.6 : rng() < 0.2;
+          const fleeReason =
+            npc.grudge === 'blood'
+              ? 'blood grudge'
+              : curSec?.borderRaid
+                ? 'border raid'
+                : curSec?.policeSweepActive
+                  ? 'police sweep'
+                  : inBloodWar
+                    ? 'gang war'
+                    : undefined;
           npc.sectorKey = dest.key;
           if (isPermanent) {
             npc.homeSectorKey = dest.key;
             npc.travelState = null;
           } else {
-            const dur = 1 + Math.floor(rng() * 3);
+            const dur = isFleeCandidate ? 2 + Math.floor(rng() * 3) : 1 + Math.floor(rng() * 3);
             npc.homeSectorKey = npc.homeSectorKey ?? curKey;
             npc.travelState = {
-              kind: 'visiting',
+              kind: isFleeCandidate && fleeReason ? 'fleeing' : 'visiting',
               returnTurn: state.turn + dur,
               originSectorKey: curKey,
+              reason: fleeReason,
             };
           }
-          if (addFeed && (npc.bond >= 20 || npc.group === 'family' || npc.group === 'partner' || npc.group === 'crew' || npc.grudge === 'blood')) {
+          const noteText =
+            isFleeCandidate && fleeReason
+              ? `Fled ${curSec?.name ?? 'town'} to ${dest.name} (${fleeReason}).`
+              : isPermanent
+                ? `Packed up and moved to ${dest.name}.`
+                : `Took a short trip out to ${dest.name}.`;
+          npc.history.unshift({
+            turn: state.turn,
+            date: `${state.month}/${state.timeline_year}`,
+            note: noteText,
+          });
+          npc.history = npc.history.slice(0, 10);
+          if (addFeed && (npc.bond >= 20 || npc.group === 'family' || npc.group === 'partner' || npc.group === 'crew' || isFleeCandidate)) {
             addFeed({
-              category: 'social',
+              category: isFleeCandidate ? 'conflict' : 'social',
               sectorKey: dest.key,
               location: dest.name,
-              title: isPermanent
-                ? `${npc.name} Relocated to ${dest.name}`
-                : `${npc.name} Visiting ${dest.name}`,
-              body: npc.grudge === 'blood' && isPermanent
-                ? `${npc.name} skipped town across county lines into ${dest.name}.`
+              title: isFleeCandidate && fleeReason
+                ? `${npc.name} Fled to ${dest.name}`
                 : isPermanent
-                  ? `${npc.name} packed up and moved to ${dest.name} for fresh work.`
-                  : `${npc.name} took a ${npc.travelState ? npc.travelState.returnTurn - state.turn : 2}-month trip out to ${dest.name}.`,
+                  ? `${npc.name} Relocated to ${dest.name}`
+                  : `${npc.name} Visiting ${dest.name}`,
+              body: noteText,
               speakerId: npc.id,
               speakerName: npc.name,
-              deltas: [{ label: `${dest.name}`, tone: 'blue' }],
+              deltas: [{ label: isFleeCandidate ? `fled → ${dest.name}` : dest.name, tone: isFleeCandidate ? 'heat' : 'blue' }],
             });
           }
         }
       }
     }
   }
+}
+
+function syncSnapshotSummaries(sec: RegionSector): void {
+  if (!sec.snapshot?.localGangs) return;
+  sec.snapshot.gangSummaries = sec.snapshot.localGangs.map((g) => ({
+    id: g.id,
+    name: g.name,
+    tag: g.tag,
+    color: g.color,
+    strength: g.strength,
+    treasury: g.treasury,
+    turfCount: sec.snapshot?.tilePatches.filter((t) => t.gangId === g.id).length ?? 0,
+    isSatellite: g.isSatellite,
+    originSectorKey: g.originSectorKey,
+    parentRegionalGangId: g.parentRegionalGangId ?? null,
+    regionalPosture: g.regionalPosture,
+  }));
+}
+
+export interface RegionalGangNode {
+  sectorKey: RegionSectorKey;
+  sectorName: string;
+  adjacent: boolean;
+  gangId: GangId;
+  name: string;
+  tag: string;
+  color: string;
+  strength: number;
+  treasury: number;
+  turfCount: number;
+  isSatellite: boolean;
+  parentRegionalGangId: GangId | null;
+  posture: 'allied' | 'strained' | 'hostile' | 'neutral';
+  borderRaid: RegionSector['borderRaid'];
+}
+
+export function getRegionalGangLinks(state: GameState): RegionalGangNode[] {
+  if (!isRegionActive(state)) return [];
+  const region = ensureRegionState(state);
+  const activeKey = region.activeSectorKey;
+  const playerGangId = state.player.gangId;
+  const out: RegionalGangNode[] = [];
+  for (const slot of REGION_SLOTS) {
+    if (slot.key === activeKey) continue;
+    const sec = region.sectors[slot.key];
+    if (!sec || isWaterKind(sec.kind) || !sec.snapshot) continue;
+    const adj = isAdjacentKeys(activeKey, sec.key);
+    for (const gs of sec.snapshot.gangSummaries) {
+      const posture =
+        gs.regionalPosture ??
+        (playerGangId && gs.parentRegionalGangId === playerGangId ? 'allied' : 'neutral');
+      out.push({
+        sectorKey: sec.key,
+        sectorName: sec.name,
+        adjacent: adj,
+        gangId: gs.id,
+        name: gs.name,
+        tag: gs.tag,
+        color: gs.color,
+        strength: gs.strength,
+        treasury: gs.treasury ?? 0,
+        turfCount: gs.turfCount,
+        isSatellite: Boolean(gs.isSatellite),
+        parentRegionalGangId: gs.parentRegionalGangId ?? null,
+        posture,
+        borderRaid: sec.borderRaid ?? null,
+      });
+    }
+  }
+  return out;
+}
+
+export function reinforceSatelliteGang(
+  prev: GameState,
+  targetSectorKey: RegionSectorKey,
+  targetGangId: GangId
+): { state: GameState; ok: boolean; msg: string } {
+  if (!isRegionActive(prev)) return { state: prev, ok: false, msg: 'Neighboring regions are turned off.' };
+  if (prev.prison && prev.prison.monthsLeft > 0) return { state: prev, ok: false, msg: 'Cannot run border logistics from county.' };
+  const playerGang = prev.gangs.find((g) => g.id === prev.player.gangId && g.isActive);
+  if (!playerGang) return { state: prev, ok: false, msg: 'Join or found a crew first.' };
+  const cost = 150;
+  if (prev.player.cash < cost) return { state: prev, ok: false, msg: `Need $${cost} cash to reinforce across the border.` };
+  if (playerGang.lastReinforceTurn !== undefined && prev.turn - playerGang.lastReinforceTurn < 2) {
+    return { state: prev, ok: false, msg: 'Border runners are already en route (2m cooldown).' };
+  }
+
+  const next = cloneGameState(prev);
+  const region = ensureRegionState(next);
+  const sec = region.sectors[targetSectorKey];
+  const lg = sec?.snapshot?.localGangs?.find((g) => g.id === targetGangId);
+  if (!sec || !lg) return { state: prev, ok: false, msg: 'Sister set not found in that sector.' };
+
+  const nGang = next.gangs.find((g) => g.id === playerGang.id)!;
+  next.player.cash -= cost;
+  nGang.lastReinforceTurn = next.turn;
+  lg.strength = clamp(lg.strength + 8, 18, 95);
+  lg.treasury = (lg.treasury ?? 0) + cost;
+  lg.regionalPosture = 'allied';
+  lg.parentRegionalGangId = lg.parentRegionalGangId ?? nGang.id;
+  if (sec.borderRaid && sec.borderRaid.targetTag === lg.tag) {
+    sec.borderRaid = null;
+  }
+  syncSnapshotSummaries(sec);
+
+  next.feed.unshift({
+    id: uid('reg_reinf'),
+    turn: next.turn,
+    month: next.month,
+    year: next.timeline_year,
+    category: 'gang',
+    sectorKey: targetSectorKey,
+    location: sec.name,
+    title: `Reinforced ${lg.tag} in ${sec.name}`,
+    body: `Wired $${cost} and crew backing from ${nGang.name} to strengthen ${lg.name}.`,
+    deltas: [
+      { label: `-$${cost}`, tone: 'neg' },
+      { label: `${lg.tag} +8 str`, tone: 'pos' },
+    ],
+  });
+  next.feed = next.feed.slice(0, 120);
+  return { state: next, ok: true, msg: `Reinforced ${lg.name} (+8 strength).` };
+}
+
+export function brokerRegionalPact(
+  prev: GameState,
+  targetSectorKey: RegionSectorKey,
+  targetGangId: GangId
+): { state: GameState; ok: boolean; msg: string } {
+  if (!isRegionActive(prev)) return { state: prev, ok: false, msg: 'Neighboring regions are turned off.' };
+  if (prev.prison && prev.prison.monthsLeft > 0) return { state: prev, ok: false, msg: 'Cannot negotiate pacts from county.' };
+  const playerGang = prev.gangs.find((g) => g.id === prev.player.gangId && g.isActive);
+  if (!playerGang) return { state: prev, ok: false, msg: 'Join or found a crew first.' };
+  const cost = 120;
+  if (prev.player.cash < cost) return { state: prev, ok: false, msg: `Need $${cost} cash for pact tribute.` };
+
+  const next = cloneGameState(prev);
+  const region = ensureRegionState(next);
+  const sec = region.sectors[targetSectorKey];
+  const lg = sec?.snapshot?.localGangs?.find((g) => g.id === targetGangId);
+  if (!sec || !lg) return { state: prev, ok: false, msg: 'Crew not scouted in that sector.' };
+
+  const lawSkill = next.player.skills?.law ?? 0;
+  const streetSkill = next.player.skills?.street ?? 0;
+  const chance = clamp(0.46 + lawSkill * 0.004 + streetSkill * 0.003 + (playerGang.strength - lg.strength) * 0.005, 0.22, 0.9);
+  const roll = (Math.sin(next.turn * 17.3 + sec.seed) + 1) * 0.5;
+  next.player.cash -= cost;
+  const accepted = roll <= chance || lg.parentRegionalGangId === playerGang.id;
+
+  if (accepted) {
+    lg.regionalPosture = 'allied';
+    if (sec.borderRaid && (sec.borderRaid.aggressorTag === playerGang.tag || sec.borderRaid.targetTag === lg.tag)) {
+      sec.borderRaid = null;
+    }
+    syncSnapshotSummaries(sec);
+    next.feed.unshift({
+      id: uid('reg_pact'),
+      turn: next.turn,
+      month: next.month,
+      year: next.timeline_year,
+      category: 'gang',
+      sectorKey: targetSectorKey,
+      location: sec.name,
+      title: `Border Pact Signed: ${playerGang.tag} & ${lg.tag}`,
+      body: `Quiet truce sealed across the ${sec.name} line for $${cost} tribute.`,
+      deltas: [{ label: 'allied', tone: 'pos' }],
+    });
+    next.feed = next.feed.slice(0, 120);
+    return { state: next, ok: true, msg: `Sealed cross-sector pact with ${lg.name}.` };
+  }
+
+  lg.regionalPosture = 'strained';
+  syncSnapshotSummaries(sec);
+  return { state: next, ok: false, msg: `${lg.name} rejected the pact (posture strained).` };
+}
+
+export function launchRegionalBorderRaid(
+  prev: GameState,
+  targetSectorKey: RegionSectorKey,
+  targetGangId: GangId
+): { state: GameState; ok: boolean; msg: string } {
+  if (!isRegionActive(prev)) return { state: prev, ok: false, msg: 'Neighboring regions are turned off.' };
+  if (prev.prison && prev.prison.monthsLeft > 0) return { state: prev, ok: false, msg: 'Cannot call border raids from county.' };
+  const regionPrev = ensureRegionState(prev);
+  if (!isAdjacentKeys(regionPrev.activeSectorKey, targetSectorKey)) {
+    return { state: prev, ok: false, msg: 'Can only raid directly adjacent sectors.' };
+  }
+  const playerGang = prev.gangs.find((g) => g.id === prev.player.gangId && g.isActive);
+  if (!playerGang) return { state: prev, ok: false, msg: 'Join or found a crew first.' };
+  if (playerGang.strength < 35) return { state: prev, ok: false, msg: 'Crew needs at least 35 strength to raid across borders.' };
+  if (playerGang.lastBorderRaidTurn !== undefined && prev.turn - playerGang.lastBorderRaidTurn < 3) {
+    return { state: prev, ok: false, msg: 'Border raid crew cooling down (3m cooldown).' };
+  }
+
+  const next = cloneGameState(prev);
+  const region = ensureRegionState(next);
+  const sec = region.sectors[targetSectorKey];
+  const lg = sec?.snapshot?.localGangs?.find((g) => g.id === targetGangId);
+  if (!sec || !lg) return { state: prev, ok: false, msg: 'Target crew not found in that sector.' };
+  if (lg.parentRegionalGangId === playerGang.id) return { state: prev, ok: false, msg: 'Cannot raid your own sister set.' };
+
+  const nGang = next.gangs.find((g) => g.id === playerGang.id)!;
+  nGang.lastBorderRaidTurn = next.turn;
+  const loot = 180;
+  lg.strength = clamp(lg.strength - 10, 14, 95);
+  lg.treasury = Math.max(0, (lg.treasury ?? 0) - 220);
+  lg.regionalPosture = 'hostile';
+  nGang.strength = clamp(nGang.strength + 4, 10, 100);
+  nGang.treasury = (nGang.treasury ?? 0) + loot;
+  next.player.heat = clamp(next.player.heat + 6, 0, 100);
+  sec.heatLevel = clamp(sec.heatLevel + 6, 5, 95);
+  sec.borderRaid = {
+    fromKey: region.activeSectorKey,
+    aggressorTag: nGang.tag,
+    targetTag: lg.tag,
+    turn: next.turn,
+    expiresTurn: next.turn + 2,
+    summary: `${nGang.tag} struck ${lg.tag} inside ${sec.name}.`,
+  };
+  syncSnapshotSummaries(sec);
+
+  // Directed flight: a rival contact in targetSec may flee to a safer land neighbor
+  const landSafe = REGION_SLOTS.map((sl) => region.sectors[sl.key])
+    .filter((s) => !isWaterKind(s.kind) && s.key !== targetSectorKey)
+    .sort((a, b) => a.heatLevel - b.heatLevel)[0];
+  const shakenNpc = next.npcs.find(
+    (n) => n.alive && !n.inPrison && !n.isChild && getNpcSectorKey(n) === targetSectorKey && n.gangId === lg.id
+  );
+  if (shakenNpc && landSafe) {
+    shakenNpc.sectorKey = landSafe.key;
+    shakenNpc.homeSectorKey = shakenNpc.homeSectorKey ?? targetSectorKey;
+    shakenNpc.travelState = {
+      kind: 'fleeing',
+      returnTurn: next.turn + 3,
+      originSectorKey: targetSectorKey,
+      reason: `${nGang.tag} border raid`,
+    };
+    shakenNpc.history.unshift({
+      turn: next.turn,
+      date: `${next.month}/${next.timeline_year}`,
+      note: `Fled ${sec.name} to ${landSafe.name} after ${nGang.tag} raid.`,
+    });
+    shakenNpc.history = shakenNpc.history.slice(0, 10);
+  }
+
+  next.feed.unshift({
+    id: uid('reg_raid'),
+    turn: next.turn,
+    month: next.month,
+    year: next.timeline_year,
+    category: 'conflict',
+    sectorKey: targetSectorKey,
+    location: sec.name,
+    title: `Border Raid Hit ${lg.tag} in ${sec.name}`,
+    body: `${nGang.name} hit ${lg.name} (-10 str, +$${loot} crew stash).${shakenNpc && landSafe ? ` ${shakenNpc.name} fled to ${landSafe.name}.` : ''}`,
+    deltas: [
+      { label: `+$${loot} crew`, tone: 'pos' },
+      { label: '+6 heat', tone: 'heat' },
+    ],
+  });
+  next.feed = next.feed.slice(0, 120);
+  return { state: next, ok: true, msg: `Raided ${lg.name} in ${sec.name} (+$${loot} crew stash).` };
 }
 
 export function getSectorSummaryLine(sector: RegionSector): string {

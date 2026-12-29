@@ -96,7 +96,7 @@ export type NpcGroup = 'family' | 'homie' | 'partner' | 'rival' | 'coworker' | '
 
 export type FeedCategory = 'life' | 'social' | 'money' | 'conflict' | 'gang' | 'law' | 'milestone' | 'news';
 export type TabId = 'feed' | 'map' | 'people' | 'self' | 'city';
-export type SelfSubTab = 'profile' | 'gang' | 'life' | 'body' | 'actions' | 'armory' | 'assets';
+export type SelfSubTab = 'profile' | 'gang' | 'body' | 'gear' | 'ledger';
 export type FeedSubTab = 'life' | 'news';
 
 export type MuscleGroup = 'chest' | 'lats' | 'arms' | 'legs' | 'core';
@@ -651,6 +651,9 @@ export interface Gang {
   originSectorKey?: RegionSectorKey;
   isSatellite?: boolean;
   parentRegionalGangId?: GangId | null;
+  regionalPosture?: 'allied' | 'strained' | 'hostile';
+  lastReinforceTurn?: number;
+  lastBorderRaidTurn?: number;
 }
 
 export interface NpcHistoryEntry {
@@ -722,9 +725,10 @@ export interface Npc {
   sectorKey?: RegionSectorKey;
   homeSectorKey?: RegionSectorKey;
   travelState?: {
-    kind: 'visiting';
+    kind: 'visiting' | 'fleeing';
     returnTurn: number;
     originSectorKey: RegionSectorKey;
+    reason?: string;
   } | null;
 }
 
@@ -810,6 +814,8 @@ export interface PropertyRecord {
   fortifiedTurns?: number;
   damagedMonths?: number;
   damageReason?: string;
+  /** Last turn dirty street cash was washed on-block at this Front. */
+  lastWashTurn?: number;
 }
 
 export interface RacketRecord {
@@ -1077,6 +1083,9 @@ export interface PlayerState {
   boats?: BoatRecord[];
   activeBoatId?: string | null;
   cargoManifest?: Partial<Record<RegionCommodityId, RegionCargoLot>>;
+  /** City-exclusive label distribution deal paying monthly royalties. */
+  labelDealActive?: boolean;
+  labelDealAdvanceTurn?: number;
 }
 
 export type RadioStationId = 'street' | 'night' | 'county' | 'custom';
@@ -1330,6 +1339,8 @@ export interface RegionSectorSnapshot {
     turfCount: number;
     isSatellite?: boolean;
     originSectorKey?: RegionSectorKey;
+    parentRegionalGangId?: GangId | null;
+    regionalPosture?: 'allied' | 'strained' | 'hostile';
   }>;
   visitedCount: number;
 }
@@ -1349,7 +1360,18 @@ export interface RegionSector {
   heatLevel: number; // 0..100
   policeSweepActive: boolean;
   crisisHint?: CityCrisisKind | null;
+  /** Active cross-sector border raid alert shown on neighbor ghosts, compass, and crossing sheet. */
+  borderRaid?: {
+    fromKey: RegionSectorKey;
+    aggressorTag: string;
+    targetTag?: string;
+    turn: number;
+    expiresTurn: number;
+    summary: string;
+  } | null;
   playerHeat: number; // player's local heat tracked per sector
+  /** 0..100 local diminishing returns from repeated hustling/rackets/labor in this sector. */
+  saturation?: number;
   populationLabel: string;
   vibe: string;
   lastVisitedTurn?: number;
@@ -1423,8 +1445,35 @@ export interface GameState {
   turnActions?: Record<string, number>;
   banners: MilestoneBanner[];
   pendingAlerts?: AlertPopupItem[];
+  monthlyLeads?: MonthlyLead[];
   lastSavedAt: string | null;
   region?: RegionState;
+}
+
+export type MonthlyLeadKind =
+  | 'block_bonus'
+  | 'hot_car'
+  | 'cypher_night'
+  | 'front_wash'
+  | 'crisis_arb'
+  | 'dock_drop'
+  | 'heat_cool'
+  | 'sector_unlock';
+
+export interface MonthlyLead {
+  id: string;
+  kind: MonthlyLeadKind;
+  title: string;
+  subtext: string;
+  rewardHint: string;
+  sectorKey: RegionSectorKey;
+  tileId?: string;
+  col?: number;
+  row?: number;
+  commodityId?: RegionCommodityId;
+  multiplier?: number;
+  expiresTurn: number;
+  claimed?: boolean;
 }
 
 export interface PluginContext {

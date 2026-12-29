@@ -495,14 +495,39 @@ export function buyVehicle(prev: GameState, defOrListingId: string): { state: Ga
   return { state: next, ok: true, msg: `Bought ${label}.` };
 }
 
-export function repairVehicle(prev: GameState, vehicleId: string): { state: GameState; ok: boolean; msg: string } {
+export function isPlayerAtAutoshop(state: GameState): boolean {
+  const tile = state.tiles.find((t) => t.col === state.player.tileCol && t.row === state.player.tileRow);
+  return Boolean(tile && (tile.landmark === 'autoshop' || tile.poiType === 'autoshop'));
+}
+
+export function getVehicleRepairCost(state: GameState, cond: number): number {
+  const base = Math.max(25, Math.round((100 - cond) * 0.95));
+  const tech = state.player.skills?.tech ?? 0;
+  const discount = Math.min(0.35, tech * 0.0035);
+  return Math.max(18, Math.round(base * (1 - discount)));
+}
+
+export function getVehicleTuneCost(state: GameState): number {
+  const tech = state.player.skills?.tech ?? 0;
+  const discount = Math.min(0.35, tech * 0.0035);
+  return Math.max(143, Math.round(220 * (1 - discount)));
+}
+
+export function repairVehicle(
+  prev: GameState,
+  vehicleId: string,
+  opts?: { requirePresence?: boolean }
+): { state: GameState; ok: boolean; msg: string } {
   if (prev.prison) return { state: prev, ok: false, msg: 'Locked in county.' };
+  if (opts?.requirePresence && !isPlayerAtAutoshop(prev)) {
+    return { state: prev, ok: false, msg: 'Go to the Auto Shop block first.' };
+  }
   const v = prev.player.vehicles.find((x) => x.id === vehicleId);
   if (!v) return { state: prev, ok: false, msg: 'Vehicle not found.' };
   if (v.impounded) return { state: prev, ok: false, msg: 'Reclaim vehicle from Impound first ($240).' };
   const cond = v.condition ?? 100;
   if (cond >= 100) return { state: prev, ok: false, msg: 'Vehicle already mint.' };
-  const fee = Math.max(25, Math.round((100 - cond) * 0.95));
+  const fee = getVehicleRepairCost(prev, cond);
   if (prev.player.cash + prev.player.bank < fee) return { state: prev, ok: false, msg: `Need $${fee} for auto bay repair.` };
   const next = cloneGameState(prev);
   const nv = next.player.vehicles.find((x) => x.id === vehicleId)!;
@@ -525,14 +550,21 @@ export function repairVehicle(prev: GameState, vehicleId: string): { state: Game
   return { state: next, ok: true, msg: `${nv.name} fixed to 100%.` };
 }
 
-export function tuneVehicle(prev: GameState, vehicleId: string): { state: GameState; ok: boolean; msg: string } {
+export function tuneVehicle(
+  prev: GameState,
+  vehicleId: string,
+  opts?: { requirePresence?: boolean }
+): { state: GameState; ok: boolean; msg: string } {
   if (prev.prison) return { state: prev, ok: false, msg: 'Locked in county.' };
+  if (opts?.requirePresence && !isPlayerAtAutoshop(prev)) {
+    return { state: prev, ok: false, msg: 'Go to the Auto Shop block first.' };
+  }
   const v = prev.player.vehicles.find((x) => x.id === vehicleId);
   if (!v) return { state: prev, ok: false, msg: 'Vehicle not found.' };
   if (v.impounded) return { state: prev, ok: false, msg: 'Reclaim vehicle from Impound first.' };
   const lvl = v.tuneLevel ?? 0;
   if (lvl >= 2) return { state: prev, ok: false, msg: 'Engine & exhaust already maxed (Stage 2).' };
-  const fee = 220;
+  const fee = getVehicleTuneCost(prev);
   if (prev.player.cash + prev.player.bank < fee) return { state: prev, ok: false, msg: `Need $${fee} for Stage ${lvl + 1} tune.` };
   const next = cloneGameState(prev);
   const nv = next.player.vehicles.find((x) => x.id === vehicleId)!;
@@ -609,8 +641,15 @@ export function sellVehicle(prev: GameState, vehicleId: string): GameState {
   return next;
 }
 
-export function replateVehicle(prev: GameState, vehicleId: string): { state: GameState; ok: boolean; msg: string } {
+export function replateVehicle(
+  prev: GameState,
+  vehicleId: string,
+  opts?: { requirePresence?: boolean }
+): { state: GameState; ok: boolean; msg: string } {
   if (prev.prison) return { state: prev, ok: false, msg: 'Cannot swap plates while locked up.' };
+  if (opts?.requirePresence && !isPlayerAtAutoshop(prev)) {
+    return { state: prev, ok: false, msg: 'Go to the Auto Shop block first.' };
+  }
   const v = prev.player.vehicles.find((x) => x.id === vehicleId);
   if (!v) return { state: prev, ok: false, msg: 'Vehicle not found.' };
   if (v.impounded) return { state: prev, ok: false, msg: 'Reclaim vehicle from Impound first.' };
@@ -641,11 +680,23 @@ export function replateVehicle(prev: GameState, vehicleId: string): { state: Gam
     body: 'Pulled the hot plates, resprayed the trim, and stamped cold registration.',
     deltas: [{ label: `-$${fee}`, tone: 'neg' }, { label: 'clean plates', tone: 'pos' }, { label: '-8 heat', tone: 'pos' }],
   });
+  if (next.monthlyLeads) {
+    for (const l of next.monthlyLeads) {
+      if (l.kind === 'hot_car' && !l.claimed) l.claimed = true;
+    }
+  }
   return { state: next, ok: true, msg: `${nv.name} cleared with clean plates (-8 heat).` };
 }
 
-export function chopVehicle(prev: GameState, vehicleId: string): { state: GameState; ok: boolean; msg: string } {
+export function chopVehicle(
+  prev: GameState,
+  vehicleId: string,
+  opts?: { requirePresence?: boolean }
+): { state: GameState; ok: boolean; msg: string } {
   if (prev.prison) return { state: prev, ok: false, msg: 'Cannot chop rides while locked up.' };
+  if (opts?.requirePresence && !isPlayerAtAutoshop(prev)) {
+    return { state: prev, ok: false, msg: 'Go to the Auto Shop block first.' };
+  }
   const v = prev.player.vehicles.find((x) => x.id === vehicleId);
   if (!v) return { state: prev, ok: false, msg: 'Vehicle not found.' };
   if (v.impounded) return { state: prev, ok: false, msg: 'Vehicle is sitting in Impound.' };
@@ -655,7 +706,8 @@ export function chopVehicle(prev: GameState, vehicleId: string): { state: GameSt
   const next = cloneGameState(prev);
   recordTurnAction(next, 'clean:chop');
   const nv = next.player.vehicles.find((x) => x.id === vehicleId)!;
-  const payout = Math.max(40, Math.round(nv.value * 0.74 * clamp((nv.condition ?? 100) / 100, 0.45, 1)));
+  const townChopBonus = next.region && next.region.sectors[next.region.activeSectorKey]?.kind === 'town' ? 1.15 : 1;
+  const payout = Math.max(40, Math.round(nv.value * 0.74 * townChopBonus * clamp((nv.condition ?? 100) / 100, 0.45, 1)));
   next.player.vehicles = next.player.vehicles.filter((x) => x.id !== vehicleId);
   next.player.cash += payout;
   next.player.peakCash = Math.max(next.player.peakCash, next.player.cash + next.player.bank);
@@ -672,6 +724,11 @@ export function chopVehicle(prev: GameState, vehicleId: string): { state: GameSt
   }
   if (nv.hot && next.pendingTrial) {
     next.pendingTrial.evidence = clamp(next.pendingTrial.evidence - 10, 12, 98);
+  }
+  if (next.monthlyLeads) {
+    for (const l of next.monthlyLeads) {
+      if (l.kind === 'hot_car' && !l.claimed) l.claimed = true;
+    }
   }
   next.feed.unshift({
     id: uid('f'),

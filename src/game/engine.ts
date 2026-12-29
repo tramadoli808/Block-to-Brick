@@ -134,6 +134,8 @@ import {
   sellVehicle,
   sellWeapon,
   setCarryWeapon,
+  getVehicleRepairCost,
+  getVehicleTuneCost,
   togglePropertyFront,
   tuneVehicle,
   wipeWeaponSerial,
@@ -181,6 +183,7 @@ import {
 import {
   REGION_BOAT_CATALOG,
   REGION_COMMODITIES,
+  brokerRegionalPact,
   buyBoat,
   buyRegionCargo,
   getActiveBoat,
@@ -188,18 +191,37 @@ import {
   getNpcSectorKey,
   getPlayerCargoCapacity,
   getPlayerCargoUsed,
+  getRegionalGangLinks,
   getSectorCommodityQuote,
   getSectorCommodityQuotes,
   getSectorDisplayName,
   isNpcInActiveSector,
   isRecordInActiveSector,
   isRegionActive,
+  launchRegionalBorderRaid,
   moveNpcToSector,
+  reinforceSatelliteGang,
   resolveRegionCheckpoint,
   sellBoat,
   sellRegionCargo,
   setActiveBoat,
+  type RegionalGangNode,
 } from './region';
+import {
+  claimBlockLead,
+  estimateRouteRisk,
+  generateMonthlyLeads,
+  getActiveSectorKind,
+  getFrontWashCap,
+  getSaturationLabel,
+  getSaturationMultiplier,
+  getSectorSaturation,
+  getSectorUnlockInfo,
+  isPlayerAtTile,
+  signCityLabelDeal,
+  tickSaturationMonthly,
+  washAtFrontProperty,
+} from './presenceAndLeads';
 import type {
   FeedCategory,
   FeedEntry,
@@ -222,6 +244,19 @@ import type {
 } from './types';
 
 export {
+  claimBlockLead,
+  estimateRouteRisk,
+  generateMonthlyLeads,
+  getActiveSectorKind,
+  getFrontWashCap,
+  getSaturationLabel,
+  getSaturationMultiplier,
+  getSectorSaturation,
+  getSectorUnlockInfo,
+  isPlayerAtTile,
+  signCityLabelDeal,
+  tickSaturationMonthly,
+  washAtFrontProperty,
   clamp,
   createRng,
   pick,
@@ -277,6 +312,8 @@ export {
   generateAutoLot,
   getCurrentAutoLot,
   refreshAutoLot,
+  getVehicleRepairCost,
+  getVehicleTuneCost,
   repairVehicle,
   tuneVehicle,
   reclaimImpound,
@@ -324,6 +361,7 @@ export {
   triggerManualCrisis,
   REGION_BOAT_CATALOG,
   REGION_COMMODITIES,
+  brokerRegionalPact,
   buyBoat,
   buyRegionCargo,
   getActiveBoat,
@@ -331,19 +369,22 @@ export {
   getNpcSectorKey,
   getPlayerCargoCapacity,
   getPlayerCargoUsed,
+  getRegionalGangLinks,
   getSectorCommodityQuote,
   getSectorCommodityQuotes,
   getSectorDisplayName,
   isNpcInActiveSector,
   isRecordInActiveSector,
   isRegionActive,
+  launchRegionalBorderRaid,
   moveNpcToSector,
+  reinforceSatelliteGang,
   resolveRegionCheckpoint,
   sellBoat,
   sellRegionCargo,
   setActiveBoat,
 };
-export type { PrisonActionId, PodInmateActionId, PodHustleId, NpcActionMeta };
+export type { PrisonActionId, PodInmateActionId, PodHustleId, NpcActionMeta, RegionalGangNode };
 
 export function defaultSettings(): GameSettings {
   const enabledPlugins: Record<string, boolean> = {};
@@ -824,7 +865,9 @@ export function createNewGameState(
   const seeded = seedAllGangNpcs(initial, createNpc, 3);
   ensureHoodCultureFields(seeded);
   stampInitialFamilyLineage(seeded);
-  return hydrateGangPolitics(seeded, rng);
+  const hydrated = hydrateGangPolitics(seeded, rng);
+  hydrated.monthlyLeads = generateMonthlyLeads(hydrated, rng);
+  return hydrated;
 }
 
 
@@ -1024,11 +1067,12 @@ export function attemptJoinGang(
     }
   } else if (g.initiationType === 'tax_run') {
     hasCar = p.vehicles.length > 0;
-    if (!hasCar && p.cash < 1200) {
+    const buyInFee = Math.round(1200 * (1 - Math.min(0.2, (p.skills?.music ?? 0) * 0.002)));
+    if (!hasCar && p.cash < buyInFee) {
       if (!isDefecting) {
-        p.activeInitiation = { gangId: g.id, type: 'tax_run', progress: p.cash, target: 1200, label: `Bring $1,200 cut or own a whip for ${g.name}` };
+        p.activeInitiation = { gangId: g.id, type: 'tax_run', progress: p.cash, target: buyInFee, label: `Bring $${buyInFee} cut or own a whip for ${g.name}` };
       }
-      return { state: isDefecting ? prev : next, ok: false, msg: 'Need $1,200 buy-in cash or an owned vehicle.' };
+      return { state: isDefecting ? prev : next, ok: false, msg: `Need $${buyInFee} buy-in cash or an owned vehicle.` };
     }
   }
 
@@ -1155,12 +1199,13 @@ export function attemptJoinGang(
   }
 
   // tax_run
-  if (!hasCar) p.cash -= 1200;
+  const buyInFee = Math.round(1200 * (1 - Math.min(0.2, (p.skills?.music ?? 0) * 0.002)));
+  if (!hasCar) p.cash -= buyInFee;
   p.gangId = g.id;
   p.streetRankIndex = 1;
   p.clout += isDefecting ? 4 : 12;
   p.activeInitiation = null;
-  next.banners.unshift({ id: uid('bn'), title: isDefecting ? `Defected to ${g.name}` : `Joined ${g.name}`, detail: hasCar ? 'Whip earned your seat.' : 'Dropped $1,200 tribute.', tone: isDefecting ? 'brick' : 'gold' });
+  next.banners.unshift({ id: uid('bn'), title: isDefecting ? `Defected to ${g.name}` : `Joined ${g.name}`, detail: hasCar ? 'Whip earned your seat.' : `Dropped $${buyInFee} tribute.`, tone: isDefecting ? 'brick' : 'gold' });
   next.feed.unshift({
     id: uid('f'),
     turn: next.turn,
@@ -1169,8 +1214,8 @@ export function attemptJoinGang(
     category: 'gang',
     location: `${g.name} Lot`,
     title: `Bought Into ${g.name}`,
-    body: hasCar ? 'Pulling up with your own keys convinced the crew you move smart.' : 'Dropped $1,200 cleanly on the hood and earned runner status.',
-    deltas: [{ label: g.tag, tone: 'gold' }, ...(hasCar ? [] : [{ label: '-$1,200', tone: 'neg' as const }])],
+    body: hasCar ? 'Pulling up with your own keys convinced the crew you move smart.' : `Dropped $${buyInFee} cleanly on the hood and earned runner status.`,
+    deltas: [{ label: g.tag, tone: 'gold' }, ...(hasCar ? [] : [{ label: `-$${buyInFee}`, tone: 'neg' as const }])],
   });
   return { state: ensureGangRoster(next, createNpc, 6), ok: true, msg: isDefecting ? `Defected into ${g.name}!` : `Joined ${g.name}!` };
 }
@@ -2542,6 +2587,12 @@ export function advanceTurnState(prev: GameState): GameState {
     } else if (turnAlerts.length > 0) {
       next.pendingAlerts = [...(next.pendingAlerts ?? []), ...turnAlerts].slice(0, 12);
     }
+  }
+  tickSaturationMonthly(next);
+  if (!next.player.dead && !next.prison) {
+    next.monthlyLeads = generateMonthlyLeads(next, rng);
+  } else {
+    next.monthlyLeads = [];
   }
   next.lastSavedAt = new Date().toISOString();
   return next;
