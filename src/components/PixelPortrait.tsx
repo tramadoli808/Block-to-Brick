@@ -1,5 +1,23 @@
 import React, { useEffect, useRef } from 'react';
 import { getHairColorEntry } from '../game/data';
+import {
+  compressGridToSpans,
+  createEmptyHairGrid,
+  getCustomFacialHairById,
+  getCustomHairStyleById,
+  isCustomFacialHairId,
+  isCustomHairStyleId,
+  type HairPixelSpan,
+  type HairToneRole,
+} from '../game/customHairs';
+import {
+  compressOutfitGridToSpans,
+  createEmptyOutfitGrid,
+  getCustomOutfitById,
+  isCustomOutfitId,
+  type OutfitPixelSpan,
+  type OutfitToneValue,
+} from '../game/customOutfits';
 import type {
   BrowStyle,
   EyeExpression,
@@ -15,6 +33,605 @@ import type {
 } from '../game/types';
 
 export type { BrowStyle, EyeExpression, IrisToneId, MouthExpression };
+
+type HairPxFn = (x: number, y: number, w: number, h: number, tone?: HairToneRole) => void;
+type RawPxFn = (x: number, y: number, w: number, h: number, col: string) => void;
+
+function drawBuiltInBackHair(
+  hairStyle: HairStyle,
+  wearingCap: boolean,
+  hpx: HairPxFn,
+  px: RawPxFn,
+  cuffCol: string,
+  cuffHi: string
+): void {
+  if (hairStyle === 'afro' && !wearingCap) {
+    hpx(10, 2, 28, 3, 'dark');
+    hpx(7, 5, 34, 15, 'dark');
+    hpx(5, 9, 38, 10, 'dark');
+    hpx(6, 17, 36, 4, 'deep');
+    hpx(11, 5, 5, 3, 'mid');
+    hpx(20, 3, 6, 3, 'mid');
+    hpx(29, 6, 5, 3, 'mid');
+    hpx(8, 11, 4, 4, 'mid');
+    hpx(35, 11, 4, 4, 'mid');
+    hpx(14, 4, 4, 2, 'hi');
+    hpx(23, 4, 3, 1, 'hi');
+  } else if (hairStyle === 'locs') {
+    hpx(11, 4, 26, 8, 'dark');
+    hpx(13, 3, 22, 2, 'mid');
+    const locsBack = [
+      { x: 9, h: 20 },
+      { x: 11, h: 22 },
+      { x: 13, h: 21 },
+      { x: 33, h: 21 },
+      { x: 35, h: 22 },
+      { x: 37, h: 19 },
+    ];
+    for (const l of locsBack) {
+      hpx(l.x, 11, 2, l.h, l.x % 4 === 1 ? 'dark' : 'mid');
+      hpx(l.x, 11 + l.h - 2, 2, 2, 'deep');
+      if (l.x === 11 || l.x === 35) {
+        px(l.x, 11 + l.h - 4, 2, 1, cuffCol);
+        px(l.x, 11 + l.h - 4, 1, 1, cuffHi);
+      }
+    }
+  } else if (hairStyle === 'twists') {
+    hpx(12, 5, 24, 7, 'dark');
+    hpx(14, 4, 20, 2, 'mid');
+    for (const tx of [10, 12, 14, 32, 34, 36]) {
+      const len = tx === 10 || tx === 36 ? 17 : 20;
+      for (let ty = 12; ty < 12 + len; ty += 2) {
+        hpx(tx, ty, 2, 1, (ty + tx) % 4 === 0 ? 'mid' : 'dark');
+        hpx(tx, ty + 1, 2, 1, (ty + tx) % 4 === 0 ? 'deep' : 'mid');
+      }
+      px(tx, 12 + len - 2, 2, 1, cuffCol);
+    }
+  } else if (hairStyle === 'bob') {
+    hpx(11, 6, 26, 20, 'dark');
+    hpx(9, 10, 30, 14, 'dark');
+    hpx(10, 22, 28, 4, 'deep');
+    hpx(11, 9, 3, 15, 'mid');
+    hpx(34, 9, 3, 15, 'mid');
+    hpx(12, 13, 1, 7, 'hi');
+    hpx(35, 13, 1, 7, 'hi');
+  } else if (hairStyle === 'long') {
+    hpx(9, 6, 30, 28, 'dark');
+    hpx(8, 12, 32, 20, 'dark');
+    hpx(10, 29, 28, 6, 'deep');
+    hpx(10, 9, 4, 23, 'mid');
+    hpx(34, 9, 4, 23, 'mid');
+    hpx(11, 14, 2, 12, 'hi');
+    hpx(35, 14, 2, 12, 'hi');
+    hpx(8, 32, 3, 2, 'dark');
+    hpx(37, 32, 3, 2, 'dark');
+  } else if (hairStyle === 'ponytail' && !wearingCap) {
+    hpx(19, 1, 10, 5, 'dark');
+    hpx(21, 1, 6, 2, 'mid');
+    px(20, 5, 8, 2, cuffCol);
+    px(21, 5, 6, 1, cuffHi);
+    hpx(29, 4, 7, 4, 'dark');
+    hpx(32, 7, 6, 12, 'dark');
+    hpx(33, 18, 5, 7, 'deep');
+    hpx(33, 7, 2, 11, 'mid');
+    hpx(34, 9, 1, 6, 'hi');
+  } else if (hairStyle === 'puff' && !wearingCap) {
+    hpx(11, 1, 12, 10, 'dark');
+    hpx(25, 1, 12, 10, 'dark');
+    hpx(10, 3, 14, 6, 'dark');
+    hpx(24, 3, 14, 6, 'dark');
+    hpx(13, 2, 5, 3, 'mid');
+    hpx(28, 2, 5, 3, 'mid');
+    hpx(14, 2, 2, 1, 'hi');
+    hpx(29, 2, 2, 1, 'hi');
+    px(17, 9, 4, 1, cuffCol);
+    px(27, 9, 4, 1, cuffCol);
+  } else if (hairStyle === 'buns' && !wearingCap) {
+    hpx(10, 2, 9, 8, 'dark');
+    hpx(9, 4, 11, 4, 'dark');
+    hpx(29, 2, 9, 8, 'dark');
+    hpx(28, 4, 11, 4, 'dark');
+    hpx(12, 3, 4, 2, 'mid');
+    hpx(31, 3, 4, 2, 'mid');
+    hpx(13, 3, 2, 1, 'hi');
+    hpx(32, 3, 2, 1, 'hi');
+    px(13, 9, 5, 1, cuffCol);
+    px(30, 9, 5, 1, cuffCol);
+  } else if (hairStyle === 'curly') {
+    hpx(9, 3, 30, 12, 'dark');
+    hpx(6, 7, 36, 18, 'dark');
+    hpx(7, 23, 34, 8, 'deep');
+    const ringlets: Array<[number, number]> = [
+      [7, 9], [6, 14], [7, 19], [8, 24], [10, 28],
+      [37, 9], [38, 14], [37, 19], [36, 24], [34, 28],
+      [14, 3], [22, 2], [30, 3],
+    ];
+    for (const [rx, ry] of ringlets) {
+      hpx(rx, ry, 4, 4, 'mid');
+      hpx(rx + 1, ry, 2, 1, 'hi');
+      hpx(rx + 1, ry + 3, 2, 1, 'deep');
+    }
+  } else if (hairStyle === 'shag') {
+    hpx(11, 4, 26, 10, 'dark');
+    hpx(9, 10, 30, 16, 'dark');
+    hpx(10, 23, 5, 5, 'deep');
+    hpx(33, 23, 5, 5, 'deep');
+    hpx(11, 13, 3, 10, 'mid');
+    hpx(34, 13, 3, 10, 'mid');
+    hpx(12, 26, 3, 2, 'mid');
+    hpx(33, 26, 3, 2, 'mid');
+  } else if (hairStyle === 'mullet') {
+    hpx(12, 14, 5, 13, 'dark');
+    hpx(31, 14, 5, 13, 'dark');
+    hpx(14, 24, 20, 6, 'deep');
+    hpx(11, 20, 3, 8, 'mid');
+    hpx(34, 20, 3, 8, 'mid');
+    hpx(15, 29, 4, 2, 'dark');
+    hpx(29, 29, 4, 2, 'dark');
+  }
+}
+
+function drawBuiltInFrontHair(
+  hairStyle: HairStyle,
+  wearingCap: boolean,
+  hpx: HairPxFn,
+  px: RawPxFn,
+  sShade: string,
+  sLight: string,
+  cuffCol: string,
+  cuffHi: string,
+  shiftHexFn: (hex: string, amt: number) => string
+): void {
+  if (hairStyle === 'waves') {
+    hpx(17, 5, 14, 3, 'dark');
+    hpx(15, 7, 18, 6, 'dark');
+    hpx(15, 13, 2, 4, 'deep');
+    hpx(31, 13, 2, 4, 'deep');
+    hpx(17, 6, 14, 1, 'hi');
+    hpx(16, 8, 16, 1, 'mid');
+    hpx(15, 10, 18, 1, 'mid');
+    hpx(16, 12, 16, 1, 'mid');
+    px(17, 13, 14, 1, sShade);
+  } else if (hairStyle === 'fade') {
+    hpx(17, 4, 14, 2, 'hi');
+    hpx(15, 6, 18, 5, 'dark');
+    hpx(16, 7, 16, 2, 'mid');
+    hpx(15, 11, 2, 2, 'dark');
+    hpx(31, 11, 2, 2, 'dark');
+    hpx(15, 13, 2, 2, 'fade');
+    hpx(31, 13, 2, 2, 'fade');
+    px(15, 15, 1, 2, sShade);
+    px(32, 15, 1, 2, sShade);
+    hpx(17, 11, 14, 1, 'deep');
+    px(17, 12, 14, 1, sShade);
+  } else if (hairStyle === 'taper') {
+    hpx(17, 5, 14, 2, 'mid');
+    hpx(15, 6, 18, 6, 'dark');
+    hpx(17, 6, 3, 2, 'hi');
+    hpx(22, 5, 4, 2, 'hi');
+    hpx(27, 6, 3, 2, 'mid');
+    hpx(16, 9, 16, 1, 'mid');
+    hpx(15, 12, 2, 3, 'fade');
+    hpx(31, 12, 2, 3, 'fade');
+    hpx(15, 15, 1, 2, 'dark');
+    hpx(32, 15, 1, 2, 'dark');
+  } else if (hairStyle === 'hightop') {
+    hpx(16, 1, 16, 2, 'mid');
+    hpx(15, 2, 18, 9, 'dark');
+    hpx(17, 3, 14, 1, 'hi');
+    hpx(16, 6, 16, 1, 'mid');
+    hpx(15, 10, 18, 1, 'deep');
+    hpx(15, 11, 2, 2, 'fade');
+    hpx(31, 11, 2, 2, 'fade');
+    px(15, 13, 2, 2, sShade);
+    px(31, 13, 2, 2, sShade);
+  } else if (hairStyle === 'edgar') {
+    hpx(16, 4, 16, 2, 'mid');
+    hpx(14, 6, 20, 7, 'dark');
+    hpx(16, 6, 3, 2, 'hi');
+    hpx(21, 5, 3, 2, 'hi');
+    hpx(27, 6, 4, 2, 'mid');
+    hpx(15, 12, 18, 2, 'dark');
+    hpx(16, 12, 16, 1, 'deep');
+    px(15, 14, 18, 1, sShade);
+    hpx(15, 14, 1, 2, 'fade');
+    hpx(32, 14, 1, 2, 'fade');
+  } else if (hairStyle === 'mohawk') {
+    hpx(15, 10, 4, 3, 'fade');
+    hpx(29, 10, 4, 3, 'fade');
+    px(15, 13, 2, 2, sShade);
+    px(31, 13, 2, 2, sShade);
+    if (!wearingCap) {
+      hpx(19, 4, 10, 9, 'dark');
+      hpx(20, 1, 8, 4, 'dark');
+      hpx(22, 0, 4, 2, 'hi');
+      hpx(20, 3, 3, 2, 'mid');
+      hpx(25, 3, 3, 2, 'mid');
+      hpx(21, 7, 6, 2, 'mid');
+      hpx(19, 11, 10, 1, 'deep');
+    }
+  } else if (hairStyle === 'mullet') {
+    hpx(15, 6, 18, 6, 'dark');
+    hpx(17, 5, 14, 2, 'mid');
+    hpx(16, 8, 4, 2, 'hi');
+    hpx(23, 7, 5, 2, 'hi');
+    hpx(15, 12, 2, 2, 'fade');
+    hpx(31, 12, 2, 2, 'fade');
+  } else if (hairStyle === 'cornrows') {
+    hpx(15, 6, 18, 7, 'dark');
+    for (let cx = 17; cx <= 29; cx += 3) {
+      px(cx, 7, 1, 6, sShade);
+      hpx(cx + 1, 7, 1, 6, 'mid');
+      hpx(cx + 1, 8, 1, 2, 'hi');
+    }
+    for (const bx of [12, 14, 32, 34]) {
+      hpx(bx, 13, 2, 14, bx % 4 === 0 ? 'dark' : 'mid');
+      px(bx, 25, 2, 1, cuffCol);
+    }
+  } else if (hairStyle === 'long') {
+    hpx(13, 5, 22, 6, 'dark');
+    hpx(15, 6, 18, 2, 'mid');
+    px(23, 6, 2, 4, sShade);
+    hpx(16, 9, 7, 3, 'dark');
+    hpx(25, 9, 7, 3, 'dark');
+    hpx(13, 10, 3, 20, 'dark');
+    hpx(32, 10, 3, 20, 'dark');
+    hpx(14, 12, 1, 15, 'hi');
+    hpx(33, 12, 1, 15, 'hi');
+  } else if (hairStyle === 'braids') {
+    hpx(15, 6, 18, 6, 'dark');
+    hpx(17, 5, 14, 2, 'mid');
+    px(19, 7, 1, 5, sShade);
+    px(24, 7, 1, 5, sShade);
+    px(28, 7, 1, 5, sShade);
+    for (const bx of [12, 14, 32, 34]) {
+      hpx(bx, 12, 2, 17, bx % 4 === 0 ? 'dark' : 'mid');
+      for (let py = 14; py < 28; py += 3) {
+        hpx(bx, py, 2, 1, 'deep');
+      }
+      px(bx, 27, 2, 2, cuffCol);
+      px(bx, 27, 1, 1, cuffHi);
+    }
+  } else if (hairStyle === 'twists') {
+    hpx(15, 6, 18, 6, 'dark');
+    hpx(17, 5, 14, 2, 'mid');
+    px(19, 7, 1, 4, sShade);
+    px(24, 7, 1, 4, sShade);
+    px(29, 7, 1, 4, sShade);
+    for (const tx of [14, 32]) {
+      for (let ty = 12; ty < 25; ty += 2) {
+        hpx(tx, ty, 2, 1, ty % 4 === 0 ? 'hi' : 'dark');
+        hpx(tx, ty + 1, 2, 1, 'mid');
+      }
+    }
+  } else if (hairStyle === 'bald') {
+    px(18, 8, 12, 2, sLight);
+    px(20, 10, 8, 1, sLight);
+    px(21, 9, 4, 1, shiftHexFn(sLight, 14));
+  } else if (hairStyle === 'afro') {
+    hpx(15, 8, 18, 4, 'dark');
+    hpx(16, 11, 16, 1, 'mid');
+    hpx(19, 9, 10, 1, 'hi');
+  } else if (hairStyle === 'locs') {
+    hpx(15, 7, 18, 5, 'dark');
+    hpx(17, 9, 14, 1, 'hi');
+    px(20, 7, 1, 4, sShade);
+    px(27, 7, 1, 4, sShade);
+    hpx(14, 11, 2, 15, 'mid');
+    hpx(32, 11, 2, 15, 'mid');
+    px(14, 24, 2, 1, cuffCol);
+    px(32, 24, 2, 1, cuffCol);
+  } else if (hairStyle === 'buzz') {
+    hpx(17, 6, 14, 2, 'fade');
+    hpx(15, 8, 18, 4, 'fade');
+    hpx(18, 7, 12, 1, 'mid');
+    hpx(16, 10, 16, 1, 'dark');
+    hpx(15, 12, 1, 3, 'fade');
+    hpx(32, 12, 1, 3, 'fade');
+    px(17, 12, 14, 1, sShade);
+  } else if (hairStyle === 'slick') {
+    hpx(14, 6, 20, 6, 'dark');
+    hpx(16, 5, 16, 2, 'hi');
+    px(20, 6, 1, 4, sShade);
+    hpx(21, 7, 12, 1, 'mid');
+    hpx(15, 11, 18, 1, 'mid');
+    hpx(14, 12, 2, 4, 'deep');
+    hpx(32, 12, 2, 4, 'deep');
+  } else if (hairStyle === 'bob') {
+    hpx(13, 5, 22, 6, 'dark');
+    hpx(15, 6, 18, 2, 'mid');
+    hpx(13, 10, 4, 15, 'dark');
+    hpx(31, 10, 4, 15, 'dark');
+    hpx(14, 11, 1, 10, 'hi');
+    hpx(33, 11, 1, 10, 'hi');
+    hpx(15, 10, 18, 2, 'dark');
+    hpx(16, 12, 6, 1, 'mid');
+    hpx(27, 12, 5, 1, 'dark');
+  } else if (hairStyle === 'ponytail') {
+    hpx(15, 6, 18, 5, 'dark');
+    hpx(17, 5, 14, 2, 'mid');
+    hpx(16, 8, 16, 1, 'hi');
+    hpx(15, 11, 2, 3, 'dark');
+    hpx(31, 11, 2, 3, 'dark');
+  } else if (hairStyle === 'puff') {
+    hpx(15, 6, 18, 6, 'dark');
+    hpx(16, 7, 16, 2, 'mid');
+    px(23, 7, 2, 4, sShade);
+    hpx(15, 11, 2, 3, 'dark');
+    hpx(31, 11, 2, 3, 'dark');
+  } else if (hairStyle === 'buns') {
+    hpx(15, 6, 18, 6, 'dark');
+    hpx(16, 7, 16, 2, 'mid');
+    px(23, 6, 2, 5, sShade);
+    hpx(15, 11, 2, 3, 'dark');
+    hpx(31, 11, 2, 3, 'dark');
+    hpx(18, 11, 3, 1, 'mid');
+    hpx(27, 11, 3, 1, 'mid');
+  } else if (hairStyle === 'pixie') {
+    hpx(16, 5, 16, 3, 'dark');
+    hpx(14, 7, 20, 6, 'dark');
+    hpx(17, 6, 14, 2, 'mid');
+    hpx(15, 11, 12, 2, 'dark');
+    hpx(15, 13, 6, 1, 'mid');
+    hpx(14, 12, 2, 6, 'deep');
+    hpx(32, 12, 2, 4, 'deep');
+    hpx(18, 8, 6, 1, 'hi');
+  } else if (hairStyle === 'curly') {
+    hpx(14, 6, 20, 6, 'dark');
+    hpx(15, 7, 18, 2, 'mid');
+    hpx(17, 6, 5, 2, 'hi');
+    hpx(26, 6, 5, 2, 'hi');
+    hpx(14, 11, 3, 5, 'mid');
+    hpx(31, 11, 3, 5, 'mid');
+    hpx(16, 11, 2, 2, 'dark');
+    hpx(30, 11, 2, 2, 'dark');
+  } else if (hairStyle === 'shag') {
+    hpx(14, 5, 20, 7, 'dark');
+    hpx(16, 6, 16, 2, 'mid');
+    hpx(14, 10, 3, 12, 'dark');
+    hpx(31, 10, 3, 12, 'dark');
+    hpx(15, 11, 7, 3, 'dark');
+    hpx(26, 11, 7, 3, 'dark');
+    hpx(17, 12, 3, 1, 'hi');
+    hpx(28, 12, 3, 1, 'hi');
+  }
+}
+
+export function captureBuiltInHairSpans(hairStyle: HairStyle): {
+  backSpans: HairPixelSpan[];
+  frontSpans: HairPixelSpan[];
+} {
+  if (isCustomHairStyleId(hairStyle)) {
+    const saved = getCustomHairStyleById(hairStyle);
+    if (saved) return { backSpans: saved.backSpans, frontSpans: saved.frontSpans };
+  }
+  const backGrid = createEmptyHairGrid();
+  const frontGrid = createEmptyHairGrid();
+  const paintTo =
+    (grid: (HairToneRole | null)[][]): HairPxFn =>
+    (x, y, w, h, tone = 'dark') => {
+      for (let py = y; py < y + h; py++) {
+        if (py < 0 || py >= 48) continue;
+        for (let px = x; px < x + w; px++) {
+          if (px < 0 || px >= 48) continue;
+          grid[py][px] = tone;
+        }
+      }
+    };
+  const noopPx: RawPxFn = () => {};
+  drawBuiltInBackHair(hairStyle, false, paintTo(backGrid), noopPx, '#c9a959', '#f0d98c');
+  drawBuiltInFrontHair(hairStyle, false, paintTo(frontGrid), noopPx, '#000', '#000', '#c9a959', '#f0d98c', (s) => s);
+  return {
+    backSpans: compressGridToSpans(backGrid),
+    frontSpans: compressGridToSpans(frontGrid),
+  };
+}
+
+function drawBuiltInFacialHair(
+  facialHair: FacialHair,
+  fHairCol: string,
+  sMain: string,
+  sShade: string,
+  dead: boolean,
+  px: RawPxFn,
+  fpx: HairPxFn,
+  shiftHexFn: (hex: string, amt: number) => string,
+  lerpHexFn: (a: string, b: string, t: number) => string,
+  isCapture = false
+): void {
+  if (facialHair === 'stubble') {
+    const stWash = dead ? '#595760' : lerpHexFn(sMain, fHairCol, 0.2);
+    const stDot = dead ? '#413f47' : lerpHexFn(sShade, fHairCol, 0.42);
+    const stSoft = dead ? '#4c4a53' : lerpHexFn(sShade, fHairCol, 0.26);
+
+    const plotWash = (x: number, y: number, w: number, h: number) => {
+      if (isCapture) fpx(x, y, w, h, 'fade');
+      else px(x, y, w, h, stWash);
+    };
+    const plotSoft = (x: number, y: number, w: number, h: number) => {
+      if (isCapture) fpx(x, y, w, h, 'fade');
+      else px(x, y, w, h, stSoft);
+    };
+    const plotDot = (x: number, y: number) => {
+      if (isCapture) fpx(x, y, 1, 1, 'deep');
+      else px(x, y, 1, 1, stDot);
+    };
+
+    plotSoft(16, 24, 1, 2);
+    plotSoft(31, 24, 1, 2);
+    plotWash(16, 25, 3, 2);
+    plotWash(29, 25, 3, 2);
+    plotWash(20, 25, 8, 1);
+    plotWash(17, 27, 14, 2);
+    plotWash(20, 29, 8, 1);
+
+    const flecks: Array<[number, number]> = [
+      [16, 23], [31, 23],
+      [16, 25], [18, 25], [29, 25], [31, 25],
+      [20, 25], [22, 25], [25, 25], [27, 25],
+      [17, 26], [19, 26], [28, 26], [30, 26],
+      [18, 27], [20, 27], [22, 27], [25, 27], [27, 27], [29, 27],
+      [17, 28], [19, 28], [21, 28], [23, 28], [24, 28], [26, 28], [28, 28], [30, 28],
+      [20, 29], [22, 29], [25, 29], [27, 29],
+    ];
+    for (const [fx, fy] of flecks) {
+      plotDot(fx, fy);
+    }
+  } else if (facialHair === 'mustache') {
+    fpx(20, 25, 8, 1, 'dark');
+    fpx(19, 26, 2, 1, 'dark');
+    fpx(27, 26, 2, 1, 'dark');
+  } else if (facialHair === 'goatee') {
+    fpx(20, 25, 8, 1, 'dark');
+    fpx(21, 28, 6, 2, 'dark');
+  } else if (facialHair === 'beard') {
+    fpx(16, 24, 2, 3, 'dark');
+    fpx(30, 24, 2, 3, 'dark');
+    fpx(17, 27, 14, 2, 'dark');
+    fpx(18, 29, 12, 1, 'dark');
+    fpx(20, 25, 8, 1, 'dark');
+    if (isCapture) fpx(19, 28, 10, 1, 'mid');
+    else px(19, 28, 10, 1, shiftHexFn(fHairCol, 18));
+  }
+}
+
+export function captureBuiltInFacialSpans(facialHair: FacialHair): HairPixelSpan[] {
+  if (isCustomFacialHairId(facialHair)) {
+    const saved = getCustomFacialHairById(facialHair);
+    if (saved) return saved.spans;
+  }
+  const grid = createEmptyHairGrid();
+  const fpx: HairPxFn = (x, y, w, h, tone = 'dark') => {
+    for (let py = y; py < y + h; py++) {
+      if (py < 0 || py >= 48) continue;
+      for (let px = x; px < x + w; px++) {
+        if (px < 0 || px >= 48) continue;
+        grid[py][px] = tone;
+      }
+    }
+  };
+  const noopPx: RawPxFn = () => {};
+  drawBuiltInFacialHair(facialHair, '#141213', '#c4926a', '#9c6f44', false, noopPx, fpx, (s) => s, (s) => s, true);
+  return compressGridToSpans(grid);
+}
+
+type OutfitPxFn = (x: number, y: number, w: number, h: number, tone: OutfitToneValue) => void;
+
+function drawBuiltInOutfit(
+  effOutfit: OutfitStyle,
+  setAccent: string | null,
+  opx: OutfitPxFn
+): void {
+  if (effOutfit === 'tee') {
+    opx(7, 36, 34, 12, 'base');
+    opx(10, 33, 28, 3, 'base');
+    opx(7, 39, 6, 9, 'shade');
+    opx(35, 39, 6, 9, 'shade');
+    opx(17, 33, 14, 2, 'deep');
+    opx(18, 35, 12, 2, 'hi');
+    opx(19, 34, 10, 2, 'skinShade');
+    opx(20, 33, 8, 2, 'skin');
+    if (setAccent) {
+      opx(29, 40, 4, 1, 'accent');
+      opx(18, 36, 12, 1, 'trim');
+    }
+  } else if (effOutfit === 'tank') {
+    opx(7, 36, 34, 12, 'skin');
+    opx(10, 33, 28, 3, 'skin');
+    opx(7, 39, 4, 9, 'skinShade');
+    opx(37, 39, 4, 9, 'skinShade');
+    opx(13, 33, 4, 6, 'base');
+    opx(31, 33, 4, 6, 'base');
+    opx(13, 38, 22, 10, 'base');
+    opx(13, 39, 2, 9, 'shade');
+    opx(33, 39, 2, 9, 'shade');
+    opx(19, 40, 1, 8, 'shade');
+    opx(24, 40, 1, 8, 'shade');
+    opx(29, 40, 1, 8, 'shade');
+    opx(17, 37, 14, 1, 'trim');
+    opx(13, 33, 1, 6, 'trim');
+    opx(34, 33, 1, 6, 'trim');
+  } else if (effOutfit === 'flannel') {
+    opx(7, 36, 34, 12, 'base');
+    opx(10, 33, 28, 3, 'base');
+    opx(19, 34, 10, 14, 'inner');
+    opx(19, 34, 10, 2, 'hardware');
+    for (const pxCol of [10, 14, 33, 37]) {
+      opx(pxCol, 34, 1, 14, 'deep');
+    }
+    for (const pyRow of [37, 42, 46]) {
+      opx(7, pyRow, 12, 1, 'trim');
+      opx(29, pyRow, 12, 1, 'trim');
+    }
+    opx(16, 33, 3, 4, 'hi');
+    opx(29, 33, 3, 4, 'hi');
+    opx(7, 39, 5, 9, 'shade');
+    opx(36, 39, 5, 9, 'shade');
+  } else if (effOutfit === 'bomber') {
+    opx(7, 36, 34, 12, 'base');
+    opx(10, 33, 28, 3, 'base');
+    opx(7, 39, 6, 9, 'shade');
+    opx(35, 39, 6, 9, 'shade');
+    opx(22, 34, 4, 14, 'inner');
+    opx(23, 34, 1, 14, 'hardware');
+    opx(24, 34, 1, 14, 'deep');
+    opx(16, 33, 16, 3, 'deep');
+    opx(16, 34, 16, 1, 'trim');
+    if (setAccent) {
+      opx(29, 39, 4, 4, 'deep');
+      opx(30, 40, 2, 2, 'accent');
+    }
+    opx(11, 34, 5, 1, 'hi');
+    opx(32, 34, 5, 1, 'hi');
+  } else if (effOutfit === 'track') {
+    opx(7, 36, 34, 12, 'base');
+    opx(10, 33, 28, 3, 'base');
+    opx(7, 39, 6, 9, 'shade');
+    opx(35, 39, 6, 9, 'shade');
+    opx(17, 32, 14, 3, 'deep');
+    opx(17, 33, 14, 1, 'trim');
+    opx(23, 35, 2, 13, 'deep');
+    opx(23, 35, 1, 13, 'hardware');
+    opx(10, 34, 2, 14, 'accent');
+    opx(13, 34, 1, 14, 'trim');
+    opx(36, 34, 2, 14, 'accent');
+    opx(34, 34, 1, 14, 'trim');
+    opx(14, 41, 9, 1, 'hi');
+    opx(25, 41, 9, 1, 'hi');
+  } else {
+    opx(7, 36, 34, 12, 'base');
+    opx(10, 33, 28, 3, 'base');
+    opx(7, 39, 6, 9, 'shade');
+    opx(35, 39, 6, 9, 'shade');
+    opx(16, 33, 16, 3, 'hi');
+    opx(18, 34, 12, 2, 'deep');
+    opx(19, 36, 1, 6, 'inner');
+    opx(28, 36, 1, 6, 'inner');
+    if (setAccent) {
+      opx(19, 41, 1, 2, 'accent');
+      opx(28, 41, 1, 2, 'accent');
+    }
+  }
+}
+
+export function captureBuiltInOutfitSpans(outfitStyle: OutfitStyle): OutfitPixelSpan[] {
+  if (isCustomOutfitId(outfitStyle)) {
+    const saved = getCustomOutfitById(outfitStyle);
+    if (saved) return saved.spans;
+  }
+  const grid = createEmptyOutfitGrid();
+  const opx: OutfitPxFn = (x, y, w, h, tone) => {
+    for (let py = y; py < y + h; py++) {
+      if (py < 0 || py >= 48) continue;
+      for (let px = x; px < x + w; px++) {
+        if (px < 0 || px >= 48) continue;
+        grid[py][px] = tone;
+      }
+    }
+  };
+  drawBuiltInOutfit(outfitStyle, '#c8963e', opx);
+  return compressOutfitGridToSpans(grid);
+}
 
 function hashStr(str: string): number {
   let h = 2166136261;
@@ -274,6 +891,18 @@ interface PixelPortraitProps {
   size?: number;
   seed?: string;
   className?: string;
+  hideHair?: boolean;
+  customHairOverride?: {
+    backSpans: HairPixelSpan[];
+    frontSpans: HairPixelSpan[];
+    capBehavior?: 'hide_top' | 'keep';
+  };
+  customFacialOverride?: {
+    spans: HairPixelSpan[];
+  };
+  customOutfitOverride?: {
+    spans: OutfitPixelSpan[];
+  };
 }
 
 export const PixelPortrait: React.FC<PixelPortraitProps> = ({
@@ -311,6 +940,10 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
   size = 64,
   seed = 'char',
   className = '',
+  hideHair = false,
+  customHairOverride,
+  customFacialOverride,
+  customOutfitOverride,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const traitsKey = traits?.join(',') ?? '';
@@ -411,10 +1044,24 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
     const browCol = dead ? '#29292f' : effectiveHairDyed && isGradient ? '#1b1818' : hDark;
     const browSoft = dead ? '#3a3a42' : lerpHex(sShade, browCol, 0.58);
 
+    const activeCustomHair =
+      customHairOverride ?? (isCustomHairStyleId(hairStyle) ? getCustomHairStyleById(hairStyle) : null);
+
     // Sample hair color at vertical range [yStart..yEnd] for smooth gradient & solid shading
     let gTop = 3;
     let gBot = 14;
-    if (
+    if (activeCustomHair) {
+      let minY = 47;
+      let maxY = 0;
+      for (const sp of [...activeCustomHair.backSpans, ...activeCustomHair.frontSpans]) {
+        minY = Math.min(minY, sp.y);
+        maxY = Math.max(maxY, sp.y + sp.h - 1);
+      }
+      if (maxY >= minY) {
+        gTop = minY;
+        gBot = Math.max(minY + 4, maxY);
+      }
+    } else if (
       hairStyle === 'long' ||
       hairStyle === 'locs' ||
       hairStyle === 'braids' ||
@@ -524,7 +1171,38 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
       const topDeep = shiftHex(top, -36);
       const trim = setAccent ?? shiftHex(top, 26);
 
-      if (effOutfit === 'tee') {
+      const resolveOutfitTone = (tone: OutfitToneValue): string => {
+        if (tone.startsWith('#')) {
+          if (!dead) return tone;
+          const [r, g, b] = parseHex(tone);
+          const lum = Math.round(0.299 * r + 0.587 * g + 0.114 * b);
+          return rgbToHex(lum * 0.65, lum * 0.65, lum * 0.68);
+        }
+        if (tone === 'base') return top;
+        if (tone === 'hi') return topHi;
+        if (tone === 'shade') return topShade;
+        if (tone === 'deep') return topDeep;
+        if (tone === 'trim') return setAccent ? shiftHex(setAccent, -16) : trim;
+        if (tone === 'accent') return setAccent ?? '#d8d4c8';
+        if (tone === 'inner') return dead ? '#4d4d55' : '#d8d4c8';
+        if (tone === 'hardware') return dead ? '#52525c' : '#989ba6';
+        if (tone === 'skin') return sMainTop;
+        if (tone === 'skinShade') return sShadeTop;
+        return top;
+      };
+
+      const opx: OutfitPxFn = (x, y, w, h, tone) => {
+        px(x, y, w, h, resolveOutfitTone(tone));
+      };
+
+      const activeCustomOutfit =
+        customOutfitOverride ?? (isCustomOutfitId(effOutfit) ? getCustomOutfitById(effOutfit) : null);
+
+      if (activeCustomOutfit) {
+        for (const sp of activeCustomOutfit.spans) {
+          opx(sp.x, sp.y, sp.w, sp.h, sp.tone);
+        }
+      } else if (effOutfit === 'tee') {
         px(7, 36, 34, 12, top);
         px(10, 33, 28, 3, top);
         px(7, 39, 6, 9, topShade);
@@ -650,130 +1328,26 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
     // ---------------- BACK HAIR VOLUME ----------------
     const cuffCol = dead ? '#5b5862' : '#c9a959';
     const cuffHi = dead ? '#706c78' : '#f0d98c';
+    const drawCustomSpans = (spans: HairPixelSpan[]) => {
+      const clipTop = wearingCap && activeCustomHair?.capBehavior !== 'keep';
+      for (const sp of spans) {
+        if (clipTop && sp.y + sp.h <= 13) continue;
+        if (clipTop && sp.y < 13) {
+          const cutY = 13;
+          const remH = sp.y + sp.h - cutY;
+          if (remH > 0) hpx(sp.x, cutY, sp.w, remH, sp.tone);
+        } else {
+          hpx(sp.x, sp.y, sp.w, sp.h, sp.tone);
+        }
+      }
+    };
 
-    if (hairStyle === 'afro' && !wearingCap) {
-      hpx(10, 2, 28, 3, 'dark');
-      hpx(7, 5, 34, 15, 'dark');
-      hpx(5, 9, 38, 10, 'dark');
-      hpx(6, 17, 36, 4, 'deep');
-      hpx(11, 5, 5, 3, 'mid');
-      hpx(20, 3, 6, 3, 'mid');
-      hpx(29, 6, 5, 3, 'mid');
-      hpx(8, 11, 4, 4, 'mid');
-      hpx(35, 11, 4, 4, 'mid');
-      hpx(14, 4, 4, 2, 'hi');
-      hpx(23, 4, 3, 1, 'hi');
-    } else if (hairStyle === 'locs') {
-      hpx(11, 4, 26, 8, 'dark');
-      hpx(13, 3, 22, 2, 'mid');
-      const locsBack = [
-        { x: 9, h: 20 },
-        { x: 11, h: 22 },
-        { x: 13, h: 21 },
-        { x: 33, h: 21 },
-        { x: 35, h: 22 },
-        { x: 37, h: 19 },
-      ];
-      for (const l of locsBack) {
-        hpx(l.x, 11, 2, l.h, l.x % 4 === 1 ? 'dark' : 'mid');
-        hpx(l.x, 11 + l.h - 2, 2, 2, 'deep');
-        if (l.x === 11 || l.x === 35) {
-          px(l.x, 11 + l.h - 4, 2, 1, cuffCol);
-          px(l.x, 11 + l.h - 4, 1, 1, cuffHi);
-        }
+    if (!hideHair) {
+      if (activeCustomHair) {
+        drawCustomSpans(activeCustomHair.backSpans);
+      } else {
+        drawBuiltInBackHair(hairStyle, wearingCap, hpx, px, cuffCol, cuffHi);
       }
-    } else if (hairStyle === 'twists') {
-      hpx(12, 5, 24, 7, 'dark');
-      hpx(14, 4, 20, 2, 'mid');
-      for (const tx of [10, 12, 14, 32, 34, 36]) {
-        const len = tx === 10 || tx === 36 ? 17 : 20;
-        for (let ty = 12; ty < 12 + len; ty += 2) {
-          hpx(tx, ty, 2, 1, (ty + tx) % 4 === 0 ? 'mid' : 'dark');
-          hpx(tx, ty + 1, 2, 1, (ty + tx) % 4 === 0 ? 'deep' : 'mid');
-        }
-        px(tx, 12 + len - 2, 2, 1, cuffCol);
-      }
-    } else if (hairStyle === 'bob') {
-      hpx(11, 6, 26, 20, 'dark');
-      hpx(9, 10, 30, 14, 'dark');
-      hpx(10, 22, 28, 4, 'deep');
-      hpx(11, 9, 3, 15, 'mid');
-      hpx(34, 9, 3, 15, 'mid');
-      hpx(12, 13, 1, 7, 'hi');
-      hpx(35, 13, 1, 7, 'hi');
-    } else if (hairStyle === 'long') {
-      hpx(9, 6, 30, 28, 'dark');
-      hpx(8, 12, 32, 20, 'dark');
-      hpx(10, 29, 28, 6, 'deep');
-      hpx(10, 9, 4, 23, 'mid');
-      hpx(34, 9, 4, 23, 'mid');
-      hpx(11, 14, 2, 12, 'hi');
-      hpx(35, 14, 2, 12, 'hi');
-      hpx(8, 32, 3, 2, 'dark');
-      hpx(37, 32, 3, 2, 'dark');
-    } else if (hairStyle === 'ponytail' && !wearingCap) {
-      hpx(19, 1, 10, 5, 'dark');
-      hpx(21, 1, 6, 2, 'mid');
-      px(20, 5, 8, 2, cuffCol);
-      px(21, 5, 6, 1, cuffHi);
-      hpx(29, 4, 7, 4, 'dark');
-      hpx(32, 7, 6, 12, 'dark');
-      hpx(33, 18, 5, 7, 'deep');
-      hpx(33, 7, 2, 11, 'mid');
-      hpx(34, 9, 1, 6, 'hi');
-    } else if (hairStyle === 'puff' && !wearingCap) {
-      hpx(11, 1, 12, 10, 'dark');
-      hpx(25, 1, 12, 10, 'dark');
-      hpx(10, 3, 14, 6, 'dark');
-      hpx(24, 3, 14, 6, 'dark');
-      hpx(13, 2, 5, 3, 'mid');
-      hpx(28, 2, 5, 3, 'mid');
-      hpx(14, 2, 2, 1, 'hi');
-      hpx(29, 2, 2, 1, 'hi');
-      px(17, 9, 4, 1, cuffCol);
-      px(27, 9, 4, 1, cuffCol);
-    } else if (hairStyle === 'buns' && !wearingCap) {
-      hpx(10, 2, 9, 8, 'dark');
-      hpx(9, 4, 11, 4, 'dark');
-      hpx(29, 2, 9, 8, 'dark');
-      hpx(28, 4, 11, 4, 'dark');
-      hpx(12, 3, 4, 2, 'mid');
-      hpx(31, 3, 4, 2, 'mid');
-      hpx(13, 3, 2, 1, 'hi');
-      hpx(32, 3, 2, 1, 'hi');
-      px(13, 9, 5, 1, cuffCol);
-      px(30, 9, 5, 1, cuffCol);
-    } else if (hairStyle === 'curly') {
-      hpx(9, 3, 30, 12, 'dark');
-      hpx(6, 7, 36, 18, 'dark');
-      hpx(7, 23, 34, 8, 'deep');
-      const ringlets: Array<[number, number]> = [
-        [7, 9], [6, 14], [7, 19], [8, 24], [10, 28],
-        [37, 9], [38, 14], [37, 19], [36, 24], [34, 28],
-        [14, 3], [22, 2], [30, 3],
-      ];
-      for (const [rx, ry] of ringlets) {
-        hpx(rx, ry, 4, 4, 'mid');
-        hpx(rx + 1, ry, 2, 1, 'hi');
-        hpx(rx + 1, ry + 3, 2, 1, 'deep');
-      }
-    } else if (hairStyle === 'shag') {
-      hpx(11, 4, 26, 10, 'dark');
-      hpx(9, 10, 30, 16, 'dark');
-      hpx(10, 23, 5, 5, 'deep');
-      hpx(33, 23, 5, 5, 'deep');
-      hpx(11, 13, 3, 10, 'mid');
-      hpx(34, 13, 3, 10, 'mid');
-      hpx(12, 26, 3, 2, 'mid');
-      hpx(33, 26, 3, 2, 'mid');
-    } else if (hairStyle === 'mullet') {
-      hpx(12, 14, 5, 13, 'dark');
-      hpx(31, 14, 5, 13, 'dark');
-      hpx(14, 24, 20, 6, 'deep');
-      hpx(11, 20, 3, 8, 'mid');
-      hpx(34, 20, 3, 8, 'mid');
-      hpx(15, 29, 4, 2, 'dark');
-      hpx(29, 29, 4, 2, 'dark');
     }
 
     // Ears with inner fold depth
@@ -827,218 +1401,12 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
     }
 
     // ---------------- FRONT HAIR STYLES ----------------
-    if (hairStyle === 'waves') {
-      hpx(17, 5, 14, 3, 'dark');
-      hpx(15, 7, 18, 6, 'dark');
-      hpx(15, 13, 2, 4, 'deep');
-      hpx(31, 13, 2, 4, 'deep');
-      hpx(17, 6, 14, 1, 'hi');
-      hpx(16, 8, 16, 1, 'mid');
-      hpx(15, 10, 18, 1, 'mid');
-      hpx(16, 12, 16, 1, 'mid');
-      px(17, 13, 14, 1, sShade);
-    } else if (hairStyle === 'fade') {
-      hpx(17, 4, 14, 2, 'hi');
-      hpx(15, 6, 18, 5, 'dark');
-      hpx(16, 7, 16, 2, 'mid');
-      hpx(15, 11, 2, 2, 'dark');
-      hpx(31, 11, 2, 2, 'dark');
-      hpx(15, 13, 2, 2, 'fade');
-      hpx(31, 13, 2, 2, 'fade');
-      px(15, 15, 1, 2, sShade);
-      px(32, 15, 1, 2, sShade);
-      hpx(17, 11, 14, 1, 'deep');
-      px(17, 12, 14, 1, sShade);
-    } else if (hairStyle === 'taper') {
-      hpx(17, 5, 14, 2, 'mid');
-      hpx(15, 6, 18, 6, 'dark');
-      hpx(17, 6, 3, 2, 'hi');
-      hpx(22, 5, 4, 2, 'hi');
-      hpx(27, 6, 3, 2, 'mid');
-      hpx(16, 9, 16, 1, 'mid');
-      hpx(15, 12, 2, 3, 'fade');
-      hpx(31, 12, 2, 3, 'fade');
-      hpx(15, 15, 1, 2, 'dark');
-      hpx(32, 15, 1, 2, 'dark');
-    } else if (hairStyle === 'hightop') {
-      hpx(16, 1, 16, 2, 'mid');
-      hpx(15, 2, 18, 9, 'dark');
-      hpx(17, 3, 14, 1, 'hi');
-      hpx(16, 6, 16, 1, 'mid');
-      hpx(15, 10, 18, 1, 'deep');
-      hpx(15, 11, 2, 2, 'fade');
-      hpx(31, 11, 2, 2, 'fade');
-      px(15, 13, 2, 2, sShade);
-      px(31, 13, 2, 2, sShade);
-    } else if (hairStyle === 'edgar') {
-      hpx(16, 4, 16, 2, 'mid');
-      hpx(14, 6, 20, 7, 'dark');
-      hpx(16, 6, 3, 2, 'hi');
-      hpx(21, 5, 3, 2, 'hi');
-      hpx(27, 6, 4, 2, 'mid');
-      hpx(15, 12, 18, 2, 'dark');
-      hpx(16, 12, 16, 1, 'deep');
-      px(15, 14, 18, 1, sShade);
-      hpx(15, 14, 1, 2, 'fade');
-      hpx(32, 14, 1, 2, 'fade');
-    } else if (hairStyle === 'mohawk') {
-      hpx(15, 10, 4, 3, 'fade');
-      hpx(29, 10, 4, 3, 'fade');
-      px(15, 13, 2, 2, sShade);
-      px(31, 13, 2, 2, sShade);
-      if (!wearingCap) {
-        hpx(19, 4, 10, 9, 'dark');
-        hpx(20, 1, 8, 4, 'dark');
-        hpx(22, 0, 4, 2, 'hi');
-        hpx(20, 3, 3, 2, 'mid');
-        hpx(25, 3, 3, 2, 'mid');
-        hpx(21, 7, 6, 2, 'mid');
-        hpx(19, 11, 10, 1, 'deep');
+    if (!hideHair) {
+      if (activeCustomHair) {
+        drawCustomSpans(activeCustomHair.frontSpans);
+      } else {
+        drawBuiltInFrontHair(hairStyle, wearingCap, hpx, px, sShade, sLight, cuffCol, cuffHi, shiftHex);
       }
-    } else if (hairStyle === 'mullet') {
-      hpx(15, 6, 18, 6, 'dark');
-      hpx(17, 5, 14, 2, 'mid');
-      hpx(16, 8, 4, 2, 'hi');
-      hpx(23, 7, 5, 2, 'hi');
-      hpx(15, 12, 2, 2, 'fade');
-      hpx(31, 12, 2, 2, 'fade');
-    } else if (hairStyle === 'cornrows') {
-      hpx(15, 6, 18, 7, 'dark');
-      for (let cx = 17; cx <= 29; cx += 3) {
-        px(cx, 7, 1, 6, sShade);
-        hpx(cx + 1, 7, 1, 6, 'mid');
-        hpx(cx + 1, 8, 1, 2, 'hi');
-      }
-      for (const bx of [12, 14, 32, 34]) {
-        hpx(bx, 13, 2, 14, bx % 4 === 0 ? 'dark' : 'mid');
-        px(bx, 25, 2, 1, cuffCol);
-      }
-    } else if (hairStyle === 'long') {
-      hpx(13, 5, 22, 6, 'dark');
-      hpx(15, 6, 18, 2, 'mid');
-      px(23, 6, 2, 4, sShade);
-      hpx(16, 9, 7, 3, 'dark');
-      hpx(25, 9, 7, 3, 'dark');
-      hpx(13, 10, 3, 20, 'dark');
-      hpx(32, 10, 3, 20, 'dark');
-      hpx(14, 12, 1, 15, 'hi');
-      hpx(33, 12, 1, 15, 'hi');
-    } else if (hairStyle === 'braids') {
-      hpx(15, 6, 18, 6, 'dark');
-      hpx(17, 5, 14, 2, 'mid');
-      px(19, 7, 1, 5, sShade);
-      px(24, 7, 1, 5, sShade);
-      px(28, 7, 1, 5, sShade);
-      for (const bx of [12, 14, 32, 34]) {
-        hpx(bx, 12, 2, 17, bx % 4 === 0 ? 'dark' : 'mid');
-        for (let py = 14; py < 28; py += 3) {
-          hpx(bx, py, 2, 1, 'deep');
-        }
-        px(bx, 27, 2, 2, cuffCol);
-        px(bx, 27, 1, 1, cuffHi);
-      }
-    } else if (hairStyle === 'twists') {
-      hpx(15, 6, 18, 6, 'dark');
-      hpx(17, 5, 14, 2, 'mid');
-      px(19, 7, 1, 4, sShade);
-      px(24, 7, 1, 4, sShade);
-      px(29, 7, 1, 4, sShade);
-      for (const tx of [14, 32]) {
-        for (let ty = 12; ty < 25; ty += 2) {
-          hpx(tx, ty, 2, 1, ty % 4 === 0 ? 'hi' : 'dark');
-          hpx(tx, ty + 1, 2, 1, 'mid');
-        }
-      }
-    } else if (hairStyle === 'bald') {
-      px(18, 8, 12, 2, sLight);
-      px(20, 10, 8, 1, sLight);
-      px(21, 9, 4, 1, shiftHex(sLight, 14));
-    } else if (hairStyle === 'afro') {
-      hpx(15, 8, 18, 4, 'dark');
-      hpx(16, 11, 16, 1, 'mid');
-      hpx(19, 9, 10, 1, 'hi');
-    } else if (hairStyle === 'locs') {
-      hpx(15, 7, 18, 5, 'dark');
-      hpx(17, 9, 14, 1, 'hi');
-      px(20, 7, 1, 4, sShade);
-      px(27, 7, 1, 4, sShade);
-      hpx(14, 11, 2, 15, 'mid');
-      hpx(32, 11, 2, 15, 'mid');
-      px(14, 24, 2, 1, cuffCol);
-      px(32, 24, 2, 1, cuffCol);
-    } else if (hairStyle === 'buzz') {
-      hpx(17, 6, 14, 2, 'fade');
-      hpx(15, 8, 18, 4, 'fade');
-      hpx(18, 7, 12, 1, 'mid');
-      hpx(16, 10, 16, 1, 'dark');
-      hpx(15, 12, 1, 3, 'fade');
-      hpx(32, 12, 1, 3, 'fade');
-      px(17, 12, 14, 1, sShade);
-    } else if (hairStyle === 'slick') {
-      hpx(14, 6, 20, 6, 'dark');
-      hpx(16, 5, 16, 2, 'hi');
-      px(20, 6, 1, 4, sShade);
-      hpx(21, 7, 12, 1, 'mid');
-      hpx(15, 11, 18, 1, 'mid');
-      hpx(14, 12, 2, 4, 'deep');
-      hpx(32, 12, 2, 4, 'deep');
-    } else if (hairStyle === 'bob') {
-      hpx(13, 5, 22, 6, 'dark');
-      hpx(15, 6, 18, 2, 'mid');
-      hpx(13, 10, 4, 15, 'dark');
-      hpx(31, 10, 4, 15, 'dark');
-      hpx(14, 11, 1, 10, 'hi');
-      hpx(33, 11, 1, 10, 'hi');
-      hpx(15, 10, 18, 2, 'dark');
-      hpx(16, 12, 6, 1, 'mid');
-      hpx(27, 12, 5, 1, 'dark');
-    } else if (hairStyle === 'ponytail') {
-      hpx(15, 6, 18, 5, 'dark');
-      hpx(17, 5, 14, 2, 'mid');
-      hpx(16, 8, 16, 1, 'hi');
-      hpx(15, 11, 2, 3, 'dark');
-      hpx(31, 11, 2, 3, 'dark');
-    } else if (hairStyle === 'puff') {
-      hpx(15, 6, 18, 6, 'dark');
-      hpx(16, 7, 16, 2, 'mid');
-      px(23, 7, 2, 4, sShade);
-      hpx(15, 11, 2, 3, 'dark');
-      hpx(31, 11, 2, 3, 'dark');
-    } else if (hairStyle === 'buns') {
-      hpx(15, 6, 18, 6, 'dark');
-      hpx(16, 7, 16, 2, 'mid');
-      px(23, 6, 2, 5, sShade);
-      hpx(15, 11, 2, 3, 'dark');
-      hpx(31, 11, 2, 3, 'dark');
-      hpx(18, 11, 3, 1, 'mid');
-      hpx(27, 11, 3, 1, 'mid');
-    } else if (hairStyle === 'pixie') {
-      hpx(16, 5, 16, 3, 'dark');
-      hpx(14, 7, 20, 6, 'dark');
-      hpx(17, 6, 14, 2, 'mid');
-      hpx(15, 11, 12, 2, 'dark');
-      hpx(15, 13, 6, 1, 'mid');
-      hpx(14, 12, 2, 6, 'deep');
-      hpx(32, 12, 2, 4, 'deep');
-      hpx(18, 8, 6, 1, 'hi');
-    } else if (hairStyle === 'curly') {
-      hpx(14, 6, 20, 6, 'dark');
-      hpx(15, 7, 18, 2, 'mid');
-      hpx(17, 6, 5, 2, 'hi');
-      hpx(26, 6, 5, 2, 'hi');
-      hpx(14, 11, 3, 5, 'mid');
-      hpx(31, 11, 3, 5, 'mid');
-      hpx(16, 11, 2, 2, 'dark');
-      hpx(30, 11, 2, 2, 'dark');
-    } else if (hairStyle === 'shag') {
-      hpx(14, 5, 20, 7, 'dark');
-      hpx(16, 6, 16, 2, 'mid');
-      hpx(14, 10, 3, 12, 'dark');
-      hpx(31, 10, 3, 12, 'dark');
-      hpx(15, 11, 7, 3, 'dark');
-      hpx(26, 11, 7, 3, 'dark');
-      hpx(17, 12, 3, 1, 'hi');
-      hpx(28, 12, 3, 1, 'hi');
     }
 
     // Gang headwear accessory: structured baseball cap, durag, or slim head bandana
@@ -1279,55 +1647,35 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
       px(17, 23, 1, 2, '#1f2836');
     }
 
-    // Facial Hair — strictly NEVER render on women or minors under 16
-    if (gender !== 'woman' && age >= 16) {
-      if (facialHair === 'stubble') {
-        // Skin-blended 5 o'clock shadow tones (reads cleanly across light, deep, and graying palettes)
-        const stWash = dead ? '#595760' : lerpHex(sMain, fHairCol, 0.2);
-        const stDot = dead ? '#413f47' : lerpHex(sShade, fHairCol, 0.42);
-        const stSoft = dead ? '#4c4a53' : lerpHex(sShade, fHairCol, 0.26);
-
-        // Soft jaw-hugging shadow wash matching the exact lower-face silhouette
-        px(16, 24, 1, 2, stSoft);
-        px(31, 24, 1, 2, stSoft);
-        px(16, 25, 3, 2, stWash);
-        px(29, 25, 3, 2, stWash);
-        px(20, 25, 8, 1, stWash); // upper lip shadow
-        px(17, 27, 14, 2, stWash); // lower jaw & chin
-        px(20, 29, 8, 1, stWash); // chin tip
-
-        // Natural dithered stubble flecks (no solid blocks or chinstrap bars)
-        const flecks: Array<[number, number]> = [
-          // Sideburn anchor -> jaw edge
-          [16, 23], [31, 23],
-          [16, 25], [18, 25], [29, 25], [31, 25],
-          // Upper lip (subtle, leaves philtrum breathing)
-          [20, 25], [22, 25], [25, 25], [27, 25],
-          // Lower cheeks framing mouth (keeps mouth at y=26 clear)
-          [17, 26], [19, 26], [28, 26], [30, 26],
-          // Under-lip & jawline dither
-          [18, 27], [20, 27], [22, 27], [25, 27], [27, 27], [29, 27],
-          [17, 28], [19, 28], [21, 28], [23, 28], [24, 28], [26, 28], [28, 28], [30, 28],
-          // Tapered chin tip
-          [20, 29], [22, 29], [25, 29], [27, 29],
-        ];
-        for (const [fx, fy] of flecks) {
-          px(fx, fy, 1, 1, stDot);
+    // Facial Hair — strictly NEVER render on women or minors under 16 (unless previewing customFacialOverride)
+    const activeCustomFacial =
+      customFacialOverride ?? (isCustomFacialHairId(facialHair) ? getCustomFacialHairById(facialHair) : null);
+    if (customFacialOverride || (gender !== 'woman' && age >= 16)) {
+      const fpx: HairPxFn = (x, y, w, h, tone = 'dark') => {
+        if (dead) {
+          const dCol = tone === 'hi' ? '#4b4b54' : tone === 'mid' ? '#3c3c44' : '#29292f';
+          px(x, y, w, h, dCol);
+          return;
         }
-      } else if (facialHair === 'mustache') {
-        px(20, 25, 8, 1, fHairCol);
-        px(19, 26, 2, 1, fHairCol);
-        px(27, 26, 2, 1, fHairCol);
-      } else if (facialHair === 'goatee') {
-        px(20, 25, 8, 1, fHairCol);
-        px(21, 28, 6, 2, fHairCol);
-      } else if (facialHair === 'beard') {
-        px(16, 24, 2, 3, fHairCol);
-        px(30, 24, 2, 3, fHairCol);
-        px(17, 27, 14, 2, fHairCol);
-        px(18, 29, 12, 1, fHairCol);
-        px(20, 25, 8, 1, fHairCol);
-        px(19, 28, 10, 1, shiftHex(fHairCol, 18));
+        const fCol =
+          tone === 'hi'
+            ? shiftHex(fHairCol, 34)
+            : tone === 'mid'
+              ? shiftHex(fHairCol, 18)
+              : tone === 'deep'
+                ? shiftHex(fHairCol, -18)
+                : tone === 'fade'
+                  ? lerpHex(sShade, fHairCol, 0.35)
+                  : fHairCol;
+        px(x, y, w, h, fCol);
+      };
+
+      if (activeCustomFacial) {
+        for (const sp of activeCustomFacial.spans) {
+          fpx(sp.x, sp.y, sp.w, sp.h, sp.tone);
+        }
+      } else {
+        drawBuiltInFacialHair(facialHair, fHairCol, sMain, sShade, dead, px, fpx, shiftHex, lerpHex, false);
       }
     }
 
@@ -1422,6 +1770,10 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
     mouthExprProp,
     dead,
     seed,
+    hideHair,
+    customHairOverride,
+    customFacialOverride,
+    customOutfitOverride,
   ]);
 
   return (

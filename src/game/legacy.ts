@@ -8,6 +8,12 @@ import { applyLifetimePerksToPlayer } from './achievements';
 import { defaultBodyState } from './bodyAndEncounters';
 import { getFallbackHomeTileId, getTile } from './cityGenerator';
 import {
+  getCustomFacialHairById,
+  getCustomHairStyleById,
+  isCustomFacialHairId,
+  isCustomHairStyleId,
+} from './customHairs';
+import {
   formatPersonName,
   generateHeritage,
   getDisplayRank,
@@ -262,8 +268,16 @@ export function continueAsHeirWithFactories(prev: GameState, heirNpcId: string, 
   }
 
   const validHairs = hairPoolForGender(heir.gender);
-  const safeHair: HairStyle = validHairs.includes(heir.hairStyle) ? heir.hairStyle : pick(validHairs, rng);
-  const safeFacial: FacialHair = heir.gender === 'man' ? heir.facialHair : 'none';
+  const keepCustom = isCustomHairStyleId(heir.hairStyle) && Boolean(getCustomHairStyleById(heir.hairStyle));
+  const safeHair: HairStyle = keepCustom || validHairs.includes(heir.hairStyle) ? heir.hairStyle : pick(validHairs, rng);
+  const keepCustomFacial =
+    isCustomFacialHairId(heir.facialHair) && Boolean(getCustomFacialHairById(heir.facialHair));
+  const safeFacial: FacialHair =
+    heir.gender === 'man'
+      ? keepCustomFacial || !isCustomFacialHairId(heir.facialHair)
+        ? heir.facialHair
+        : 'none'
+      : 'none';
 
   // Advance timeline by exact ageJump so surviving parents, siblings & world stay age-consistent
   next.timeline_year += ageJump;

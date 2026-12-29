@@ -5,15 +5,19 @@ import {
   Compass,
   Database,
   Flame,
+  Layers,
   MapPin,
   RotateCcw,
   Save,
+  Scissors,
   Shield,
   Sparkles,
   Trash2,
   Users,
   Zap,
 } from 'lucide-react';
+import { AssetViewerPanel } from './AssetViewerPanel';
+import { HairMakerPanel } from './HairMakerPanel';
 import { CRISIS_META } from '../game/engine';
 import {
   DEV_CATACLYSM_EVENTS,
@@ -91,7 +95,7 @@ import type {
   StreetEncounter,
 } from '../game/types';
 
-type DevSubTab = 'player' | 'spawner' | 'gangs' | 'world' | 'region' | 'save' | 'telemetry';
+type DevSubTab = 'player' | 'spawner' | 'gangs' | 'world' | 'region' | 'assets' | 'hair' | 'save' | 'telemetry';
 
 interface DevToolsPanelProps {
   state: GameState;
@@ -340,8 +344,8 @@ export const DevToolsPanel: React.FC<DevToolsPanelProps> = ({
         </div>
       </div>
 
-      {/* 7-SUITE SUB-TAB BAR */}
-      <div className="grid grid-cols-4 gap-1 sm:grid-cols-7">
+      {/* 9-SUITE SUB-TAB BAR */}
+      <div className="grid grid-cols-3 gap-1 sm:grid-cols-5 lg:grid-cols-9">
         {(
           [
             { id: 'player', label: 'Player', Icon: Zap },
@@ -349,6 +353,8 @@ export const DevToolsPanel: React.FC<DevToolsPanelProps> = ({
             { id: 'gangs', label: 'Gangs', Icon: Users },
             { id: 'world', label: 'World', Icon: MapPin },
             { id: 'region', label: 'Region', Icon: Compass },
+            { id: 'assets', label: 'Assets', Icon: Layers },
+            { id: 'hair', label: 'Style Studio', Icon: Scissors },
             { id: 'save', label: 'Save', Icon: Database },
             { id: 'telemetry', label: 'Telemetry', Icon: Activity },
           ] as const
@@ -1604,6 +1610,16 @@ export const DevToolsPanel: React.FC<DevToolsPanelProps> = ({
             <span>Active CDs: <strong className="text-[#ecebe4]">{telemetry.world.cooldownCount}</strong></span>
           </div>
         </div>
+      )}
+
+      {/* ===================== SUB-TAB: ASSET VIEWER ===================== */}
+      {subTab === 'assets' && (
+        <AssetViewerPanel state={state} onStatus={onStatus} />
+      )}
+
+      {/* ===================== SUB-TAB: 48x48 HAIR MAKER ===================== */}
+      {subTab === 'hair' && (
+        <HairMakerPanel state={state} onUpdateState={commit} onStatus={onStatus} />
       )}
     </div>
   );

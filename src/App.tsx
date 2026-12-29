@@ -72,6 +72,8 @@ import {
   loadCustomPacks,
   saveCustomPacks,
 } from './game/customPacks';
+import { customHairsForGender, loadCustomFacialHairs } from './game/customHairs';
+import { getCustomOutfitLabel, loadCustomOutfits } from './game/customOutfits';
 import {
   BROW_STYLE_OPTIONS,
   CITY_NAME_PRESETS,
@@ -763,7 +765,10 @@ export default function App() {
     const startGang = originDef.allowsStartCrew && cfg.gangs.some((g) => g.id === cfg.startGang) ? cfg.startGang : null;
     const startGangDef = startGang ? cfg.gangs.find((g) => g.id === startGang) : null;
     const validHairs = hairPoolForGender(cfg.gender);
-    const safeHair: HairStyle = validHairs.includes(cfg.hairStyle) ? cfg.hairStyle : validHairs[0];
+    const safeHair: HairStyle =
+      cfg.hairStyle.startsWith('custom_') || validHairs.includes(cfg.hairStyle)
+        ? cfg.hairStyle
+        : validHairs[0];
     const safeFacial: FacialHair = cfg.gender === 'man' ? cfg.facialHair : 'none';
 
     const perkedPlayer = applyLifetimePerksToPlayer(
@@ -2482,6 +2487,28 @@ export default function App() {
                   </button>
                 ))}
               </div>
+              {(() => {
+                const customOutfits = loadCustomOutfits();
+                if (customOutfits.length === 0) return null;
+                return (
+                  <div className="flex flex-wrap gap-1.5">
+                    {customOutfits.map((co) => (
+                      <button
+                        key={co.id}
+                        type="button"
+                        onClick={() => setSetupOutfit(co.id)}
+                        className={`h-8 whitespace-nowrap border px-2.5 text-[10px] ${
+                          setupOutfit === co.id
+                            ? 'border-[#d6a754] bg-[#211a10] text-[#ecebe4]'
+                            : 'border-[#262632] bg-[#0a0a0c] text-[#d6a754] hover:border-[#d6a754]'
+                        }`}
+                      >
+                        {co.name}
+                      </button>
+                    ))}
+                  </div>
+                );
+              })()}
               <div className="grid grid-cols-8 gap-1.5">
                 {OUTFIT_COLORS.map((oc) => (
                   <button
@@ -2594,6 +2621,24 @@ export default function App() {
                     </button>
                   ))}
                 </div>
+                {(() => {
+                  const customFacials = loadCustomFacialHairs();
+                  if (customFacials.length === 0) return null;
+                  return (
+                    <div className="grid grid-cols-3 gap-1 pt-0.5">
+                      {customFacials.map((cf) => (
+                        <button
+                          key={cf.id}
+                          type="button"
+                          onClick={() => setSetupFacial(cf.id)}
+                          className={`h-7 truncate border px-1.5 text-[10px] ${setupFacial === cf.id ? 'border-[#d6a754] bg-[#211a10] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'}`}
+                        >
+                          {cf.name}
+                        </button>
+                      ))}
+                    </div>
+                  );
+                })()}
               </div>
             )}
 
@@ -2706,6 +2751,27 @@ export default function App() {
                     </div>
                   </div>
                 )}
+                {(() => {
+                  const customList = customHairsForGender(setupGender);
+                  if (customList.length === 0) return null;
+                  return (
+                    <div>
+                      <div className="mb-1 text-[9px] uppercase tracking-wider text-[#d6a754]">Custom</div>
+                      <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-5">
+                        {customList.map((c) => (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onClick={() => setSetupHair(c.id)}
+                            className={`h-8 truncate border px-1.5 text-[10px] ${setupHair === c.id ? 'border-[#d6a754] bg-[#211a10] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'}`}
+                          >
+                            {c.name}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             </div>
 
@@ -5963,19 +6029,60 @@ export default function App() {
                                 </div>
                               </div>
                             )}
+                            {(() => {
+                              const customList = customHairsForGender(state.player.gender);
+                              if (customList.length === 0) return null;
+                              return (
+                                <div>
+                                  <div className="mb-1 text-[9px] uppercase tracking-wider text-[#d6a754]">Custom</div>
+                                  <div className="grid grid-cols-3 gap-1 sm:grid-cols-4">
+                                    {customList.map((c) => (
+                                      <button
+                                        key={c.id}
+                                        type="button"
+                                        onClick={() => handleBarberCut(c.id)}
+                                        className={`h-7 truncate border px-1.5 text-[10px] ${state.player.hairStyle === c.id ? 'border-[#d6a754] bg-[#211a10] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'}`}
+                                      >
+                                        {c.name}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                              );
+                            })()}
                           </div>
                           {state.player.gender === 'man' && (
-                            <div className="mt-2 grid grid-cols-5 gap-1">
-                              {FACIAL_HAIRS.map((f) => (
-                                <button
-                                  key={f}
-                                  type="button"
-                                  onClick={() => handleBarberCut(state.player.hairStyle, f)}
-                                  className={`h-7 border text-[9px] capitalize ${state.player.facialHair === f ? 'border-[#c8963e] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'}`}
-                                >
-                                  {f}
-                                </button>
-                              ))}
+                            <div className="mt-2 space-y-1">
+                              <div className="grid grid-cols-5 gap-1">
+                                {FACIAL_HAIRS.map((f) => (
+                                  <button
+                                    key={f}
+                                    type="button"
+                                    onClick={() => handleBarberCut(state.player.hairStyle, f)}
+                                    className={`h-7 border text-[9px] capitalize ${state.player.facialHair === f ? 'border-[#c8963e] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'}`}
+                                  >
+                                    {f}
+                                  </button>
+                                ))}
+                              </div>
+                              {(() => {
+                                const customFacials = loadCustomFacialHairs();
+                                if (customFacials.length === 0) return null;
+                                return (
+                                  <div className="grid grid-cols-3 gap-1">
+                                    {customFacials.map((cf) => (
+                                      <button
+                                        key={cf.id}
+                                        type="button"
+                                        onClick={() => handleBarberCut(state.player.hairStyle, cf.id)}
+                                        className={`h-7 truncate border px-1.5 text-[9px] ${state.player.facialHair === cf.id ? 'border-[#d6a754] bg-[#211a10] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'}`}
+                                      >
+                                        {cf.name}
+                                      </button>
+                                    ))}
+                                  </div>
+                                );
+                              })()}
                             </div>
                           )}
                           <div className="mt-2 grid grid-cols-3 gap-1.5">
@@ -6025,7 +6132,8 @@ export default function App() {
                             <div className="mb-1 flex items-center justify-between text-[9px] uppercase tracking-wider text-[#6c6a76]">
                               <span>Outfit (Free)</span>
                               <span className="capitalize text-[#d8d4c8]">
-                                {OUTFIT_STYLES.find((o) => o.id === (state.player.outfitStyle ?? 'tee'))?.label ?? 'Tee'}
+                                {OUTFIT_STYLES.find((o) => o.id === (state.player.outfitStyle ?? 'tee'))?.label ??
+                                  getCustomOutfitLabel(state.player.outfitStyle ?? 'tee')}
                               </span>
                             </div>
                             <div className="grid grid-cols-3 gap-1 sm:grid-cols-6">
@@ -6044,6 +6152,28 @@ export default function App() {
                                 </button>
                               ))}
                             </div>
+                            {(() => {
+                              const customOutfits = loadCustomOutfits();
+                              if (customOutfits.length === 0) return null;
+                              return (
+                                <div className="mt-1 flex flex-wrap gap-1">
+                                  {customOutfits.map((co) => (
+                                    <button
+                                      key={co.id}
+                                      type="button"
+                                      onClick={() => handleSetOutfit(co.id)}
+                                      className={`h-7 whitespace-nowrap border px-2 text-[9px] ${
+                                        state.player.outfitStyle === co.id
+                                          ? 'border-[#d6a754] bg-[#211a10] text-[#ecebe4]'
+                                          : 'border-[#262632] bg-[#0a0a0c] text-[#d6a754] hover:border-[#d6a754]'
+                                      }`}
+                                    >
+                                      {co.name}
+                                    </button>
+                                  ))}
+                                </div>
+                              );
+                            })()}
                             <div className="mt-1.5 grid grid-cols-8 gap-1">
                               {OUTFIT_COLORS.map((oc) => (
                                 <button

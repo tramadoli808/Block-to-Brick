@@ -8,6 +8,12 @@ import { setPairTreaty } from './gangPolitics';
 import { recordPlayerCrime } from './prisonAndCourt';
 import { getActiveSectorKey, isRecordInActiveSector, isRegionActive } from './region';
 import { getEffectivePropertyPrice } from './achievements';
+import {
+  getCustomFacialLabel,
+  getCustomHairLabel,
+  isCustomFacialHairId,
+  isCustomHairStyleId,
+} from './customHairs';
 import { canUseTurnAction, clamp, cloneGameState, createRng, recordTurnAction, uid } from './utils';
 import type { FacialHair, GameState, Gender, HairStyle, RegionSectorKey, StatDelta, Tile } from './types';
 
@@ -484,7 +490,7 @@ export function barberCutAction(
     category: 'life',
     title: 'Fresh Out the Chair',
     location: 'Fade Lab Barbershop',
-    body: `Spinning red-white-blue pole outside while you walked out sharp (${style}${facial && next.player.gender === 'man' ? ` & ${facial}` : ''}${toggleEarrings ? ', studs updated' : ''}${toggleGoldChain ? ', chain updated' : ''}).`,
+    body: `Spinning red-white-blue pole outside while you walked out sharp (${isCustomHairStyleId(style) ? getCustomHairLabel(style) : style}${facial && next.player.gender === 'man' ? ` & ${isCustomFacialHairId(facial) ? getCustomFacialLabel(facial) : facial}` : ''}${toggleEarrings ? ', studs updated' : ''}${toggleGoldChain ? ', chain updated' : ''}).`,
     deltas: [{ label: `-$${cost}`, tone: 'neg' }, { label: 'fresh 100', tone: 'pos' }],
   });
   return next;

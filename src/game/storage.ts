@@ -8,6 +8,13 @@ import {
 } from './data';
 import { defaultBodyState } from './bodyAndEncounters';
 import { getFallbackHomeTileId } from './cityGenerator';
+import {
+  getCustomFacialHairById,
+  getCustomHairStyleById,
+  isCustomFacialHairId,
+  isCustomHairStyleId,
+} from './customHairs';
+import { getCustomOutfitById, isCustomOutfitId } from './customOutfits';
 import { hydrateGangPolitics } from './gangPolitics';
 import { firstNameForGender, generateHeritage, inferGenderFromRole, nameFromHeritage } from './heritage';
 import { defaultSkills, ensureLifeFields } from './lifeSim';
@@ -51,8 +58,19 @@ function repairSavedNpc(n: Npc, seed: number, idx: number): Npc {
   }
 
   const validHairs = hairPoolForGender(gender);
-  const hairStyle: HairStyle = validHairs.includes(n.hairStyle) ? n.hairStyle : pick(validHairs, rng);
-  const facialHair: FacialHair = gender === 'man' ? (n.facialHair ?? 'none') : 'none';
+  const keepCustom = isCustomHairStyleId(n.hairStyle) && Boolean(getCustomHairStyleById(n.hairStyle));
+  const hairStyle: HairStyle = keepCustom || validHairs.includes(n.hairStyle) ? n.hairStyle : pick(validHairs, rng);
+  const keepCustomFacial =
+    isCustomFacialHairId(n.facialHair) && Boolean(getCustomFacialHairById(n.facialHair));
+  const facialHair: FacialHair =
+    gender === 'man'
+      ? keepCustomFacial || !isCustomFacialHairId(n.facialHair)
+        ? (n.facialHair ?? 'none')
+        : 'none'
+      : 'none';
+
+  const keepCustomOutfit =
+    isCustomOutfitId(n.outfitStyle) && Boolean(getCustomOutfitById(n.outfitStyle));
 
   return {
     ...n,
@@ -62,6 +80,7 @@ function repairSavedNpc(n: Npc, seed: number, idx: number): Npc {
     hairStyle,
     hairColor: n.hairColor ?? pick(NATURAL_HAIR_COLORS, rng),
     facialHair,
+    outfitStyle: isCustomOutfitId(n.outfitStyle) ? (keepCustomOutfit ? n.outfitStyle : undefined) : n.outfitStyle,
     earrings: n.earrings ?? (gender === 'woman' ? true : false),
     goldChain: n.goldChain ?? false,
   };
@@ -99,10 +118,26 @@ export function loadSavedGameWithFactory(
     }));
     const pGender: Gender = parsed.player.gender ?? 'man';
     const pValidHairs = hairPoolForGender(pGender);
-    const pHair: HairStyle = pValidHairs.includes(parsed.player.hairStyle)
-      ? parsed.player.hairStyle
-      : pValidHairs[0];
-    const pFacial: FacialHair = pGender === 'man' ? (parsed.player.facialHair ?? 'none') : 'none';
+    const keepPlayerCustom =
+      isCustomHairStyleId(parsed.player.hairStyle) && Boolean(getCustomHairStyleById(parsed.player.hairStyle));
+    const pHair: HairStyle =
+      keepPlayerCustom || pValidHairs.includes(parsed.player.hairStyle)
+        ? parsed.player.hairStyle
+        : pValidHairs[0];
+    const keepPlayerCustomFacial =
+      isCustomFacialHairId(parsed.player.facialHair) && Boolean(getCustomFacialHairById(parsed.player.facialHair));
+    const pFacial: FacialHair =
+      pGender === 'man'
+        ? keepPlayerCustomFacial || !isCustomFacialHairId(parsed.player.facialHair)
+          ? (parsed.player.facialHair ?? 'none')
+          : 'none'
+        : 'none';
+    const keepPlayerCustomOutfit =
+      isCustomOutfitId(parsed.player.outfitStyle) && Boolean(getCustomOutfitById(parsed.player.outfitStyle));
+    const pOutfit =
+      isCustomOutfitId(parsed.player.outfitStyle) && !keepPlayerCustomOutfit
+        ? 'tee'
+        : parsed.player.outfitStyle;
 
     let repairedPrison: PrisonState | null = parsed.prison ?? null;
     if (repairedPrison) {
@@ -183,6 +218,7 @@ export function loadSavedGameWithFactory(
         hairDyed: parsed.player.hairDyed ?? false,
         tattoo: parsed.player.tattoo ?? false,
         facialHair: pFacial,
+        outfitStyle: pOutfit,
         earrings: parsed.player.earrings ?? false,
         goldChain: parsed.player.goldChain ?? false,
         karma: parsed.player.karma ?? 0,

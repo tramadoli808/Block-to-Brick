@@ -379,7 +379,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   return (
     <div className="safe-modal fixed inset-0 z-50 flex flex-col overflow-y-auto bg-black/75 backdrop-blur-sm">
-      <div className="mx-auto my-auto flex max-h-[86dvh] w-full max-w-3xl flex-col border border-[#262632] bg-[#111115]">
+      <div className={`mx-auto my-auto flex max-h-[88dvh] w-full flex-col border border-[#262632] bg-[#111115] ${activeTab === 'dev' ? 'max-w-5xl' : 'max-w-3xl'}`}>
         {/* Modal Header */}
         <div className="flex shrink-0 items-center justify-between border-b border-[#262632] px-4 py-3">
           <div>

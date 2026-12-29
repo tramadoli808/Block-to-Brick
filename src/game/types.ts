@@ -72,9 +72,10 @@ export type HairStyle =
   | 'shag'
   | 'buns'
   | 'pixie'
-  | 'curly';
-export type FacialHair = 'none' | 'stubble' | 'goatee' | 'beard' | 'mustache';
-export type OutfitStyle = 'tee' | 'tank' | 'flannel' | 'bomber' | 'track' | 'hoodie';
+  | 'curly'
+  | `custom_${string}`;
+export type FacialHair = 'none' | 'stubble' | 'goatee' | 'beard' | 'mustache' | `customFacial_${string}`;
+export type OutfitStyle = 'tee' | 'tank' | 'flannel' | 'bomber' | 'track' | 'hoodie' | `customOutfit_${string}`;
 export type GangAccessory = 'none' | 'cap' | 'durag' | 'head_bandana' | 'neck_bandana';
 export type EyeExpression = 'steady' | 'focused' | 'sharp' | 'wide' | 'weary';
 export type BrowStyle = 'flat' | 'arched' | 'angled_stern' | 'thick_steady' | 'raised_skeptic';
