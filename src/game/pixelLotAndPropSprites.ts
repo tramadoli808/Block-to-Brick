@@ -647,3 +647,362 @@ export function getPixelCourtSprite(variant: number, lod: PixelRoadLod = 'near')
   spriteCache.set(cacheId, canvas);
   return canvas;
 }
+
+/**
+ * Pixel-art isometric weathered split-rail wood fence (18x12 near / 9x6 far).
+ */
+export function getPixelWoodFenceSprite(lod: PixelRoadLod = 'near'): HTMLCanvasElement {
+  const cacheId = `wood_fence:${lod}`;
+  const existing = spriteCache.get(cacheId);
+  if (existing) return existing;
+
+  const isNear = lod === 'near';
+  const w = isNear ? 18 : 9;
+  const h = isNear ? 12 : 6;
+  const canvas = makeCanvas(w, h);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return canvas;
+
+  const img = ctx.createImageData(w, h);
+  const data = img.data;
+
+  if (isNear) {
+    // 2:1 diagonal split-rail cedar fence
+    for (let x = 2; x <= 15; x++) {
+      const baseY = 9 - Math.floor((x - 2) * 0.45);
+      setPx(data, w, h, x + 1, baseY + 1, '#121417'); // ground shadow
+      setPx(data, w, h, x, baseY - 2, x % 3 === 0 ? '#694a2f' : '#7d5a3b'); // lower rail
+      setPx(data, w, h, x, baseY - 4, x % 3 === 0 ? '#785639' : '#8c6644'); // upper rail
+    }
+    // 3 vertical fence posts
+    for (const [px, py] of [
+      [2, 9],
+      [8, 6],
+      [15, 3],
+    ]) {
+      for (let z = 0; z <= 5; z++) {
+        setPx(data, w, h, px, py - z, z === 5 ? '#946e4b' : '#6e4e33');
+        setPx(data, w, h, px + 1, py - z, '#45301f');
+      }
+    }
+  } else {
+    for (let x = 1; x <= 7; x++) {
+      const by = 4 - Math.floor((x - 1) * 0.45);
+      setPx(data, w, h, x, by, '#6e4e33');
+      setPx(data, w, h, x, by - 1, '#8c6644');
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  spriteCache.set(cacheId, canvas);
+  return canvas;
+}
+
+/**
+ * Pixel-art galvanized chain-link fence run (18x13 near / 9x7 far).
+ */
+export function getPixelChainFenceSprite(lod: PixelRoadLod = 'near'): HTMLCanvasElement {
+  const cacheId = `chain_fence:${lod}`;
+  const existing = spriteCache.get(cacheId);
+  if (existing) return existing;
+
+  const isNear = lod === 'near';
+  const w = isNear ? 18 : 9;
+  const h = isNear ? 13 : 7;
+  const canvas = makeCanvas(w, h);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return canvas;
+
+  const img = ctx.createImageData(w, h);
+  const data = img.data;
+
+  if (isNear) {
+    for (let x = 2; x <= 15; x++) {
+      const baseY = 10 - Math.floor((x - 2) * 0.45);
+      setPx(data, w, h, x + 1, baseY + 1, '#12151a');
+      // Wire mesh diamond hatch
+      for (let z = 1; z <= 5; z++) {
+        if ((x + z) % 2 === 0) {
+          setPx(data, w, h, x, baseY - z, '#697382');
+        }
+      }
+      setPx(data, w, h, x, baseY - 6, '#9ba5b5'); // top rail
+    }
+    for (const [px, py] of [
+      [2, 10],
+      [8, 7],
+      [15, 4],
+    ]) {
+      for (let z = 0; z <= 6; z++) {
+        setPx(data, w, h, px, py - z, z === 6 ? '#c4cddb' : '#7b8594');
+      }
+    }
+  } else {
+    for (let x = 1; x <= 7; x++) {
+      const by = 5 - Math.floor((x - 1) * 0.45);
+      setPx(data, w, h, x, by - 1, '#697382');
+      setPx(data, w, h, x, by - 2, '#9ba5b5');
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  spriteCache.set(cacheId, canvas);
+  return canvas;
+}
+
+/**
+ * Pixel-art rural horizontal propane tank on concrete saddles (14x11 near / 7x6 far).
+ */
+export function getPixelPropaneTankSprite(lod: PixelRoadLod = 'near'): HTMLCanvasElement {
+  const cacheId = `propane:${lod}`;
+  const existing = spriteCache.get(cacheId);
+  if (existing) return existing;
+
+  const isNear = lod === 'near';
+  const w = isNear ? 14 : 7;
+  const h = isNear ? 11 : 6;
+  const canvas = makeCanvas(w, h);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return canvas;
+
+  const img = ctx.createImageData(w, h);
+  const data = img.data;
+
+  if (isNear) {
+    // Ground shadow + concrete cradles
+    for (let x = 2; x <= 11; x++) {
+      setPx(data, w, h, x, 9, '#12151a');
+    }
+    setPx(data, w, h, 4, 8, '#555b66');
+    setPx(data, w, h, 9, 6, '#434852');
+    // Isometric pill tank body slanted along 2:1 edge
+    for (let dx = 0; dx <= 7; dx++) {
+      const px = 3 + dx;
+      const py = 7 - Math.floor(dx * 0.45);
+      setPx(data, w, h, px, py, '#7d7a70');
+      setPx(data, w, h, px, py - 1, dx === 0 || dx === 7 ? '#9c988c' : '#bfbab0');
+      setPx(data, w, h, px, py - 2, dx === 0 || dx === 7 ? '#b5b0a6' : '#e3dfd5');
+      setPx(data, w, h, px, py - 3, dx > 0 && dx < 7 ? '#edeae1' : '#b5b0a6');
+    }
+    // Top regulator valve cap
+    setPx(data, w, h, 7, 2, '#c9993a');
+    setPx(data, w, h, 8, 2, '#8a6725');
+  } else {
+    for (let x = 1; x <= 5; x++) {
+      setPx(data, w, h, x, 4 - Math.floor((x - 1) * 0.4), '#d4d0c5');
+      setPx(data, w, h, x, 5 - Math.floor((x - 1) * 0.4), '#7d7a70');
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  spriteCache.set(cacheId, canvas);
+  return canvas;
+}
+
+/**
+ * Pixel-art roadside billboard / county route sign (12x16 near / 6x8 far).
+ */
+export function getPixelRoadsideSignSprite(variant: number, lod: PixelRoadLod = 'near'): HTMLCanvasElement {
+  const v = variant % 3;
+  const cacheId = `road_sign:${lod}:${v}`;
+  const existing = spriteCache.get(cacheId);
+  if (existing) return existing;
+
+  const isNear = lod === 'near';
+  const w = isNear ? 12 : 6;
+  const h = isNear ? 16 : 8;
+  const canvas = makeCanvas(w, h);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return canvas;
+
+  const img = ctx.createImageData(w, h);
+  const data = img.data;
+
+  const faceLit = v === 0 ? '#d19841' : v === 1 ? '#3e7351' : '#b8493e';
+  const faceTrim = v === 0 ? '#ede4ce' : v === 1 ? '#e3e8e5' : '#ede4ce';
+
+  if (isNear) {
+    // Support posts
+    for (let y = 7; y <= 14; y++) {
+      setPx(data, w, h, 3, y, '#4e5563');
+      setPx(data, w, h, 8, y - 1, '#343942');
+    }
+    setPx(data, w, h, 4, 14, '#111419');
+    setPx(data, w, h, 9, 13, '#111419');
+    // Slanted sign board
+    for (let dx = 0; dx <= 7; dx++) {
+      const px = 2 + dx;
+      const pyTop = 5 - Math.floor(dx * 0.38);
+      for (let zy = 0; zy <= 4; zy++) {
+        const isBorder = dx === 0 || dx === 7 || zy === 0 || zy === 4;
+        const isTextLine = zy === 2 && dx >= 2 && dx <= 5;
+        setPx(data, w, h, px, pyTop + zy, isBorder ? '#3b3e47' : isTextLine ? faceTrim : faceLit);
+      }
+    }
+  } else {
+    setPx(data, w, h, 2, 6, '#4e5563');
+    setPx(data, w, h, 4, 5, '#343942');
+    for (let x = 1; x <= 4; x++) {
+      setPx(data, w, h, x, 2, faceLit);
+      setPx(data, w, h, x, 3, faceLit);
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  spriteCache.set(cacheId, canvas);
+  return canvas;
+}
+
+/**
+ * Pixel-art stacked golden hay bales (14x10 near / 7x5 far).
+ */
+export function getPixelHayBaleSprite(lod: PixelRoadLod = 'near'): HTMLCanvasElement {
+  const cacheId = `hay_bale:${lod}`;
+  const existing = spriteCache.get(cacheId);
+  if (existing) return existing;
+
+  const isNear = lod === 'near';
+  const w = isNear ? 14 : 7;
+  const h = isNear ? 10 : 5;
+  const canvas = makeCanvas(w, h);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return canvas;
+
+  const img = ctx.createImageData(w, h);
+  const data = img.data;
+
+  const drawBale = (bx: number, by: number) => {
+    for (let dx = -3; dx <= 3; dx++) {
+      const col = dx < 0 ? '#bd9237' : '#7d5d20';
+      setPx(data, w, h, bx + dx, by, col);
+      setPx(data, w, h, bx + dx, by - 1, dx === -1 || dx === 1 ? '#5e4314' : col);
+      setPx(data, w, h, bx + dx, by - 2, dx % 2 === 0 ? '#e0b858' : '#cfa346');
+    }
+  };
+
+  if (isNear) {
+    for (let x = 2; x <= 11; x++) setPx(data, w, h, x, 8, '#141714');
+    drawBale(5, 8);
+    drawBale(9, 7);
+    drawBale(7, 5);
+  } else {
+    for (let x = 1; x <= 5; x++) {
+      setPx(data, w, h, x, 3, x < 3 ? '#bd9237' : '#7d5d20');
+      setPx(data, w, h, x, 2, '#e0b858');
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  spriteCache.set(cacheId, canvas);
+  return canvas;
+}
+
+/**
+ * Pixel-art rusted car/truck wreck chassis (18x12 near / 9x6 far).
+ */
+export function getPixelRustedWreckSprite(variant: number, lod: PixelRoadLod = 'near'): HTMLCanvasElement {
+  const v = variant & 1;
+  const cacheId = `rusted_wreck:${lod}:${v}`;
+  const existing = spriteCache.get(cacheId);
+  if (existing) return existing;
+
+  const isNear = lod === 'near';
+  const w = isNear ? 18 : 9;
+  const h = isNear ? 12 : 6;
+  const canvas = makeCanvas(w, h);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return canvas;
+
+  const img = ctx.createImageData(w, h);
+  const data = img.data;
+
+  const paintLit = v === 0 ? '#854630' : '#526373';
+  const paintRust = '#6b3624';
+  const paintShade = v === 0 ? '#4a2419' : '#313b45';
+
+  if (isNear) {
+    for (let x = 2; x <= 15; x++) {
+      setPx(data, w, h, x, 10, '#111317');
+    }
+    // Lower chassis along 2:1 diagonal
+    for (let dx = 0; dx <= 11; dx++) {
+      const px = 3 + dx;
+      const py = 9 - Math.floor(dx * 0.4);
+      const isWheelWell = dx === 2 || dx === 8;
+      setPx(data, w, h, px, py, isWheelWell ? '#1b1d24' : dx < 6 ? paintLit : paintShade);
+      setPx(data, w, h, px, py - 1, dx % 3 === 0 ? paintRust : dx < 6 ? paintLit : paintShade);
+      // Cab roof on mid section
+      if (dx >= 3 && dx <= 7) {
+        setPx(data, w, h, px, py - 2, dx === 3 || dx === 7 ? '#1d242e' : paintLit);
+        setPx(data, w, h, px, py - 3, dx % 2 === 0 ? '#9e5c42' : paintLit);
+      }
+    }
+  } else {
+    for (let x = 1; x <= 7; x++) {
+      const by = 4 - Math.floor((x - 1) * 0.35);
+      setPx(data, w, h, x, by, x < 4 ? paintLit : paintShade);
+      if (x >= 2 && x <= 5) setPx(data, w, h, x, by - 1, paintRust);
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  spriteCache.set(cacheId, canvas);
+  return canvas;
+}
+
+/**
+ * Pixel-art wooden rural utility pole with crossarm & transformer (12x26 near / 6x13 far).
+ */
+export function getPixelUtilityPoleSprite(lod: PixelRoadLod = 'near'): HTMLCanvasElement {
+  const cacheId = `utility_pole:${lod}`;
+  const existing = spriteCache.get(cacheId);
+  if (existing) return existing;
+
+  const isNear = lod === 'near';
+  const w = isNear ? 12 : 6;
+  const h = isNear ? 26 : 13;
+  const canvas = makeCanvas(w, h);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return canvas;
+
+  const img = ctx.createImageData(w, h);
+  const data = img.data;
+
+  if (isNear) {
+    // Ground shadow
+    setPx(data, w, h, 7, 24, '#111419');
+    setPx(data, w, h, 8, 24, '#111419');
+    // Creosote timber pole
+    for (let y = 3; y <= 24; y++) {
+      setPx(data, w, h, 5, y, y % 4 === 0 ? '#473323' : '#5c432e');
+      setPx(data, w, h, 6, y, '#302217');
+    }
+    // Diagonal wooden crossarm
+    for (let dx = -3; dx <= 3; dx++) {
+      const cx = 5 + dx;
+      const cy = 6 - Math.floor(dx * 0.45);
+      setPx(data, w, h, cx, cy, '#6e5138');
+      setPx(data, w, h, cx, cy + 1, '#3d2c1e');
+      if (dx === -3 || dx === 0 || dx === 3) {
+        setPx(data, w, h, cx, cy - 1, '#79b3c4'); // glass insulator
+      }
+    }
+    // Cylindrical pole-mounted transformer drum
+    for (let zy = 9; zy <= 13; zy++) {
+      setPx(data, w, h, 7, zy, zy === 9 ? '#7d8694' : '#575f6e');
+      setPx(data, w, h, 8, zy, '#383e47');
+    }
+  } else {
+    for (let y = 2; y <= 11; y++) {
+      setPx(data, w, h, 3, y, '#543d2b');
+    }
+    setPx(data, w, h, 1, 3, '#6e5138');
+    setPx(data, w, h, 2, 3, '#6e5138');
+    setPx(data, w, h, 4, 3, '#3d2c1e');
+    setPx(data, w, h, 4, 5, '#575f6e');
+  }
+
+  ctx.putImageData(img, 0, 0);
+  spriteCache.set(cacheId, canvas);
+  return canvas;
+}

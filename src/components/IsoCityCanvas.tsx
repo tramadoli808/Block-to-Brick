@@ -19,8 +19,6 @@ import {
   getPixelRoadSprite,
 } from '../game/pixelRoadSprites';
 import {
-  PIXEL_DOCK_FAR_EXTRA_H,
-  PIXEL_DOCK_NEAR_EXTRA_H,
   getPixelDockSprite,
   getPixelWaterSprite,
 } from '../game/pixelWaterSprites';
@@ -37,8 +35,7 @@ import {
   type RegionCanvasCache,
 } from '../game/regionCanvas';
 import {
-  BIOME_STRUCT_FAR_H,
-  BIOME_STRUCT_NEAR_H,
+  BIOME_LOW_SHADOW_KEYS,
   BIOME_STRUCTURE_KEYS,
   getBiomeGroundSprite,
   getBiomeStructureSprite,
@@ -61,13 +58,20 @@ import {
 import {
   PIXEL_COURT_FAR_H,
   PIXEL_COURT_NEAR_H,
+  getPixelChainFenceSprite,
   getPixelContainerSprite,
   getPixelCourtSprite,
   getPixelDumpsterSprite,
+  getPixelHayBaleSprite,
   getPixelHydrantSprite,
   getPixelLotPadSprite,
+  getPixelPropaneTankSprite,
+  getPixelRoadsideSignSprite,
+  getPixelRustedWreckSprite,
   getPixelSmokestackSprite,
   getPixelStreetlightSprite,
+  getPixelUtilityPoleSprite,
+  getPixelWoodFenceSprite,
   type LampLightMode,
 } from '../game/pixelLotAndPropSprites';
 import { getPixelBuildingSprite } from '../game/pixelBuildingSprites';
@@ -1503,6 +1507,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
               : 0.72;
         visitDiagonal((tile) => {
           if (tile.isRoad || (tile.isWater && !tile.bridgeOverWater) || tile.bridgeOverWater || tile.rail) return;
+          if (BIOME_LOW_SHADOW_KEYS.has(tile.assetKey)) return;
           const asset = tileAssets.get(tile.id) ?? getAsset(tile.assetKey, tile.zoneType ?? tile.zone, tile.poiType ?? tile.landmark);
           const proc = asset.procedural;
           if (proc.shape === 'court' || proc.shape === 'park' || proc.shape === 'dock' || proc.shape === 'hill') {
@@ -1523,11 +1528,20 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
                   : proc.shape === 'warehouse'
                     ? 0.85
                     : 1.0;
-          const wallPx = Math.max(4, tile.height * zoom * 0.88 * (proc.heightScale ?? 1) * wingScale * shapeMult);
+          const isBiomeTall = BIOME_STRUCTURE_KEYS.has(tile.assetKey);
+          const wallPx = isBiomeTall
+            ? tile.assetKey === 'env_water_tower'
+              ? 18 * zoom
+              : tile.assetKey === 'env_barn_silo' || tile.assetKey === 'env_desert_mesa'
+                ? 16 * zoom
+                : tile.assetKey === 'env_pine_woods'
+                  ? 15 * zoom
+                  : Math.max(6, tile.height * zoom * 0.72 * (proc.heightScale ?? 1))
+            : Math.max(4, tile.height * zoom * 0.88 * (proc.heightScale ?? 1) * wingScale * shapeMult);
           const footprintRatio =
             proc.shape === 'warehouse' || proc.shape === 'plaza' || proc.shape === 'courtyard'
               ? 0.72
-              : proc.shape === 'tower'
+              : proc.shape === 'tower' || tile.assetKey === 'env_water_tower'
                 ? 0.62
                 : 0.66;
           drawSkewedGroundShadow(ctx, sx, sy, halfW, tileH, wallPx, footprintRatio, shadowAlphaScale);
@@ -1699,22 +1713,40 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
           ctx.drawImage(customImg, sx - sprW * anchorX, cy - sprH * anchorY, sprW, sprH);
         } else if (settings.pixelArtRoads && BIOME_STRUCTURE_KEYS.has(tile.assetKey)) {
           const propLod = tileW >= 56 ? 'near' : 'far';
-          const sprite = getBiomeStructureSprite(
-            tile.assetKey,
-            Math.abs(tile.col * 7 + tile.row * 13 + tile.variant) & 3,
-            propLod
+          const turfTokens = gang ? getGangTurfVisualTokens(gang) : null;
+          const showTurfFlag = Boolean(
+            gang &&
+            tile.owner !== 'player' &&
+            (showTerritories || poi === 'stash_house' || (tile.col + tile.row) % 5 === 0)
           );
+          const spr = getBiomeStructureSprite(tile.assetKey, {
+            variant: Math.abs(tile.col * 7 + tile.row * 13 + tile.variant) & 3,
+            lod: propLod,
+            timeOfDay,
+            blackout: isGridOut,
+            lightingAo: pixelLightingAo,
+            isPlayerOwned: tile.owner === 'player',
+            gangPrimary: gang?.color ?? null,
+            gangSecondary: turfTokens?.secondary ?? gang?.color ?? null,
+            showTurfFlag,
+          });
           const dx0 = Math.round(sx - halfW);
           const dx1 = Math.round(sx + halfW);
           const dw = Math.max(1, dx1 - dx0);
-          const baseSprH = propLod === 'near' ? PIXEL_ROAD_NEAR_H : PIXEL_ROAD_FAR_H;
-          const sprH = propLod === 'near' ? BIOME_STRUCT_NEAR_H : BIOME_STRUCT_FAR_H;
-          const dh = Math.max(1, Math.round((tileH * sprH) / baseSprH));
+          const dh = Math.max(1, Math.round((tileH * spr.totalH) / spr.baseH));
           const dy0 = Math.round(sy + tileH - dh);
           ctx.save();
           ctx.imageSmoothingEnabled = false;
-          ctx.drawImage(sprite, dx0, dy0, dw, dh);
+          ctx.drawImage(spr.canvas, dx0, dy0, dw, dh);
           ctx.restore();
+          if (eBakeCtx && spr.emissiveCanvas) {
+            eBakeCtx.save();
+            eBakeCtx.imageSmoothingEnabled = false;
+            eBakeCtx.drawImage(spr.emissiveCanvas, dx0, dy0, dw, dh);
+            eBakeCtx.restore();
+          }
+          pixelRoofCrownY = dy0 + (dh * spr.roofCrownPx) / spr.totalH;
+          pixelRoofTopY = dy0 + (dh * spr.roofTopPx) / spr.totalH;
         } else if (proc.shape === 'court') {
           if (settings.pixelArtRoads) {
             const courtLod = tileW >= 56 ? 'near' : 'far';
@@ -1803,22 +1835,30 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
         } else if (proc.shape === 'dock') {
           if (settings.pixelArtRoads) {
             const dockLod = tileW >= 56 ? 'near' : 'far';
-            const sprite = getPixelDockSprite({
+            const spr = getPixelDockSprite({
               variant: Math.abs(tile.col * 7 + tile.row * 11) & 3,
               lod: dockLod,
+              isCargoPier: asset.key === 'poi_dock_pier',
+              timeOfDay,
+              blackout: isGridOut,
             });
-            const baseSprH = dockLod === 'near' ? PIXEL_ROAD_NEAR_H : PIXEL_ROAD_FAR_H;
-            const extraSprH = dockLod === 'near' ? PIXEL_DOCK_NEAR_EXTRA_H : PIXEL_DOCK_FAR_EXTRA_H;
             const lift = 2 * zoom;
+            const topPadPx = Math.round((tileH * spr.topPad) / spr.baseH);
             const dx0 = Math.round(sx - halfW);
-            const dy0 = Math.round(sy - lift);
+            const dy0 = Math.round(sy - lift - topPadPx);
             const dx1 = Math.round(sx + halfW);
             const dw = Math.max(1, dx1 - dx0);
-            const dh = Math.max(1, Math.round((tileH * (baseSprH + extraSprH)) / baseSprH));
+            const dh = Math.max(1, Math.round((tileH * spr.totalH) / spr.baseH));
             ctx.save();
             ctx.imageSmoothingEnabled = false;
-            ctx.drawImage(sprite, dx0, dy0, dw, dh);
+            ctx.drawImage(spr.canvas, dx0, dy0, dw, dh);
             ctx.restore();
+            if (eBakeCtx && spr.emissiveCanvas) {
+              eBakeCtx.save();
+              eBakeCtx.imageSmoothingEnabled = false;
+              eBakeCtx.drawImage(spr.emissiveCanvas, dx0, dy0, dw, dh);
+              eBakeCtx.restore();
+            }
           } else {
             drawBox(ctx, sx, cy, bw * 1.02, bh * 1.02, 3.5 * zoom, proc.topColor, proc.leftColor, proc.rightColor, proc.strokeColor, 0.85);
             // Mooring bollards
@@ -1972,14 +2012,15 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
 
         const effH = pixelRoofCrownY !== null ? Math.max(4, cy - pixelRoofCrownY) : h;
 
-        // Urban props & detail sprites
+        // Urban & rural clutter props
         if (zoom >= 0.54 && tile.propKeys) {
+          const propLod = tileW >= 56 ? 'near' : 'far';
+          const tileSeed = Math.abs(tile.col * 11 + tile.row * 17 + tile.variant);
           for (const pk of tile.propKeys) {
             if (pk === 'prop_tree') {
               if (settings.pixelArtRoads) {
                 if (proc.shape !== 'park' && proc.shape !== 'hill') {
-                  const tLod = tileW >= 56 ? 'near' : 'far';
-                  const spr = getPixelMiniTreeSprite(tLod);
+                  const spr = getPixelMiniTreeSprite(propLod);
                   const tw = Math.max(4, Math.round(7.5 * zoom));
                   const th = Math.max(4, Math.round(8.5 * zoom));
                   ctx.save();
@@ -1995,8 +2036,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
               }
             } else if (pk === 'prop_smokestack') {
               if (settings.pixelArtRoads) {
-                const sLod = tileW >= 56 ? 'near' : 'far';
-                const spr = getPixelSmokestackSprite(sLod);
+                const spr = getPixelSmokestackSprite(propLod);
                 const sw = Math.max(3, Math.round(6 * zoom));
                 const sh = Math.max(8, Math.round(14.5 * zoom));
                 const stackBaseY = pixelRoofCrownY ?? cy - h;
@@ -2013,8 +2053,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
               smokeCoords.push({ sx: sx - camX, cy: cy - camY, h: effH, bw });
             } else if (pk === 'prop_shipping_container') {
               if (settings.pixelArtRoads) {
-                const cLod = tileW >= 56 ? 'near' : 'far';
-                const spr = getPixelContainerSprite(Math.abs(tile.col * 3 + tile.row * 7), cLod);
+                const spr = getPixelContainerSprite(Math.abs(tile.col * 3 + tile.row * 7), propLod);
                 const sw = Math.max(6, Math.round(12 * zoom));
                 const sh = Math.max(5, Math.round(9.5 * zoom));
                 ctx.save();
@@ -2024,6 +2063,64 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
               } else {
                 ctx.fillStyle = '#2e5778';
                 ctx.fillRect(sx - bw * 0.8, cy + 0.5 * zoom, 7 * zoom, 3.2 * zoom);
+              }
+            } else if (settings.pixelArtRoads) {
+              if (pk === 'prop_fence_wood') {
+                const spr = getPixelWoodFenceSprite(propLod);
+                const sw = Math.max(6, Math.round(11.5 * zoom));
+                const sh = Math.max(4, Math.round(7.5 * zoom));
+                ctx.save();
+                ctx.imageSmoothingEnabled = false;
+                ctx.drawImage(spr, Math.round(sx - bw * 1.18), Math.round(cy - sh * 0.55), sw, sh);
+                ctx.restore();
+              } else if (pk === 'prop_fence_chain') {
+                const spr = getPixelChainFenceSprite(propLod);
+                const sw = Math.max(6, Math.round(11.5 * zoom));
+                const sh = Math.max(4, Math.round(8 * zoom));
+                ctx.save();
+                ctx.imageSmoothingEnabled = false;
+                ctx.drawImage(spr, Math.round(sx + bw * 0.32), Math.round(cy - sh * 0.58), sw, sh);
+                ctx.restore();
+              } else if (pk === 'prop_propane_tank') {
+                const spr = getPixelPropaneTankSprite(propLod);
+                const sw = Math.max(5, Math.round(9 * zoom));
+                const sh = Math.max(4, Math.round(7 * zoom));
+                ctx.save();
+                ctx.imageSmoothingEnabled = false;
+                ctx.drawImage(spr, Math.round(sx + bw * 0.38), Math.round(cy - sh * 0.52), sw, sh);
+                ctx.restore();
+              } else if (pk === 'prop_roadside_sign') {
+                const spr = getPixelRoadsideSignSprite(tileSeed, propLod);
+                const sw = Math.max(4, Math.round(8 * zoom));
+                const sh = Math.max(6, Math.round(10.5 * zoom));
+                ctx.save();
+                ctx.imageSmoothingEnabled = false;
+                ctx.drawImage(spr, Math.round(sx - bw * 1.05), Math.round(cy - sh * 0.7), sw, sh);
+                ctx.restore();
+              } else if (pk === 'prop_hay_bale') {
+                const spr = getPixelHayBaleSprite(propLod);
+                const sw = Math.max(5, Math.round(9 * zoom));
+                const sh = Math.max(4, Math.round(6.5 * zoom));
+                ctx.save();
+                ctx.imageSmoothingEnabled = false;
+                ctx.drawImage(spr, Math.round(sx + bw * 0.25), Math.round(cy - sh * 0.45), sw, sh);
+                ctx.restore();
+              } else if (pk === 'prop_rusted_wreck') {
+                const spr = getPixelRustedWreckSprite(tileSeed, propLod);
+                const sw = Math.max(6, Math.round(12 * zoom));
+                const sh = Math.max(4, Math.round(8 * zoom));
+                ctx.save();
+                ctx.imageSmoothingEnabled = false;
+                ctx.drawImage(spr, Math.round(sx - bw * 0.85), Math.round(cy - sh * 0.48), sw, sh);
+                ctx.restore();
+              } else if (pk === 'prop_utility_pole') {
+                const spr = getPixelUtilityPoleSprite(propLod);
+                const sw = Math.max(4, Math.round(7.5 * zoom));
+                const sh = Math.max(8, Math.round(16 * zoom));
+                ctx.save();
+                ctx.imageSmoothingEnabled = false;
+                ctx.drawImage(spr, Math.round(sx - bw * 1.24), Math.round(cy - sh * 0.84), sw, sh);
+                ctx.restore();
               }
             }
           }

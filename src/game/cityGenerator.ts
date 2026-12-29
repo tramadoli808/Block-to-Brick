@@ -449,7 +449,7 @@ const ZONE_BUILDING_KEYS: Record<ZoneType, string[]> = {
   woods: ['env_pine_woods', 'env_rock_outcrop'],
   beach: ['env_beach_sand', 'env_dune_grass'],
   meadow: ['env_meadow_field', 'env_dirt_track'],
-  rural: ['env_barn_silo', 'env_trailer_park', 'env_scrap_yard', 'env_motel_strip'],
+  rural: ['env_barn_silo', 'env_trailer_park', 'env_scrap_yard', 'env_motel_strip', 'env_power_substation', 'env_pump_house'],
 };
 
 const ZONE_STREET_NAMES: Record<ZoneType, string[]> = {
@@ -2100,14 +2100,43 @@ export function generateProceduralCity(
           footTraffic = 84 + Math.floor(rng() * 14);
           visibility = 80 + Math.floor(rng() * 16);
         } else if (z === 'industrial') {
-          price = 11500 + Math.floor(rng() * 6500);
-          rent = 510 + Math.floor(rng() * 290);
-          height = 15 + Math.floor(rng() * 10);
-          heat = 18 + Math.floor(rng() * 16);
-          rep = 14 + Math.floor(rng() * 12);
-          footTraffic = 34 + Math.floor(rng() * 20);
-          visibility = 34 + Math.floor(rng() * 18);
-          if (hash2d(citySeed + 719, c, r) < 0.35) propKeys.push('prop_smokestack');
+          const isSubstationRoll = !poi && hash2d(citySeed + 709, c, r) < 0.08;
+          const isPumpRoll = !poi && !isSubstationRoll && hash2d(citySeed + 713, c, r) < 0.07;
+          if (isSubstationRoll) {
+            assetKey = 'env_power_substation';
+            label = 'Power Substation';
+            owner = 'city';
+            price = 0;
+            rent = 0;
+            height = 11;
+            heat = 6;
+            rep = 5;
+            footTraffic = 14;
+            visibility = 62;
+            propKeys.push('prop_fence_chain', 'prop_utility_pole');
+          } else if (isPumpRoll) {
+            assetKey = 'env_pump_house';
+            label = 'Water Pump House';
+            owner = 'city';
+            price = 0;
+            rent = 0;
+            height = 9;
+            heat = 5;
+            rep = 5;
+            footTraffic = 12;
+            visibility = 58;
+            propKeys.push('prop_fence_chain');
+          } else {
+            price = 11500 + Math.floor(rng() * 6500);
+            rent = 510 + Math.floor(rng() * 290);
+            height = 15 + Math.floor(rng() * 10);
+            heat = 18 + Math.floor(rng() * 16);
+            rep = 14 + Math.floor(rng() * 12);
+            footTraffic = 34 + Math.floor(rng() * 20);
+            visibility = 34 + Math.floor(rng() * 18);
+            if (hash2d(citySeed + 719, c, r) < 0.35) propKeys.push('prop_smokestack');
+            else if (hash2d(citySeed + 727, c, r) < 0.25) propKeys.push('prop_fence_chain');
+          }
         } else if (z === 'waterfront') {
           price = 13500 + Math.floor(rng() * 7500);
           rent = 600 + Math.floor(rng() * 330);

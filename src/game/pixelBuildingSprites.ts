@@ -569,15 +569,30 @@ export function getPixelBuildingSprite(key: PixelBuildingKey): PixelBuildingResu
   const isClocktower = key.assetKey.includes('clocktower');
   const isGasStation = key.poi === 'gas_station' || key.assetKey.includes('gas_station');
   const isCornerBodega = key.assetKey.includes('corner_bodega');
-  const isTallLandmark = isArtDeco || isChurchSteeple || isClocktower;
+  const isBoathouse = key.assetKey.includes('waterfront_boathouse');
+  const isContainerLot = key.assetKey.includes('waterfront_container');
+  const isCourthouse = key.poi === 'courthouse' || key.assetKey.includes('courthouse');
+  const isBank = key.poi === 'bank' || key.assetKey.includes('bank_civic');
+  const isClinic = key.poi === 'clinic' || key.assetKey.includes('clinic_medical');
+  const isMansion = key.poi === 'mansion' || key.assetKey.includes('mansion');
+  const isDiner = key.poi === 'diner' || key.assetKey.includes('restaurant_diner');
+  const isBar = key.poi === 'bar' || key.assetKey.includes('bar_lounge');
+  const isLiquor = key.poi === 'liquor' || key.assetKey.includes('liquor_store');
+  const isLaundromat = key.poi === 'laundromat' || key.assetKey.includes('laundromat');
+  const isAutoShop = key.poi === 'autoshop' || key.assetKey.includes('autoshop');
+  const isPawn = key.poi === 'pawn' || key.assetKey.includes('pawn_shop');
+  const isGym = key.poi === 'gym' || key.assetKey.includes('gym_boxing');
+  const isStudio = key.poi === 'studio' || key.assetKey.includes('studio_rec');
+  const isBarber = key.poi === 'barber' || key.assetKey.includes('barber_shop');
+  const isTallLandmark = isArtDeco || isChurchSteeple || isClocktower || isCourthouse;
 
   const wallH = Math.max(
     isNear ? 6 : 3,
-    isGasStation
+    isGasStation || isContainerLot
       ? Math.round((isNear ? 12 : 6))
       : Math.round(qH * scaleRatio)
   );
-  const topHeadroom = isTallLandmark ? (isNear ? 38 : 19) : (isNear ? 26 : 13); // extra pixels for spires, belfries, flags
+  const topHeadroom = isTallLandmark ? (isNear ? 38 : 19) : (isNear ? 26 : 13); // extra pixels for spires, domes, belfries, flags
   const totalH = baseH + wallH + topHeadroom;
   const h = totalH;
 
@@ -1188,6 +1203,342 @@ export function getPixelBuildingSprite(key: PixelBuildingKey): PixelBuildingResu
     drawPyramidalSpire(cx, shaftTopY + (isNear ? 1 : 0), shaftSpan - (isNear ? 1 : 0), spireH, spireLit, spireShade, '#e8cf90');
     highestRoofY = shaftTopY - spireH - (isNear ? 1 : 0);
     flagAnchorRoofY = shaftTopY;
+  } else if (isBoathouse) {
+    // Timber piling waterfront deck + weathered slate boathouse + boat-slip bay + gable tin roof + lantern
+    skipGenericWindows = true;
+    const deckH = isNear ? 3 : 2;
+    drawIsoBlock(cx, baseBotY, halfSpan, deckH, { flatRoof: true });
+    // Dark timber piling posts along front deck edge
+    if (isNear) {
+      for (let d = -halfSpan + 2; d <= halfSpan - 2; d += 5) {
+        const px = cx + d;
+        const py = baseBotY - Math.floor(Math.abs(d) * 0.5);
+        setPx(data, w, h, px, py, '#291d14');
+        setPx(data, w, h, px, py - 1, '#3d2c1e');
+      }
+    }
+
+    // Main boathouse structure inset slightly on deck
+    const houseSpan = Math.max(isNear ? 14 : 7, halfSpan - (isNear ? 3 : 2));
+    const houseWallH = isNear ? 11 : 6;
+    const houseBaseBotY = baseBotY - deckH;
+    const eaveCenterY = drawIsoBlock(cx, houseBaseBotY, houseSpan, houseWallH, { flatRoof: true });
+
+    // Weathered slate-blue timber siding overlay on front-left & front-right walls
+    for (let dx = -houseSpan; dx < houseSpan; dx++) {
+      const px = cx + dx;
+      const isLeft = dx < 0;
+      const d = isLeft ? -dx - 1 : dx;
+      const yBot = houseBaseBotY - Math.floor(d * 0.5);
+      for (let zy = 1; zy < houseWallH; zy++) {
+        const plank = zy % 2 === 0;
+        const col = isLeft ? (plank ? '#4f6d82' : '#435d70') : (plank ? '#334757' : '#293947');
+        setPx(data, w, h, px, yBot - zy, col);
+      }
+    }
+
+    // Dark recessed double boat-slip garage bay on front-left wall
+    if (isNear) {
+      for (let d = 3; d <= 10; d++) {
+        const bx = cx - 1 - d;
+        const by = houseBaseBotY - Math.floor(d * 0.5);
+        for (let zy = 0; zy <= 6; zy++) {
+          const isWaterLine = zy === 0;
+          const isHeader = zy === 6;
+          setPx(data, w, h, bx, by - zy, isWaterLine ? '#1c3a4f' : isHeader ? '#7d8591' : '#121821');
+        }
+      }
+      // Small side porthole/window on right wall
+      const wx = cx + 6;
+      const wy = houseBaseBotY - 3 - 4;
+      setPx(data, w, h, wx, wy, isLitTime ? '#f2c86b' : '#243442');
+      setPx(data, w, h, wx, wy - 1, isLitTime ? '#f2c86b' : '#243442');
+      if (isLitTime) emitWindowGlow(wx, wy, '#ffbe5c', 138, 46);
+    }
+
+    // Pitched corrugated tin gable roof + ridge vent + gable lantern
+    const gableH = isNear ? 7 : 4;
+    for (let rx = -houseSpan; rx <= houseSpan; rx++) {
+      const px = cx + rx;
+      const distX = Math.abs(rx);
+      const maxSpanY = Math.floor((houseSpan - distX) * 0.5);
+      const lift = Math.round((gableH * (houseSpan - distX)) / Math.max(1, houseSpan));
+      const eaveY = eaveCenterY + Math.floor((houseSpan - distX) * 0.5);
+      const slopeY = eaveY - lift;
+      for (let gy = slopeY; gy <= eaveY + 1; gy++) {
+        setPx(data, w, h, px, gy, rx < 0 ? '#5a768a' : '#354857');
+      }
+      for (let ry = -maxSpanY - 1; ry <= maxSpanY; ry++) {
+        if (houseSpan - distX - 2 * Math.abs(ry) < -1) continue;
+        const py = eaveCenterY + ry - Math.min(lift, gableH);
+        const rib = (px + py) % 3 === 0;
+        const col = distX <= 1 ? '#8c96a3' : rx < 0 ? (rib ? '#778896' : '#657582') : (rib ? '#424e59' : '#37424d');
+        setPx(data, w, h, px, py, col);
+      }
+    }
+    // Gable lantern over boat-slip door
+    if (isNear) {
+      const lx = cx - 7;
+      const ly = houseBaseBotY - 11;
+      setPx(data, w, h, lx, ly, isLitTime ? '#ffe08a' : '#85919e');
+      if (isLitTime) emitWindowGlow(lx, ly, '#ffd275', 165, 58);
+    }
+    highestRoofY = eaveCenterY - gableH - (isNear ? 2 : 1);
+    flagAnchorRoofY = highestRoofY + (isNear ? 2 : 1);
+  } else if (isContainerLot) {
+    // Tarmac dockyard slab + yard kiosk + stacked corrugated 20ft containers + floodlight pole
+    skipGenericWindows = true;
+    const slabH = isNear ? 2 : 1;
+    highestRoofY = drawIsoBlock(cx, baseBotY, halfSpan, slabH, { flatRoof: true });
+
+    // Tarmac apron & yellow hazard trim
+    if (isNear) {
+      for (let rx = -halfSpan + 2; rx <= halfSpan - 2; rx++) {
+        for (let ry = -Math.floor(halfSpan * 0.44); ry <= Math.floor(halfSpan * 0.44); ry++) {
+          const m = Math.abs(rx) + 2 * Math.abs(ry);
+          if (m <= halfSpan - 2) {
+            const isStripe = m >= halfSpan - 3 && (rx + ry) % 4 === 0;
+            setPx(data, w, h, cx + rx, highestRoofY + ry, isStripe ? '#c9963b' : (rx + ry) % 5 === 0 ? '#2b2f38' : '#23272e');
+          }
+        }
+      }
+    }
+
+    // Helper for small corrugated container prisms
+    const drawMiniContainer = (
+      ccx: number,
+      cBotY: number,
+      cSpan: number,
+      cH: number,
+      litTop: string,
+      litL: string,
+      ribL: string,
+      shadeR: string
+    ) => {
+      for (let dx = -cSpan; dx < cSpan; dx++) {
+        const px = ccx + dx;
+        const isL = dx < 0;
+        const d = isL ? -dx - 1 : dx;
+        const yB = cBotY - Math.floor(d * 0.5);
+        for (let zy = 0; zy < cH; zy++) {
+          const col = isL ? (d % 2 === 0 ? ribL : litL) : shadeR;
+          setPx(data, w, h, px, yB - zy, col);
+        }
+      }
+      const rCenterY = cBotY - Math.round(cSpan * 0.5) - cH;
+      for (let ry = -Math.ceil(cSpan * 0.5); ry <= Math.ceil(cSpan * 0.5); ry++) {
+        for (let rx = -cSpan; rx <= cSpan; rx++) {
+          if (Math.abs(rx) + 2 * Math.abs(ry) <= cSpan) {
+            setPx(data, w, h, ccx + rx, rCenterY + ry, (rx + ry) % 2 === 0 ? litTop : litL);
+          }
+        }
+      }
+      return rCenterY;
+    };
+
+    // Rear stacked shipping containers (right side)
+    const cSpan = isNear ? 7 : 4;
+    const cH = isNear ? 6 : 3;
+    const stackX = cx + (isNear ? 4 : 2);
+    const stackBotY = baseBotY - slabH - (isNear ? 4 : 2);
+    drawMiniContainer(stackX, stackBotY, cSpan, cH, '#4f82ad', '#3b658a', '#2d506e', '#223d54');
+    const upperTopY = drawMiniContainer(stackX, stackBotY - cH, cSpan, cH, '#b85446', '#943e32', '#732e25', '#52201a');
+
+    // Foreground angled container (front-left)
+    const fgX = cx - (isNear ? 5 : 2);
+    const fgBotY = baseBotY - slabH - (isNear ? 1 : 0);
+    drawMiniContainer(fgX, fgBotY, isNear ? 6 : 3, isNear ? 5 : 3, '#4c7a5b', '#396146', '#2b4a35', '#1f3626');
+
+    // Compact dispatch kiosk (rear-left)
+    const kSpan = isNear ? 5 : 3;
+    const kH = isNear ? 6 : 3;
+    const kx = cx - (isNear ? 6 : 3);
+    const kBotY = baseBotY - slabH - (isNear ? 7 : 3);
+    drawIsoBlock(kx, kBotY, kSpan, kH, { isPenthouse: true });
+    if (isNear) {
+      const wCol = isLitTime ? '#f2cb72' : '#314759';
+      setPx(data, w, h, kx - 2, kBotY - 3, wCol);
+      setPx(data, w, h, kx - 3, kBotY - 3, wCol);
+      if (isLitTime) emitWindowGlow(kx - 2, kBotY - 3, '#ffbe5c', 150, 52);
+    }
+
+    // Steel yard floodlight mast on NW corner
+    const poleX = cx;
+    const poleTopY = upperTopY - (isNear ? 6 : 3);
+    for (let py = poleTopY; py <= stackBotY - 2; py++) {
+      setPx(data, w, h, poleX, py, py % 2 === 0 ? '#858f9e' : '#58606e');
+    }
+    setPx(data, w, h, poleX - 1, poleTopY, isLitTime ? '#fff2b8' : '#b4becb');
+    setPx(data, w, h, poleX + 1, poleTopY, isLitTime ? '#fff2b8' : '#b4becb');
+    if (isLitTime) {
+      emitWindowGlow(poleX, poleTopY, '#ffe9a6', 190, 74);
+    }
+    highestRoofY = poleTopY;
+    flagAnchorRoofY = upperTopY;
+  } else if (isCourthouse) {
+    // Monumental limestone civic courthouse with fluted front colonnade + stepped copper dome cupola
+    skipGenericWindows = true;
+    const basePlinthH = Math.max(isNear ? 12 : 6, Math.round(wallH * 0.54));
+    const mainRoofY = drawIsoBlock(cx, baseBotY, halfSpan, basePlinthH, { flatRoof: true });
+
+    // Front stone portico steps + 4 fluted limestone pillars on front-left facade
+    if (isNear) {
+      for (let d = 3; d <= halfSpan - 3; d++) {
+        const sx = cx - 1 - d;
+        const sy = baseBotY - Math.floor(d * 0.5);
+        setPx(data, w, h, sx, sy, '#918c7f');
+        setPx(data, w, h, sx, sy + 1, '#666157');
+        if (d % 4 === 0) {
+          for (let py = 1; py <= basePlinthH - 2; py++) {
+            setPx(data, w, h, sx, sy - py, '#dcd7c9');
+            setPx(data, w, h, sx + 1, sy - py, '#999487');
+          }
+        } else if (d % 4 === 2) {
+          const wCol = isLitTime ? '#f2cb72' : key.blackout ? '#12151c' : '#263645';
+          for (let py = 4; py <= Math.min(basePlinthH - 3, 7); py++) {
+            setPx(data, w, h, sx, sy - py, wCol);
+          }
+          if (isLitTime) emitWindowGlow(sx, sy - 5, '#ffbe5c', 135, 45);
+        }
+      }
+      // Side facade tall arched windows
+      for (let d = 3; d <= halfSpan - 3; d += 4) {
+        const sx = cx + d;
+        const sy = baseBotY - Math.floor(d * 0.5) - 5;
+        const wCol = isLitTime ? '#cc9e49' : '#18222d';
+        setPx(data, w, h, sx, sy, wCol);
+        setPx(data, w, h, sx, sy - 1, wCol);
+        if (isLitTime) emitWindowGlow(sx, sy, '#ffbe5c', 110, 36);
+      }
+    }
+
+    // Upper stone rotunda drum
+    const drumSpan = isNear ? 9 : 5;
+    const drumH = isNear ? 7 : 4;
+    const drumBotY = mainRoofY + Math.round(drumSpan * 0.5);
+    if (lightingAo) {
+      for (let dx = -drumSpan; dx <= drumSpan + s; dx++) {
+        setPx(data, w, h, cx + dx, drumBotY - Math.floor(Math.abs(dx) * 0.5) + 1, '#101521', 150);
+      }
+    }
+    const drumTopY = drawIsoBlock(cx, drumBotY, drumSpan, drumH, { isPenthouse: true });
+
+    // Oxidized copper hemispherical/stepped dome + lantern cupola + brass finial
+    const domeH = isNear ? 10 : 5;
+    const domeSpan = isNear ? 7 : 4;
+    for (let dy = 0; dy <= domeH; dy++) {
+      const t = dy / Math.max(1, domeH);
+      const rad = Math.max(1, Math.round(domeSpan * Math.cos(t * Math.PI * 0.48)));
+      const y = drumTopY + 1 - dy;
+      for (let dx = -rad; dx <= rad; dx++) {
+        const isRib = Math.abs(dx) % 3 === 0;
+        const col = dx < 0 ? (isRib ? '#5c8a7e' : '#4a7368') : (isRib ? '#29423b' : '#324f47');
+        setPx(data, w, h, cx + dx, y, col);
+      }
+    }
+    // Brass cupola spire
+    const finialBaseY = drumTopY + 1 - domeH;
+    setPx(data, w, h, cx, finialBaseY - 1, '#e8cf90');
+    setPx(data, w, h, cx, finialBaseY - 2, '#d1b572');
+    if (isLitTime) {
+      emitWindowGlow(cx, drumTopY - 2, '#ffe099', 120, 44);
+    }
+    highestRoofY = finialBaseY - 2;
+    flagAnchorRoofY = mainRoofY;
+  } else if (isBank) {
+    // Formal civic bank with limestone pilaster columns, arched vault windows, and illuminated rooftop skylight crown
+    skipGenericWindows = true;
+    const bankH = Math.max(isNear ? 16 : 8, wallH);
+    const roofY = drawIsoBlock(cx, baseBotY, halfSpan, bankH, { flatRoof: true });
+
+    // Heavy limestone pilasters & arched ground teller windows
+    const step = isNear ? 4 : 3;
+    for (let side = -1; side <= 1; side += 2) {
+      const isLeft = side < 0;
+      for (let d = 2; d <= halfSpan - 2; d++) {
+        const px = isLeft ? cx - 1 - d : cx + d;
+        const yBot = baseBotY - Math.floor(d * 0.5);
+        if (d % step === 0) {
+          // Fluted stone pilaster
+          for (let py = 2; py < bankH; py++) {
+            setPx(data, w, h, px, yBot - py, isLeft ? '#a8a293' : '#635f56');
+          }
+        } else if (d % step === 2) {
+          // Tall arched ground window & upper floor window
+          const gCol = isLitTime ? (isLeft ? '#f5d27a' : '#c99f49') : key.blackout ? '#12151d' : '#26394a';
+          for (let py = 3; py <= Math.min(bankH - 4, isNear ? 7 : 4); py++) {
+            setPx(data, w, h, px, yBot - py, gCol);
+          }
+          if (isLitTime) emitWindowGlow(px, yBot - 5, '#ffd473', 148, 48);
+          if (isNear && bankH >= 14) {
+            setPx(data, w, h, px, yBot - 10, gCol);
+            setPx(data, w, h, px, yBot - 11, gCol);
+            if (isLitTime) emitWindowGlow(px, yBot - 10, '#ffd473', 120, 38);
+          }
+        }
+      }
+    }
+
+    // Brass bank pediment strip + illuminated rooftop vault skylight
+    const vaultSpan = isNear ? 8 : 4;
+    const vaultH = isNear ? 4 : 2;
+    const vaultBotY = roofY + Math.round(vaultSpan * 0.5);
+    const vaultTopY = drawIsoBlock(cx, vaultBotY, vaultSpan, vaultH, { isPenthouse: true });
+    if (isNear) {
+      const skCol = isLitTime ? '#99d4f2' : '#4a6e85';
+      for (let rx = -4; rx <= 4; rx++) {
+        setPx(data, w, h, cx + rx, vaultTopY, skCol);
+        setPx(data, w, h, cx + rx, vaultTopY - 1, '#b5ac98');
+      }
+      if (isLitTime) emitWindowGlow(cx, vaultTopY, '#a6dcff', 135, 48);
+    }
+    highestRoofY = vaultTopY - (isNear ? 2 : 1);
+    flagAnchorRoofY = roofY;
+  } else if (isClinic) {
+    // Concrete medical clinic + cantilevered ambulance bay canopy + glowing rooftop crimson cross
+    const clinicH = Math.max(isNear ? 13 : 7, Math.round(wallH * 0.86));
+    const roofY = drawIsoBlock(cx, baseBotY, halfSpan, clinicH, { flatRoof: true, canopyAccent: '#4888b0' });
+    highestRoofY = roofY;
+    flagAnchorRoofY = roofY;
+
+    // Cantilevered emergency bay canopy protruding on front-left
+    if (isNear) {
+      for (let d = 3; d <= 11; d++) {
+        const ax = cx - 1 - d;
+        const ay = baseBotY - Math.floor(d * 0.5);
+        setPx(data, w, h, ax, ay - 5, d % 2 === 0 ? '#e3e8ef' : '#cfd6e0');
+        setPx(data, w, h, ax, ay - 6, '#4888b0');
+        // Emergency sliding glass doors under canopy
+        const eGlass = isLitTime ? '#a8ebff' : key.blackout ? '#12161d' : '#3a6278';
+        setPx(data, w, h, ax, ay - 2, eGlass);
+        setPx(data, w, h, ax, ay - 3, eGlass);
+        if (isLitTime && d % 2 === 1) {
+          emitWindowGlow(ax, ay - 2, '#99e4ff', 165, 58);
+        }
+      }
+      // Canopy support posts
+      setPx(data, w, h, cx - 4, baseBotY - 3, '#7a8391');
+      setPx(data, w, h, cx - 11, baseBotY - 7, '#7a8391');
+    }
+
+    // Raised crimson medical cross sign on rooftop
+    const crossCol = isLitTime ? '#ff6262' : '#d64545';
+    if (isNear) {
+      for (let k = -3; k <= 3; k++) {
+        setPx(data, w, h, cx + k, roofY - 1, crossCol);
+        setPx(data, w, h, cx + k, roofY, '#782222');
+      }
+      for (let k = -2; k <= 2; k++) {
+        setPx(data, w, h, cx, roofY - 1 + Math.round(k * 0.5), crossCol);
+      }
+      if (isLitTime) emitWindowGlow(cx, roofY - 1, '#ff5c5c', 175, 68);
+    } else {
+      setPx(data, w, h, cx, roofY, crossCol);
+      setPx(data, w, h, cx - 1, roofY, crossCol);
+      setPx(data, w, h, cx + 1, roofY, crossCol);
+      if (isLitTime) emitWindowGlow(cx, roofY, '#ff5c5c', 150, 48);
+    }
+    highestRoofY = roofY - (isNear ? 3 : 1);
   } else {
     // Standard extruded base volume (box, gable, warehouse, plaza, courtyard, tower, Art Deco, corner bodega)
     highestRoofY = drawIsoBlock(cx, baseBotY, halfSpan, wallH, {
@@ -1416,12 +1767,45 @@ export function getPixelBuildingSprite(key: PixelBuildingKey): PixelBuildingResu
     }
   }
 
-  // Mansion pool terrace hint
-  if (isNear && key.poi === 'mansion') {
-    for (let px = cx + 8; px <= cx + 15; px++) {
-      setPx(data, w, h, px, baseBotY - 2, '#3b8fb8');
-      setPx(data, w, h, px, baseBotY - 1, '#2c6f91');
+  // Suburban Estate Mansion: stepped second-story wing, twin brick chimneys & true 2:1 turquoise pool terrace
+  if (isMansion) {
+    // Stepped upper dormer/wing on rear-left
+    const wingSpan = isNear ? 8 : 4;
+    const wingH = isNear ? 5 : 3;
+    const wingCx = cx - (isNear ? 4 : 2);
+    const wingBotY = flagAnchorRoofY + Math.round(wingSpan * 0.45);
+    const wingTopY = drawIsoBlock(wingCx, wingBotY, wingSpan, wingH, { isPenthouse: true });
+    if (isNear) {
+      // Twin brick chimneys
+      for (const chOff of [-3, 6]) {
+        const chx = cx + chOff;
+        const chy = wingTopY - 2;
+        for (let zy = 0; zy <= 4; zy++) {
+          setPx(data, w, h, chx, chy + zy, '#753d34');
+          setPx(data, w, h, chx + 1, chy + zy, '#381e1a');
+        }
+      }
+      // 2:1 isometric turquoise swimming pool deck on front-right terrace
+      const poolCx = cx + 9;
+      const poolCy = baseBotY - 3;
+      for (let ry = -2; ry <= 2; ry++) {
+        for (let rx = -5; rx <= 5; rx++) {
+          const m = Math.abs(rx) + 2 * Math.abs(ry);
+          if (m > 6) continue;
+          const isCoping = m >= 5;
+          const waterCol = isLitTime
+            ? '#52d4f7'
+            : (rx + ry) % 2 === 0
+              ? '#43a9d1'
+              : '#348eb3';
+          setPx(data, w, h, poolCx + rx, poolCy + ry, isCoping ? '#d9d3c3' : waterCol);
+          if (!isCoping && isLitTime && (rx + ry) % 3 === 0) {
+            emitWindowGlow(poolCx + rx, poolCy + ry, '#6be0ff', 112, 40);
+          }
+        }
+      }
     }
+    highestRoofY = Math.min(highestRoofY, wingTopY - (isNear ? 2 : 1));
   }
 
   // 3) Modular Facade Windows & Storefronts
@@ -1583,6 +1967,134 @@ export function getPixelBuildingSprite(key: PixelBuildingKey): PixelBuildingResu
   };
 
   paintWallWindows(cx, baseBotY, halfSpan, wallH);
+
+  // 3b) Bespoke Commercial, Nightlife & Service POI Architectural Kits (neon signage, service bays, barber poles, pawn globes)
+  if (isDiner) {
+    // Brushed chrome lower fascia + rooftop glowing "DINER" neon marquee
+    if (isNear) {
+      for (let d = 2; d <= halfSpan - 2; d++) {
+        const fx = cx - 1 - d;
+        const fy = baseBotY - Math.floor(d * 0.5);
+        setPx(data, w, h, fx, fy - 1, d % 2 === 0 ? '#cad3de' : '#9aa5b5');
+      }
+      // Rooftop retro neon marquee board
+      const mY = flagAnchorRoofY - 1;
+      for (let dx = -5; dx <= 4; dx++) {
+        setPx(data, w, h, cx + dx, mY, '#2b242c');
+        setPx(data, w, h, cx + dx, mY - 1, '#3c323d');
+        const neonCol = isLitTime ? (dx % 2 === 0 ? '#ff6954' : '#ffe599') : '#b8685c';
+        setPx(data, w, h, cx + dx, mY - 2, neonCol);
+        if (isLitTime && dx % 2 === 0) emitWindowGlow(cx + dx, mY - 2, '#ff7354', 178, 66);
+      }
+      highestRoofY = Math.min(highestRoofY, mY - 3);
+    } else if (isLitTime) {
+      emitWindowGlow(cx, flagAnchorRoofY - 1, '#ff7354', 150, 48);
+    }
+  } else if (isBar || isLiquor) {
+    // Vibrant neon window trim + glowing corner blade/rooftop marquee
+    const neonCol = isBar ? '#d470ff' : '#ff5e96';
+    if (isNear) {
+      for (let zy = 2; zy <= 6; zy++) {
+        setPx(data, w, h, cx - 2, baseBotY - zy, isLitTime ? neonCol : '#7d498f');
+        if (isLitTime) emitWindowGlow(cx - 2, baseBotY - zy, neonCol, 170, 64);
+      }
+      // Rooftop neon bar sign
+      const sy = flagAnchorRoofY - 1;
+      for (let dx = -4; dx <= 2; dx++) {
+        setPx(data, w, h, cx + dx, sy, '#251e2b');
+        setPx(data, w, h, cx + dx, sy - 1, isLitTime ? neonCol : '#8f5299');
+        if (isLitTime) emitWindowGlow(cx + dx, sy - 1, neonCol, 180, 68);
+      }
+      highestRoofY = Math.min(highestRoofY, sy - 2);
+    } else if (isLitTime) {
+      emitWindowGlow(cx - 1, baseBotY - 3, neonCol, 155, 50);
+    }
+  } else if (isLaundromat) {
+    // Cyan glowing storefront + circular washer drum portholes + twin rooftop exhaust vents
+    if (isNear) {
+      for (let d = 3; d <= 10; d += 2) {
+        const wx = cx - 1 - d;
+        const wy = baseBotY - Math.floor(d * 0.5) - 2;
+        const drumCol = isLitTime ? '#8ceeff' : '#4a7f91';
+        setPx(data, w, h, wx, wy, drumCol);
+        setPx(data, w, h, wx, wy - 1, '#20313d');
+        if (isLitTime) emitWindowGlow(wx, wy, '#7ae8ff', 155, 54);
+      }
+      // Twin stainless rooftop dryer vents
+      for (const vx of [cx - 3, cx + 2]) {
+        setPx(data, w, h, vx, flagAnchorRoofY - 1, '#9ca6b5');
+        setPx(data, w, h, vx + 1, flagAnchorRoofY - 1, '#687180');
+        setPx(data, w, h, vx, flagAnchorRoofY - 2, '#c8d1de');
+      }
+    }
+  } else if (isAutoShop) {
+    // Twin corrugated garage bays + lit open bay at night + rooftop tire/service sign
+    if (isNear) {
+      for (const bayStart of [3, 9]) {
+        for (let d = bayStart; d <= bayStart + 4 && d <= halfSpan - 2; d++) {
+          const bx = cx - 1 - d;
+          const by = baseBotY - Math.floor(d * 0.5);
+          const isLitBay = bayStart === 3 && isLitTime;
+          for (let zy = 1; zy <= 4; zy++) {
+            const col = isLitBay && zy <= 2 ? '#f5cd73' : zy % 2 === 0 ? '#505866' : '#333842';
+            setPx(data, w, h, bx, by - zy, col);
+          }
+          if (isLitBay) emitWindowGlow(bx, by - 1, '#ffbe5c', 142, 48);
+        }
+      }
+      // Rooftop circular service sign
+      const sx = cx - 2;
+      const sy = flagAnchorRoofY - 2;
+      setPx(data, w, h, sx, sy, isLitTime ? '#ffd978' : '#c9993a');
+      setPx(data, w, h, sx + 1, sy, isLitTime ? '#ffd978' : '#c9993a');
+      setPx(data, w, h, sx, sy - 1, isLitTime ? '#ff844b' : '#a84f32');
+      setPx(data, w, h, sx + 1, sy - 1, isLitTime ? '#ff844b' : '#a84f32');
+      if (isLitTime) emitWindowGlow(sx, sy, '#ffc45e', 160, 56);
+    }
+  } else if (isPawn) {
+    // Three-gold-spheres pawn emblem on front corner spine + barred security glass
+    if (isNear) {
+      for (let d = 3; d <= 9; d += 2) {
+        const px = cx - 1 - d;
+        const py = baseBotY - Math.floor(d * 0.5) - 2;
+        setPx(data, w, h, px, py, '#2c323d');
+      }
+      // Classic 3 gold pawn spheres on corner bracket
+      setPx(data, w, h, cx - 1, baseBotY - 6, '#f2c952');
+      setPx(data, w, h, cx + 1, baseBotY - 6, '#d4a83b');
+      setPx(data, w, h, cx, baseBotY - 5, '#f2c952');
+      if (isLitTime) emitWindowGlow(cx, baseBotY - 6, '#ffcf5c', 150, 50);
+    }
+  } else if (isGym || isStudio) {
+    // Upper clerestory lit window band + rooftop acoustic dish / "ON AIR" beacon
+    if (isNear) {
+      const stripCol = isStudio ? (isLitTime ? '#a88cff' : '#4a3d75') : (isLitTime ? '#f2cb72' : '#4a5566');
+      for (let d = 3; d <= halfSpan - 3; d += 2) {
+        const wx = cx - 1 - d;
+        const wy = baseBotY - Math.floor(d * 0.5) - Math.max(6, wallH - 3);
+        setPx(data, w, h, wx, wy, stripCol);
+        if (isLitTime) emitWindowGlow(wx, wy, isStudio ? '#a682ff' : '#ffbe5c', 130, 42);
+      }
+      if (isStudio) {
+        // Rooftop recording beacon & acoustic dish
+        const bx = cx + 3;
+        const by = flagAnchorRoofY - 1;
+        setPx(data, w, h, bx, by, '#525866');
+        setPx(data, w, h, bx, by - 1, isLitTime ? '#ff4f64' : '#9c3643');
+        if (isLitTime) emitWindowGlow(bx, by - 1, '#ff4f64', 180, 66);
+      }
+    }
+  } else if (isBarber) {
+    // Classic red-white-blue rotating barber pole accent on front spine
+    if (isNear) {
+      const px = cx - 1;
+      for (let zy = 2; zy <= 6; zy++) {
+        const c = zy % 3 === 0 ? '#e34848' : zy % 3 === 1 ? '#f2f2ef' : '#3a78c4';
+        setPx(data, w, h, px, baseBotY - zy, c);
+      }
+      if (isLitTime) emitWindowGlow(px, baseBotY - 4, '#ffd9a8', 132, 42);
+    }
+  }
 
   // 4) Gang Turf Graffiti Tags & Alley Murals (never paints over whole wall!)
   if (key.hasGraffiti && key.gangPrimary) {

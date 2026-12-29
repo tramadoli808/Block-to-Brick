@@ -179,6 +179,28 @@ const RURAL_STRUCT_SPECS: Record<string, RuralStructSpec> = {
     buyable: true,
     isIndoor: true,
   },
+  env_power_substation: {
+    assetKey: 'env_power_substation',
+    label: 'Power Substation',
+    price: 0,
+    rent: 0,
+    height: 11,
+    heat: 6,
+    rep: 5,
+    buyable: false,
+    isIndoor: false,
+  },
+  env_pump_house: {
+    assetKey: 'env_pump_house',
+    label: 'Water Pump House',
+    price: 0,
+    rent: 0,
+    height: 9,
+    heat: 5,
+    rep: 5,
+    buyable: false,
+    isIndoor: true,
+  },
 };
 
 function hash2d(seed: number, x: number, y: number): number {
@@ -243,15 +265,15 @@ export function pickCityBiome(
 function getBiomeRuralPool(biome: CityBiome): string[] {
   switch (biome) {
     case 'desert':
-      return ['env_desert_outpost', 'env_motel_strip', 'env_trailer_park', 'env_scrap_yard', 'env_desert_solar', 'env_water_tower'];
+      return ['env_desert_outpost', 'env_motel_strip', 'env_trailer_park', 'env_scrap_yard', 'env_desert_solar', 'env_water_tower', 'env_power_substation'];
     case 'forest':
-      return ['env_forest_cabin', 'env_logging_yard', 'env_barn_silo', 'env_water_tower', 'env_trailer_park'];
+      return ['env_forest_cabin', 'env_logging_yard', 'env_barn_silo', 'env_water_tower', 'env_pump_house', 'env_trailer_park'];
     case 'coastal':
-      return ['env_bait_shack', 'env_motel_strip', 'env_trailer_park', 'env_water_tower', 'env_scrap_yard'];
+      return ['env_bait_shack', 'env_motel_strip', 'env_trailer_park', 'env_water_tower', 'env_pump_house', 'env_scrap_yard'];
     case 'mixed':
-      return ['env_barn_silo', 'env_desert_outpost', 'env_forest_cabin', 'env_trailer_park', 'env_scrap_yard', 'env_motel_strip'];
+      return ['env_barn_silo', 'env_desert_outpost', 'env_forest_cabin', 'env_trailer_park', 'env_scrap_yard', 'env_motel_strip', 'env_power_substation', 'env_pump_house'];
     default:
-      return ['env_barn_silo', 'env_trailer_park', 'env_scrap_yard', 'env_water_tower', 'env_motel_strip'];
+      return ['env_barn_silo', 'env_trailer_park', 'env_scrap_yard', 'env_water_tower', 'env_motel_strip', 'env_power_substation', 'env_pump_house'];
   }
 }
 
@@ -276,7 +298,26 @@ function applyRuralStructure(tile: Tile, key: string): void {
   tile.rep = spec.rep;
   tile.footTraffic = spec.buyable ? 22 : 10;
   tile.visibility = 56;
-  tile.propKeys = undefined;
+  const ruralProps: string[] = [];
+  const pRoll = (tile.col * 17 + tile.row * 31) & 7;
+  if (key === 'env_barn_silo') {
+    ruralProps.push('prop_fence_wood');
+    if (pRoll < 4) ruralProps.push('prop_hay_bale');
+  } else if (key === 'env_trailer_park') {
+    ruralProps.push('prop_propane_tank');
+    if (pRoll % 2 === 0) ruralProps.push('prop_utility_pole');
+  } else if (key === 'env_scrap_yard') {
+    ruralProps.push('prop_fence_chain', 'prop_rusted_wreck');
+  } else if (key === 'env_motel_strip') {
+    if (pRoll < 5) ruralProps.push('prop_utility_pole');
+  } else if (key === 'env_power_substation' || key === 'env_pump_house' || key === 'env_water_tower') {
+    ruralProps.push('prop_fence_chain');
+    if (pRoll % 2 === 0) ruralProps.push('prop_utility_pole');
+  } else if (key === 'env_desert_outpost') {
+    ruralProps.push('prop_propane_tank');
+    if (pRoll < 4) ruralProps.push('prop_roadside_sign');
+  }
+  tile.propKeys = ruralProps.length > 0 ? ruralProps : undefined;
 }
 
 function applyOpenTerrainTile(
@@ -315,10 +356,12 @@ function applyOpenTerrainTile(
       tile.assetKey = 'env_desert_solar';
       tile.label = 'Solar Relay Array';
       tile.height = 5;
+      tile.propKeys = ['prop_fence_chain'];
     } else {
       tile.assetKey = 'env_desert_sand';
       tile.label = 'Desert Sand Flats';
       tile.height = 2;
+      if (hVal > 0.72 && hVal < 0.80) tile.propKeys = ['prop_roadside_sign'];
     }
   } else if (zone === 'woods') {
     if (nVal > 0.79) {
@@ -349,10 +392,14 @@ function applyOpenTerrainTile(
       tile.assetKey = 'env_dirt_track';
       tile.label = 'Backcountry Dirt Strip';
       tile.height = 2;
+      if (hVal > 0.88) tile.propKeys = ['prop_roadside_sign'];
+      else if (hVal > 0.84) tile.propKeys = ['prop_fence_wood'];
     } else {
       tile.assetKey = 'env_meadow_field';
       tile.label = 'Open Pasture';
       tile.height = 2;
+      if (hVal > 0.62 && hVal < 0.70) tile.propKeys = ['prop_hay_bale'];
+      else if (hVal < 0.14) tile.propKeys = ['prop_fence_wood'];
     }
   }
 }

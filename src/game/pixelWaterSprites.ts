@@ -32,13 +32,26 @@ export interface PixelWaterSpriteKey {
 export interface PixelDockSpriteKey {
   variant: number;
   lod?: PixelRoadLod;
+  isCargoPier?: boolean;
+  timeOfDay?: 'day' | 'dusk' | 'night';
+  blackout?: boolean;
 }
 
+export interface PixelDockResult {
+  canvas: HTMLCanvasElement;
+  emissiveCanvas?: HTMLCanvasElement;
+  baseH: number;
+  topPad: number;
+  totalH: number;
+}
+
+export const PIXEL_DOCK_NEAR_TOP_PAD = 12;
+export const PIXEL_DOCK_FAR_TOP_PAD = 6;
 export const PIXEL_DOCK_NEAR_EXTRA_H = 6;
 export const PIXEL_DOCK_FAR_EXTRA_H = 3;
 
 const waterCache = new Map<string, HTMLCanvasElement>();
-const dockCache = new Map<string, HTMLCanvasElement>();
+const dockCache = new Map<string, PixelDockResult>();
 
 function hash2(a: number, b: number, c: number): number {
   let h = (a * 374761393 + b * 668265263 + c * 2147483647) | 0;
@@ -59,13 +72,38 @@ function parseHex(hex: string): [number, number, number] {
 }
 
 function setPx(data: Uint8ClampedArray, w: number, h: number, x: number, y: number, hex: string, alpha = 255): void {
-  if (x < 0 || y < 0 || x >= w || y >= h) return;
+  const ix = Math.round(x);
+  const iy = Math.round(y);
+  if (ix < 0 || iy < 0 || ix >= w || iy >= h) return;
   const [r, g, b] = parseHex(hex);
-  const idx = (y * w + x) * 4;
+  const idx = (iy * w + ix) * 4;
   data[idx] = r;
   data[idx + 1] = g;
   data[idx + 2] = b;
   data[idx + 3] = alpha;
+}
+
+function addEmissivePx(
+  data: Uint8ClampedArray,
+  w: number,
+  h: number,
+  x: number,
+  y: number,
+  hex: string,
+  alpha: number
+): void {
+  const ix = Math.round(x);
+  const iy = Math.round(y);
+  if (ix < 0 || iy < 0 || ix >= w || iy >= h || alpha <= 0) return;
+  const [r, g, b] = parseHex(hex);
+  const idx = (iy * w + ix) * 4;
+  const a = Math.min(255, Math.round(alpha));
+  if (a > data[idx + 3]) {
+    data[idx] = r;
+    data[idx + 1] = g;
+    data[idx + 2] = b;
+    data[idx + 3] = a;
+  }
 }
 
 interface WaterPalette {
@@ -246,27 +284,39 @@ export function getPixelWaterSprite(key: PixelWaterSpriteKey): HTMLCanvasElement
 }
 
 /**
- * Generates (or returns cached) crisp pixel-art wooden pier / dock tile.
+ * Generates (or returns cached) crisp pixel-art wooden pier / cargo dock tile.
  */
-export function getPixelDockSprite(key: PixelDockSpriteKey): HTMLCanvasElement {
-  const { variant, lod = 'near' } = key;
+export function getPixelDockSprite(key: PixelDockSpriteKey): PixelDockResult {
+  const {
+    variant,
+    lod = 'near',
+    isCargoPier = false,
+    timeOfDay = 'day',
+    blackout = false,
+  } = key;
   const v = variant & 3;
-  const cacheId = `${lod}:dock:${v}`;
+  const isLit = !blackout && (timeOfDay === 'dusk' || timeOfDay === 'night');
+  const cacheId = `${lod}:dock:${v}:${isCargoPier ? 1 : 0}:${timeOfDay}:${blackout ? 1 : 0}`;
   const existing = dockCache.get(cacheId);
   if (existing) return existing;
 
   const isNear = lod === 'near';
   const w = isNear ? PIXEL_ROAD_NEAR_W : PIXEL_ROAD_FAR_W;
   const baseH = isNear ? PIXEL_ROAD_NEAR_H : PIXEL_ROAD_FAR_H;
+  const topPad = isNear ? PIXEL_DOCK_NEAR_TOP_PAD : PIXEL_DOCK_FAR_TOP_PAD;
   const extraH = isNear ? PIXEL_DOCK_NEAR_EXTRA_H : PIXEL_DOCK_FAR_EXTRA_H;
-  const h = baseH + extraH;
+  const h = topPad + baseH + extraH;
 
   const canvas = makeCanvas(w, h);
   const ctx = canvas.getContext('2d');
-  if (!ctx) return canvas;
+  if (!ctx) return { canvas, baseH, topPad, totalH: h };
 
   const img = ctx.createImageData(w, h);
   const data = img.data;
+  const emCanvas = isLit ? makeCanvas(w, h) : undefined;
+  const emCtx = emCanvas ? emCanvas.getContext('2d') : null;
+  const emImg = emCtx ? emCtx.createImageData(w, h) : null;
+  const emData = emImg ? emImg.data : null;
 
   const scale = isNear ? 2 : 1;
   const maxSpan = w;
@@ -285,36 +335,30 @@ export function getPixelDockSprite(key: PixelDockSpriteKey): HTMLCanvasElement {
 
       if (adu > deckSpan || adv > deckSpan) continue;
 
+      const outY = topPad + py;
       const hval = hash2(px, py, v * 17 + (isNear ? 9 : 3));
       const onRim = adu >= deckSpan - 2 * scale || adv >= deckSpan - 2 * scale;
       if (onRim) {
         const lit = du < 0 || dv < 0;
-        setPx(data, w, h, px, py, lit ? '#694f39' : '#3a2b1e');
+        setPx(data, w, h, px, outY, lit ? '#785b42' : '#36281c');
       } else {
-        // Timber planks along dv
+        // Timber planks along dv with subtle weathering & salt bleach
         const plankPeriod = 4 * scale;
         const seam = ((dv + maxSpan) % plankPeriod) < scale;
         if (seam) {
-          setPx(data, w, h, px, py, '#2a1f16');
+          setPx(data, w, h, px, outY, '#261b13');
         } else {
           const plankIdx = Math.floor((dv + maxSpan) / plankPeriod);
-          const col = ((plankIdx + hval) & 3) === 0 ? '#4d3929' : '#58422f';
-          setPx(data, w, h, px, py, col);
+          const col =
+            ((plankIdx + hval) & 7) === 0
+              ? '#664d38'
+              : ((plankIdx + hval) & 3) === 0
+                ? '#4a3626'
+                : '#57412e';
+          setPx(data, w, h, px, outY, col);
         }
       }
     }
-  }
-
-  // Mooring bollards on NW/NE deck corners (near LOD)
-  if (isNear) {
-    const drawPost = (ox: number, oy: number) => {
-      setPx(data, w, h, ox, oy, '#c8963e');
-      setPx(data, w, h, ox + 1, oy, '#9e742c');
-      setPx(data, w, h, ox, oy + 1, '#3b2b1e');
-      setPx(data, w, h, ox + 1, oy + 1, '#291e14');
-    };
-    drawPost(16, 13);
-    drawPost(46, 13);
   }
 
   // Front wooden deck skirt & timber pilings dropping into water
@@ -323,19 +367,128 @@ export function getPixelDockSprite(key: PixelDockSpriteKey): HTMLCanvasElement {
   const pilingStep = isNear ? 10 : 5;
   for (let px = Math.round(w * 0.16); px < Math.round(w * 0.84); px++) {
     const nx = (px + 0.5 - halfW) / halfW;
-    const rimY = Math.round(halfH + (0.68 - Math.abs(nx)) * halfH);
+    const rimY = topPad + Math.round(halfH + (0.68 - Math.abs(nx)) * halfH);
     for (let d = 1; d <= extraH; d++) {
       const by = rimY + d;
       if (by >= h || by < 0) continue;
       if (d <= Math.ceil(extraH * 0.45)) {
-        setPx(data, w, h, px, by, px < halfW ? '#3d2d20' : '#2c2016');
+        setPx(data, w, h, px, by, px < halfW ? '#413022' : '#2a1e15');
       } else if (px % pilingStep <= 1) {
-        setPx(data, w, h, px, by, '#211810');
+        const isWaterline = d === extraH;
+        setPx(data, w, h, px, by, isWaterline ? '#162936' : px < halfW ? '#291e14' : '#1c140d');
       }
     }
   }
 
+  // Mooring bollards + coiled rope + pier lantern post
+  if (isNear) {
+    const drawPost = (ox: number, oy: number) => {
+      const y = topPad + oy;
+      setPx(data, w, h, ox, y, '#c8963e');
+      setPx(data, w, h, ox + 1, y, '#997028');
+      setPx(data, w, h, ox, y + 1, '#3b2b1e');
+      setPx(data, w, h, ox + 1, y + 1, '#291e14');
+    };
+    drawPost(16, 13);
+    drawPost(46, 13);
+    // Coiled hemp mooring rope on lower front lip
+    setPx(data, w, h, 24, topPad + 19, '#9e8254');
+    setPx(data, w, h, 25, topPad + 19, '#b59765');
+    setPx(data, w, h, 24, topPad + 20, '#78603c');
+    setPx(data, w, h, 25, topPad + 20, '#8f7449');
+
+    // Timber pier lantern post on NW edge
+    const lx = 22;
+    const ly = topPad + 11;
+    for (let k = 0; k < 6; k++) {
+      setPx(data, w, h, lx, ly - k, k === 5 ? '#4e5563' : '#3a2b1e');
+    }
+    setPx(data, w, h, lx + 1, ly - 5, '#4e5563');
+    const bulbCol = isLit ? '#ffe18c' : blackout ? '#1f232b' : '#8aa2b5';
+    setPx(data, w, h, lx + 1, ly - 4, bulbCol);
+    if (emData && isLit) {
+      const ca = timeOfDay === 'night' ? 195 : 135;
+      const ha = timeOfDay === 'night' ? 85 : 52;
+      addEmissivePx(emData, w, h, lx + 1, ly - 4, '#ffd275', ca);
+      addEmissivePx(emData, w, h, lx, ly - 4, '#ffd275', ha);
+      addEmissivePx(emData, w, h, lx + 2, ly - 4, '#ffd275', ha);
+      addEmissivePx(emData, w, h, lx + 1, ly - 5, '#ffd275', ha * 0.8);
+      addEmissivePx(emData, w, h, lx + 1, ly - 3, '#ffd275', ha);
+      addEmissivePx(emData, w, h, lx + 1, ly, '#ffbe5c', ha * 0.55);
+    }
+  } else {
+    setPx(data, w, h, 11, topPad + 5, isLit ? '#ffe18c' : '#3a2b1e');
+    if (emData && isLit) {
+      addEmissivePx(emData, w, h, 11, topPad + 5, '#ffd275', 165);
+    }
+  }
+
+  // Cargo pier details: stacked isometric wooden shipping crates + steel loading hoist arm
+  if (isCargoPier) {
+    if (isNear) {
+      // Isometric wooden cargo crate cluster on NE rear quadrant
+      const drawCrate = (cx: number, by: number, rad: number, ch: number, litTop: string, litL: string, shadeR: string) => {
+        for (let dx = -rad; dx <= rad; dx++) {
+          const rise = Math.round((rad - Math.abs(dx)) * 0.5);
+          for (let z = 0; z < ch; z++) {
+            const col = dx < 0 ? litL : shadeR;
+            setPx(data, w, h, cx + dx, by - rise - z, col);
+          }
+          // Top face diamond
+          for (let dy = -rise; dy <= rise; dy++) {
+            if (Math.abs(dx) + 2 * Math.abs(dy) <= rad) {
+              setPx(data, w, h, cx + dx, by - ch - Math.round(rad * 0.5) + dy, litTop);
+            }
+          }
+        }
+        // Dark contact AO line beneath crate
+        for (let dx = -rad; dx <= rad + 1; dx++) {
+          const rise = Math.round((rad - Math.abs(dx)) * 0.5);
+          setPx(data, w, h, cx + dx, by - rise + 1, '#1c150f');
+        }
+      };
+      drawCrate(37, topPad + 14, 4, 4, '#b58d59', '#8a693e', '#594124');
+      drawCrate(30, topPad + 17, 3, 3, '#638096', '#465d70', '#2d3d4a');
+      drawCrate(37, topPad + 10, 3, 3, '#c79f67', '#997546', '#63492a');
+
+      // Steel loading davit / hoist post on SE corner
+      const hx = 41;
+      const hy = topPad + 18;
+      for (let z = 0; z <= 10; z++) {
+        setPx(data, w, h, hx, hy - z, z % 2 === 0 ? '#6e7785' : '#535b66');
+        setPx(data, w, h, hx + 1, hy - z, '#373d47');
+      }
+      // Boom arm reaching left over crate
+      for (let k = 1; k <= 5; k++) {
+        setPx(data, w, h, hx - k, hy - 10 + Math.floor(k * 0.4), '#808999');
+      }
+      setPx(data, w, h, hx - 5, hy - 7, '#cfa14e'); // pulley hook
+      setPx(data, w, h, hx - 5, hy - 6, '#3b404a'); // hoist cable
+    } else {
+      // Far LOD compact cargo stack + crane mast
+      for (let dx = -2; dx <= 2; dx++) {
+        setPx(data, w, h, 19 + dx, topPad + 6, dx < 0 ? '#8a693e' : '#594124');
+        setPx(data, w, h, 19 + dx, topPad + 5, '#b58d59');
+      }
+      for (let z = 0; z <= 5; z++) {
+        setPx(data, w, h, 21, topPad + 8 - z, '#6e7785');
+      }
+      setPx(data, w, h, 20, topPad + 3, '#808999');
+      setPx(data, w, h, 19, topPad + 4, '#cfa14e');
+    }
+  }
+
   ctx.putImageData(img, 0, 0);
-  dockCache.set(cacheId, canvas);
-  return canvas;
+  if (emCtx && emImg && emCanvas) {
+    emCtx.putImageData(emImg, 0, 0);
+  }
+  const result: PixelDockResult = {
+    canvas,
+    emissiveCanvas: emCanvas,
+    baseH,
+    topPad,
+    totalH: h,
+  };
+  dockCache.set(cacheId, result);
+  return result;
 }
