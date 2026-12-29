@@ -28,6 +28,7 @@ import {
   Skull,
   Sparkles,
   Swords,
+  Trophy,
   User,
   UserPlus,
   Users,
@@ -35,6 +36,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { AchievementToastStack, type AchievementToastItem } from './components/AchievementToastStack';
 import { ArmorySubTab, AssetsSubTab } from './components/ArmoryAssetsSubTabs';
 import { CityTabPanel } from './components/CityTabPanel';
 import { CityRagModal } from './components/CityRagModal';
@@ -52,6 +54,9 @@ import { RadioMiniBar } from './components/RadioMiniBar';
 import { SelfGangTab } from './components/SelfGangTab';
 import { SelfLifeTab } from './components/SelfLifeTab';
 import { SettingsModal, type SettingsModalTab } from './components/SettingsModal';
+import { SplashScreen } from './components/SplashScreen';
+import { SpotlightTutorial } from './components/SpotlightTutorial';
+import { TrophyDrawer } from './components/TrophyDrawer';
 import { TypewriterText } from './components/TypewriterText';
 import { ambientAudio } from './game/ambientAudio';
 import { playSfx } from './game/audio';
@@ -191,6 +196,17 @@ import {
   launchRegionalBorderRaid,
   reinforceSatelliteGang,
   triggerManualCrisis,
+  ACHIEVEMENT_CATALOG,
+  applyLifetimePerksToPlayer,
+  evaluateAchievements,
+  getEffectivePropertyPrice,
+  getMealActionCost,
+  loadLifetimeProfile,
+  saveLifetimeProfile,
+  syncStatsFromStateTransition,
+  type AchievementCategory,
+  type AchievementDefinition,
+  type LifetimeProfile,
 } from './game/engine';
 import { logAssetManifestToConsole } from './game/assetRegistry';
 import type { LifeActivityId, PodInmateActionId, PrisonActionId } from './game/engine';
@@ -386,7 +402,16 @@ const Meter: React.FC<{
 };
 
 export default function App() {
+  const [showSplash, setShowSplash] = useState<boolean>(true);
+  const [splashClosing, setSplashClosing] = useState<boolean>(false);
   const [state, setState] = useState<GameState>(() => loadSavedGame());
+  const [hasSavedRun, setHasSavedRun] = useState<boolean>(() => {
+    try {
+      return Boolean(localStorage.getItem(STORAGE_KEY)) && Boolean(state.player.hasStarted);
+    } catch {
+      return false;
+    }
+  });
 
   // Setup draft customization state
   const [setupCityName, setSetupCityName] = useState(() => state.city.name);
@@ -451,10 +476,19 @@ export default function App() {
   const [studioFeature, setStudioFeature] = useState<boolean>(false);
   const [studioDissGangId, setStudioDissGangId] = useState<string>('');
 
+  const [lifetimeProfile, setLifetimeProfile] = useState<LifetimeProfile>(() => loadLifetimeProfile());
+  const [trophyDrawerOpen, setTrophyDrawerOpen] = useState(false);
+  const [trophyCategory, setTrophyCategory] = useState<AchievementCategory | 'all'>('all');
+  const [unseenAchievements, setUnseenAchievements] = useState(0);
+  const [achievementToasts, setAchievementToasts] = useState<AchievementToastItem[]>([]);
+  const [tutorialOpen, setTutorialOpen] = useState(false);
+  const [tutorialStepIndex, setTutorialStepIndex] = useState(0);
+
   const transitTimerRef = useRef<number | null>(null);
   const regionFadeTimersRef = useRef<number[]>([]);
   const saveTimerRef = useRef<number | null>(null);
   const saveDirtyRef = useRef<boolean>(false);
+  const prevStateForAchRef = useRef<GameState | null>(null);
   const stateRef = useRef<GameState>(state);
   stateRef.current = state;
 
@@ -475,17 +509,22 @@ export default function App() {
 
   // Debounced auto-save to avoid synchronous JSON serialization stalls on every mobile tap
   useEffect(() => {
+    if (showSplash) return;
     saveDirtyRef.current = true;
     if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
     saveTimerRef.current = window.setTimeout(() => {
       flushAutoSave(stateRef.current);
     }, 450);
-  }, [state, flushAutoSave]);
+  }, [state, showSplash, flushAutoSave]);
+
+  const showSplashRef = useRef<boolean>(showSplash);
+  showSplashRef.current = showSplash;
+  const wipeNewCityRef = useRef<() => void>(() => {});
 
   // Always flush pending save when app backgrounds, page hides, or component unmounts
   useEffect(() => {
     const flushIfDirty = () => {
-      if (saveDirtyRef.current) flushAutoSave(stateRef.current);
+      if (saveDirtyRef.current && !showSplashRef.current) flushAutoSave(stateRef.current);
     };
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') flushIfDirty();
@@ -500,6 +539,48 @@ export default function App() {
       flushIfDirty();
     };
   }, [flushAutoSave]);
+
+  // Sync lifetime stats & evaluate achievements on gameplay state transitions
+  useEffect(() => {
+    if (showSplash) return;
+    const prev = prevStateForAchRef.current;
+    prevStateForAchRef.current = state;
+    if (!state.player.hasStarted) return;
+
+    setLifetimeProfile((currProfile) => {
+      const synced = syncStatsFromStateTransition(prev, state, currProfile);
+      const { profile: nextProfile, newlyUnlocked } = evaluateAchievements(state, synced);
+      const changed = nextProfile !== synced || synced !== currProfile;
+      if (changed) saveLifetimeProfile(nextProfile);
+
+      if (newlyUnlocked.length > 0) {
+        setUnseenAchievements((c) => c + newlyUnlocked.length);
+        setAchievementToasts((prevToasts) => [
+          ...prevToasts,
+          ...newlyUnlocked.map((achievement) => ({
+            instanceId: uid('ach_toast'),
+            achievement,
+          })),
+        ]);
+        playSfx('milestone', stateRef.current.settings.muted);
+      }
+      return changed ? nextProfile : currProfile;
+    });
+  }, [state, showSplash]);
+
+  // Auto-open spotlight tutorial on first run once player steps into the city
+  useEffect(() => {
+    if (
+      !showSplash &&
+      state.player.hasStarted &&
+      !state.player.dead &&
+      lifetimeProfile.tutorialStatus === 'pending' &&
+      !tutorialOpen
+    ) {
+      setTutorialStepIndex(0);
+      setTutorialOpen(true);
+    }
+  }, [showSplash, state.player.hasStarted, state.player.dead, lifetimeProfile.tutorialStatus, tutorialOpen]);
 
   // Dismiss toast after brief delay
   useEffect(() => {
@@ -685,15 +766,8 @@ export default function App() {
     const safeHair: HairStyle = validHairs.includes(cfg.hairStyle) ? cfg.hairStyle : validHairs[0];
     const safeFacial: FacialHair = cfg.gender === 'man' ? cfg.facialHair : 'none';
 
-    playSfx('milestone', state.settings.muted);
-    setState(() => ({
-      ...cfg.baseState,
-      timeline_year: cfg.cleanYear,
-      city: { ...cfg.baseState.city, name: cfg.cleanCity },
-      gangs: cfg.gangs,
-      npcs,
-      newsWire: cfg.baseState.newsWire.map((n) => ({ ...n, year: cfg.cleanYear })),
-      player: {
+    const perkedPlayer = applyLifetimePerksToPlayer(
+      {
         ...cfg.baseState.player,
         name: cfg.cleanName,
         nickname: undefined,
@@ -728,6 +802,7 @@ export default function App() {
         bank: originDef.bank,
         peakCash: originDef.cash + originDef.bank,
         hp: originDef.hp,
+        maxHp: 100,
         clout: originDef.clout + (startGang ? 14 : 0),
         heat: startGang ? 16 : 6,
         stress: originDef.stress,
@@ -738,6 +813,18 @@ export default function App() {
         hasStarted: true,
         dead: false,
       },
+      lifetimeProfile
+    );
+
+    playSfx('milestone', state.settings.muted);
+    setState(() => ({
+      ...cfg.baseState,
+      timeline_year: cfg.cleanYear,
+      city: { ...cfg.baseState.city, name: cfg.cleanCity },
+      gangs: cfg.gangs,
+      npcs,
+      newsWire: cfg.baseState.newsWire.map((n) => ({ ...n, year: cfg.cleanYear })),
+      player: perkedPlayer,
       pendingEncounter: null,
       feed: [
         {
@@ -1134,8 +1221,9 @@ export default function App() {
     if (state.prison) return setToast('Locked in county.');
     const totalFunds = state.player.cash + state.player.bank;
     if (tile.owner === 'player' || tile.price <= 0 || tile.isRoad || tile.isWater || !tile.isWalkable) return;
-    if (totalFunds < tile.price) {
-      setToast(`Need $${tile.price - totalFunds} more total funds.`);
+    const { finalPrice } = getEffectivePropertyPrice(tile.price, state.player.nextPropDiscountPct ?? 0);
+    if (totalFunds < finalPrice) {
+      setToast(`Need $${finalPrice - totalFunds} more total funds.`);
       return;
     }
     playSfx('coin', state.settings.muted);
@@ -1744,6 +1832,73 @@ export default function App() {
     }));
   };
 
+  const handleCompleteTutorial = useCallback(() => {
+    setTutorialOpen(false);
+    setActiveTab('map');
+    setLifetimeProfile((curr) => {
+      const updated: LifetimeProfile = { ...curr, tutorialStatus: 'completed' };
+      const { profile: evaluated, newlyUnlocked } = evaluateAchievements(stateRef.current, updated);
+      saveLifetimeProfile(evaluated);
+      if (newlyUnlocked.length > 0) {
+        setUnseenAchievements((c) => c + newlyUnlocked.length);
+        setAchievementToasts((prevToasts) => [
+          ...prevToasts,
+          ...newlyUnlocked.map((achievement) => ({
+            instanceId: uid('ach_toast'),
+            achievement,
+          })),
+        ]);
+        playSfx('milestone', stateRef.current.settings.muted);
+      } else {
+        playSfx('click', stateRef.current.settings.muted);
+      }
+      return evaluated;
+    });
+  }, []);
+
+  const handleSkipTutorial = useCallback(() => {
+    setTutorialOpen(false);
+    setLifetimeProfile((curr) => {
+      const next: LifetimeProfile = {
+        ...curr,
+        tutorialStatus: curr.tutorialStatus === 'completed' ? 'completed' : 'skipped',
+      };
+      saveLifetimeProfile(next);
+      return next;
+    });
+    playSfx('click', stateRef.current.settings.muted);
+  }, []);
+
+  const handleReplayTutorial = useCallback(() => {
+    setTrophyDrawerOpen(false);
+    setSettingsOpen(false);
+    setActiveTab('map');
+    setTutorialStepIndex(0);
+    setTutorialOpen(true);
+    playSfx('click', stateRef.current.settings.muted);
+  }, []);
+
+  const handleTogglePerks = useCallback((enabled: boolean) => {
+    setLifetimeProfile((curr) => {
+      const next: LifetimeProfile = { ...curr, perksEnabled: enabled };
+      saveLifetimeProfile(next);
+      return next;
+    });
+    setToast(enabled ? 'Lifetime run perks active on future runs.' : 'Lifetime run perks paused.');
+    playSfx('click', stateRef.current.settings.muted);
+  }, []);
+
+  const handleDismissAchievementToast = useCallback((instanceId: string) => {
+    setAchievementToasts((prev) => prev.filter((t) => t.instanceId !== instanceId));
+  }, []);
+
+  const handleOpenTrophyFromToast = useCallback((ach: AchievementDefinition) => {
+    setTrophyCategory(ach.category);
+    setTrophyDrawerOpen(true);
+    setUnseenAchievements(0);
+    playSfx('click', stateRef.current.settings.muted);
+  }, []);
+
   const currentRadioSettings = useMemo(
     () => ({ ...DEFAULT_RADIO_SETTINGS, ...(state.settings.radio ?? {}) }),
     [state.settings.radio]
@@ -2023,6 +2178,77 @@ export default function App() {
       playSfx('click', state.settings.muted);
     }
   };
+
+  wipeNewCityRef.current = handleWipeNewCity;
+
+  const handleSplashContinue = () => {
+    if (splashClosing) return;
+    playSfx('click', stateRef.current.settings.muted);
+    setHasSavedRun(true);
+    setSplashClosing(true);
+    window.setTimeout(() => {
+      setShowSplash(false);
+      setSplashClosing(false);
+    }, 180);
+  };
+
+  const handleSplashNewRun = () => {
+    if (splashClosing) return;
+    playSfx('click', stateRef.current.settings.muted);
+    setHasSavedRun(false);
+    setSplashClosing(true);
+    window.setTimeout(() => {
+      wipeNewCityRef.current();
+      setShowSplash(false);
+      setSplashClosing(false);
+    }, 180);
+  };
+
+  /* ---------------- SPLASH SCREEN ---------------- */
+
+  if (showSplash) {
+    return (
+      <div
+        className="h-[100dvh] w-screen bg-[#0a0a0c] transition-opacity duration-200 ease-out"
+        style={{ opacity: splashClosing ? 0 : 1 }}
+      >
+        <SplashScreen
+          hasSavedRun={hasSavedRun}
+          onContinue={handleSplashContinue}
+          onNewRun={handleSplashNewRun}
+        >
+          <IsoCityCanvas
+            tiles={state.tiles}
+            districts={state.districts}
+            roads={state.roads}
+            gangs={state.gangs}
+            player={state.player}
+            memorials={state.memorials}
+            selectedTileId={null}
+            pendingAmbush={null}
+            settings={state.settings}
+            timeOfDay={state.city.timeOfDay}
+            policeSweepActive={state.city.policeSweepActive}
+            crisisKind={state.city.activeCrisis?.kind ?? null}
+            chaosScore={getChaosScore(state)}
+            showTerritories={false}
+            onToggleTerritories={() => {}}
+            focusRequest={null}
+            citySeed={state.city.seed}
+            cityBiome={state.city.biome}
+            railLine={state.city.railLine ?? null}
+            trainTriggerNonce={0}
+            monthlyLeads={[]}
+            onSelectTile={() => {}}
+            regionEnabled={regionEnabled}
+            region={state.region}
+            regionExits={[]}
+            showcaseMode
+          />
+        </SplashScreen>
+      </div>
+    );
+  }
 
   /* ---------------- SETUP SCREEN ---------------- */
 
@@ -2977,7 +3203,7 @@ export default function App() {
                   onClick={() => handleBuyProperty(selectedTile)}
                   className="h-9 border border-[#2e8b57] bg-[#14251c] px-2 text-[11px] font-medium text-[#d8d4c8] hover:bg-[#1b3326] tabular-nums"
                 >
-                  Buy ${selectedTile.price}
+                  Buy ${getEffectivePropertyPrice(selectedTile.price, state.player.nextPropDiscountPct ?? 0).finalPrice}
                 </button>
               ) : isOwned && prop && prop.upgradeLevel < 3 ? (
                 <button
@@ -3557,7 +3783,7 @@ export default function App() {
                   <Utensils className="h-3.5 w-3.5" />
                   {getTurnActionCount(state, 'body:quick_meal') >= 2
                     ? 'Diner Plates (2/2 Done)'
-                    : `Grab Diner Plate ($15 · ${2 - getTurnActionCount(state, 'body:quick_meal')}/2)`}
+                    : `Grab Diner Plate ($${getMealActionCost(15)} · ${2 - getTurnActionCount(state, 'body:quick_meal')}/2)`}
                 </button>
               )}
 
@@ -4044,6 +4270,28 @@ export default function App() {
                 </button>
                 <button
                   type="button"
+                  onClick={() => {
+                    setTrophyCategory('all');
+                    setTrophyDrawerOpen(true);
+                    setUnseenAchievements(0);
+                    playSfx('click', state.settings.muted);
+                  }}
+                  aria-label="Open trophies and perks"
+                  title="Trophies & Perks"
+                  className={`flex h-8 items-center gap-1 border px-2 text-[10px] tabular-nums ${
+                    unseenAchievements > 0
+                      ? 'border-[#c8963e]/80 bg-[#211a10] text-[#d6a754] hover:border-[#d6a754]'
+                      : 'border-[#262632] bg-[#0a0a0c] text-[#d8d4c8] hover:border-[#d8d4c8]'
+                  }`}
+                >
+                  <Trophy className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">
+                    {Object.keys(lifetimeProfile.unlocked).length}/{ACHIEVEMENT_CATALOG.length}
+                  </span>
+                  <span className="sm:hidden">{Object.keys(lifetimeProfile.unlocked).length}</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => openSettingsModal('general')}
                   aria-label="Open settings"
                   className="flex h-8 w-8 items-center justify-center border border-[#262632] bg-[#0a0a0c] text-[#d8d4c8] hover:border-[#d8d4c8]"
@@ -4068,7 +4316,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="grid w-full grid-cols-6 gap-2 lg:max-w-xl">
+          <div data-tour-id="tour-meters" className="grid w-full grid-cols-6 gap-2 lg:max-w-xl">
             {(() => {
               const gearStack = state.player.body?.gearStack ?? 0;
               const hpCol = getDynamicStatColors('hp', state.player.hp, state.player.maxHp, { gearStack });
@@ -4487,7 +4735,7 @@ export default function App() {
         {/* ---------------- TAB: MAP ---------------- */}
         {activeTab === 'map' && (
           <div className="grid h-full w-full grid-cols-1 lg:grid-cols-[1fr_320px]">
-            <div className="relative h-full min-h-0">
+            <div data-tour-id="tour-map" className="relative h-full min-h-0">
               <IsoCityCanvas
                 tiles={state.tiles}
                 districts={state.districts}
@@ -4532,9 +4780,9 @@ export default function App() {
                 const secUnlock = getSectorUnlockInfo(getActiveSectorKind(state));
                 const activeLeads = (state.monthlyLeads ?? []).filter((l) => !l.claimed);
                 return (
-                  <div className="pointer-events-none absolute top-2 left-2 z-20 flex max-w-[70vw] flex-wrap items-center gap-1">
+                  <div className="pointer-events-none absolute bottom-2.5 left-2.5 right-14 z-20 flex flex-wrap items-center gap-1 lg:right-auto lg:max-w-[calc(100%-160px)]">
                     <div
-                      className="pointer-events-auto border border-[#262632] bg-[#111115]/92 px-2 py-1 text-[10px] backdrop-blur-sm tabular-nums"
+                      className="pointer-events-auto border border-[#262632] bg-[#111115]/90 px-2 py-0.5 text-[10px] backdrop-blur-sm tabular-nums whitespace-nowrap"
                       title={secUnlock.perks.join(' · ')}
                     >
                       <span className="font-semibold text-[#ecebe4]">{secUnlock.badge}</span>
@@ -4556,10 +4804,10 @@ export default function App() {
                         key={ld.id}
                         type="button"
                         onClick={() => handlePlotLead(ld)}
-                        className="pointer-events-auto flex items-center gap-1 border border-[#c8963e]/75 bg-[#16130f]/94 px-2 py-1 text-[10px] font-medium text-[#ecebe4] hover:border-[#ecebe4]"
+                        className="pointer-events-auto flex items-center gap-1 border border-[#c8963e]/75 bg-[#16130f]/92 px-1.5 py-0.5 text-[10px] font-medium text-[#ecebe4] hover:border-[#ecebe4] whitespace-nowrap"
                       >
                         <span className="text-[#d6a754]">◆</span>
-                        <span className="max-w-[130px] truncate">{ld.title}</span>
+                        <span className="max-w-[116px] truncate">{ld.title}</span>
                       </button>
                     ))}
                   </div>
@@ -5598,7 +5846,7 @@ export default function App() {
                           >
                             {getTurnActionCount(state, 'body:quick_meal') >= 2
                               ? 'Grab Food (2/2)'
-                              : `Grab Food ($15 · ${2 - getTurnActionCount(state, 'body:quick_meal')}/2)`}
+                              : `Grab Food ($${getMealActionCost(15)} · ${2 - getTurnActionCount(state, 'body:quick_meal')}/2)`}
                           </button>
                           <button
                             type="button"
@@ -6110,7 +6358,7 @@ export default function App() {
                                 className="border border-[#d8d4c8]/60 bg-[#0a0a0c] p-2.5 text-left hover:border-[#d8d4c8] disabled:opacity-40"
                               >
                                 <div className="text-xs font-semibold text-[#ecebe4]">
-                                  Hot Meal ($15) · {mealLeft}/2
+                                  Hot Meal (${getMealActionCost(15)}) · {mealLeft}/2
                                 </div>
                                 <div className="text-[10px] text-[#9896a3]">+35 food · +6 HP</div>
                               </button>
@@ -6132,7 +6380,7 @@ export default function App() {
                                 className="border border-[#262632] bg-[#0a0a0c] p-2.5 text-left hover:border-[#4fb477] disabled:opacity-40"
                               >
                                 <div className="text-xs font-semibold text-[#ecebe4]">
-                                  Protein Shake ($18){!canProtein && ' · Done'}
+                                  Protein Shake (${getMealActionCost(18)}){!canProtein && ' · Done'}
                                 </div>
                                 <div className="text-[10px] text-[#9896a3]">+16 food · 2m gain boost</div>
                               </button>
@@ -6143,7 +6391,7 @@ export default function App() {
                                 className="border border-[#262632] bg-[#0a0a0c] p-2.5 text-left hover:border-[#6fa2d4] disabled:opacity-40"
                               >
                                 <div className="text-xs font-semibold text-[#ecebe4]">
-                                  Creatine ($35){!canCreatine && ' · Done'}
+                                  Creatine (${getMealActionCost(35)}){!canCreatine && ' · Done'}
                                 </div>
                                 <div className="text-[10px] text-[#9896a3]">+25% hypertrophy (4m)</div>
                               </button>
@@ -6154,7 +6402,7 @@ export default function App() {
                                 className="col-span-2 border border-[#262632] bg-[#0a0a0c] p-2.5 text-left hover:border-[#4fb477] disabled:opacity-40"
                               >
                                 <div className="text-xs font-semibold text-[#ecebe4]">
-                                  Full Meal Prep ($45){!canMealPrep && ' · Done'}
+                                  Full Meal Prep (${getMealActionCost(45)}){!canMealPrep && ' · Done'}
                                 </div>
                                 <div className="text-[10px] text-[#9896a3]">100 food · 3m protein boost · -6 stress</div>
                               </button>
@@ -7031,6 +7279,50 @@ export default function App() {
           setFocusRequest({ col, row, nonce: Date.now() });
         }}
         onSendTrain={() => setTrainTriggerNonce((n) => n + 1)}
+        onReplayTutorial={handleReplayTutorial}
+      />
+
+      <AchievementToastStack
+        items={achievementToasts}
+        onDismiss={handleDismissAchievementToast}
+        onOpenDrawer={handleOpenTrophyFromToast}
+      />
+
+      <TrophyDrawer
+        open={trophyDrawerOpen}
+        initialCategory={trophyCategory}
+        profile={lifetimeProfile}
+        state={state}
+        onClose={() => setTrophyDrawerOpen(false)}
+        onTogglePerks={handleTogglePerks}
+        onReplayTutorial={handleReplayTutorial}
+      />
+
+      <SpotlightTutorial
+        open={
+          tutorialOpen &&
+          !showSplash &&
+          state.player.hasStarted &&
+          !state.player.dead &&
+          !state.prison &&
+          !state.pendingTrial &&
+          !state.pendingAmbush &&
+          !state.pendingEncounter &&
+          !state.pendingCheckpoint &&
+          !state.pendingEvent &&
+          !settingsOpen &&
+          !trophyDrawerOpen &&
+          !ragOpen
+        }
+        stepIndex={tutorialStepIndex}
+        activeTab={activeTab}
+        onRequestTab={(tab) => setActiveTab(tab)}
+        onStepChange={(idx) => {
+          setTutorialStepIndex(idx);
+          playSfx('click', state.settings.muted);
+        }}
+        onComplete={handleCompleteTutorial}
+        onSkip={handleSkipTutorial}
       />
 
       {/* PINNED + NEXT TURN & BOTTOM 5-TAB NAV */}
@@ -7039,6 +7331,7 @@ export default function App() {
           <div className={`flex items-center gap-2 border-b border-[#262632] px-3 ${compact ? 'py-1.5' : 'py-2'} sm:px-5`}>
             <button
               type="button"
+              data-tour-id="tour-next-turn"
               onClick={handleNextTurn}
               className="flex h-10 flex-1 items-center justify-center gap-2 border border-[#2e8b57] bg-[#2e8b57] px-4 text-sm font-semibold text-[#0a0a0c] hover:bg-[#3aa568] active:scale-[0.99] transition-transform"
             >
@@ -7062,6 +7355,7 @@ export default function App() {
               <button
                 key={id}
                 type="button"
+                data-tour-id={`tour-${id}`}
                 onClick={() => {
                   setActiveTab(id);
                   playSfx('click', state.settings.muted);

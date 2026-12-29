@@ -4,6 +4,7 @@ import {
   ORIGINS,
   hairPoolForGender,
 } from './data';
+import { applyLifetimePerksToPlayer } from './achievements';
 import { defaultBodyState } from './bodyAndEncounters';
 import { getFallbackHomeTileId, getTile } from './cityGenerator';
 import {
@@ -1074,6 +1075,8 @@ export function sameTimelineNewRunWithFactories(prev: GameState, factories: Lega
     drugTolerance: 0,
     trapHeat: 0,
   };
+
+  next.player = applyLifetimePerksToPlayer(next.player);
 
   next.pendingAmbush = null;
   next.pendingCheckpoint = null;

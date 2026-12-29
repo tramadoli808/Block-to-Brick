@@ -44,6 +44,16 @@ import {
   createNpc,
   loadSavedGame,
   sameTimelineNewRun,
+  ACHIEVEMENT_CATALOG,
+  PERK_CAPS,
+  applyLifetimePerksToPlayer,
+  computeActivePerks,
+  defaultLifetimeProfile,
+  evaluateAchievements,
+  getCrossingFareCost,
+  getEffectivePropertyPrice,
+  getMealActionCost,
+  syncStatsFromStateTransition,
 } from '../src/game/engine';
 import { ASSET_REGISTRY } from '../src/game/assetRegistry';
 import { pickCityBiome } from '../src/game/biomeGen';
@@ -4932,6 +4942,91 @@ test('46. Cross-sector gang politics supports sister set reinforcement, border p
     'Fleeing NPC must return once returnTurn is reached'
   );
   assert.equal(s.npcs.find((n) => n.id === fledNpc!.id)!.sectorKey, adjKey);
+});
+
+test('47. Lifetime achievements, capped perks, perk toggle & stat tracking', () => {
+  assert.ok(ACHIEVEMENT_CATALOG.length >= 20, 'Catalog should have full starter trophy roster');
+
+  let prof = defaultLifetimeProfile();
+  assert.equal(prof.tutorialStatus, 'pending');
+  assert.equal(prof.perksEnabled, true);
+
+  // Completing walkthrough unlocks Off the Porch immediately
+  prof = { ...prof, tutorialStatus: 'completed' };
+  const evalTut = evaluateAchievements(null, prof);
+  assert.ok(evalTut.newlyUnlocked.some((a) => a.id === 'off_the_porch'));
+  prof = evalTut.profile;
+
+  // Re-evaluating same state must never duplicate unlock
+  const evalDup = evaluateAchievements(null, prof);
+  assert.equal(evalDup.newlyUnlocked.length, 0);
+
+  // Transition tracking across start, turn advance, meal, deed, crossing, and heir
+  const base = createNewGameState(12345);
+  base.player.hasStarted = true;
+  let next = cloneGameState(base);
+  next.turn = 2;
+  next.player.cash += 600;
+  next.player.peakCash = next.player.cash + next.player.bank;
+  next.turnActions = { 'body:quick_meal': 1 };
+  next.properties.push({
+    tileId: next.tiles[0].id,
+    sectorKey: 'C',
+    label: 'Corner Store',
+    zone: 'commercial',
+    purchasePrice: 400,
+    rent: 45,
+    upgradeLevel: 0,
+    isFront: false,
+    acquiredTurn: 2,
+  });
+
+  prof = syncStatsFromStateTransition(base, next, prof);
+  assert.equal(prof.stats.totalTurns, 1);
+  assert.equal(prof.stats.totalCashEarned, 600);
+  assert.equal(prof.stats.mealsEaten, 1);
+  assert.equal(prof.stats.propertiesBought, 1);
+
+  const evalRun = evaluateAchievements(next, prof);
+  const unlockedIds = new Set(evalRun.newlyUnlocked.map((a) => a.id));
+  assert.ok(unlockedIds.has('first_month'));
+  assert.ok(unlockedIds.has('hot_meal'));
+  assert.ok(unlockedIds.has('open_for_biz'));
+  assert.ok(unlockedIds.has('deed_holder'));
+  prof = evalRun.profile;
+
+  // Perks aggregate cleanly and respect hard caps + perksEnabled toggle
+  const activePerks = computeActivePerks(prof.unlocked, true);
+  assert.equal(activePerks.startCash, 60); // 25 + 35
+  assert.equal(activePerks.startClout, 1);
+  assert.equal(activePerks.foodDiscountPct, 3);
+  assert.equal(activePerks.propertyDiscountPct, 3);
+
+  const allPerks = computeActivePerks(ACHIEVEMENT_CATALOG.map((a) => a.id), true);
+  assert.ok(allPerks.startCash <= PERK_CAPS.startCash);
+  assert.ok(allPerks.foodDiscountPct <= PERK_CAPS.foodDiscountPct);
+  assert.ok(allPerks.propertyDiscountPct <= PERK_CAPS.propertyDiscountPct);
+  assert.ok(allPerks.crossingDiscountPct <= PERK_CAPS.crossingDiscountPct);
+  assert.ok(allPerks.startClout <= PERK_CAPS.startClout);
+  assert.ok(allPerks.startHeatDelta >= PERK_CAPS.startHeatDelta);
+
+  const disabledPerks = computeActivePerks(prof.unlocked, false);
+  assert.equal(disabledPerks.startCash, 0);
+  assert.equal(disabledPerks.propertyDiscountPct, 0);
+
+  // Discount price helpers
+  assert.equal(getMealActionCost(15, 10), 14);
+  assert.equal(getEffectivePropertyPrice(1000, 10, 7).finalPrice, 830);
+  assert.equal(getCrossingFareCost(25, 10), 23);
+
+  // Applying perks to a fresh character respects toggle
+  const freshBase = createNewGameState(555).player;
+  const perkedPlayer = applyLifetimePerksToPlayer(freshBase, prof);
+  assert.equal(perkedPlayer.cash, freshBase.cash + 60);
+  assert.equal(perkedPlayer.clout, freshBase.clout + 1);
+
+  const unperkedPlayer = applyLifetimePerksToPlayer(freshBase, { ...prof, perksEnabled: false });
+  assert.equal(unperkedPlayer.cash, freshBase.cash);
 });
 
 console.log('\nAll simulation tests passed!');

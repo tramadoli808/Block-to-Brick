@@ -142,6 +142,8 @@ interface IsoCityCanvasProps {
   regionExits?: RegionExitInfo[];
   onSelectNeighbor?: (sectorKey: RegionSectorKey) => void;
   monthlyLeads?: MonthlyLead[];
+  /** Read-only ambient panning showcase used behind the entry splash screen. */
+  showcaseMode?: boolean;
 }
 
 const CAR_PALETTE = ['#d8d4c8', '#c8963e', '#4a7ba7', '#b23a3a', '#7c5cbf', '#8c94a0'];
@@ -234,6 +236,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
   regionExits,
   onSelectNeighbor,
   monthlyLeads = [],
+  showcaseMode = false,
 }) => {
   const minZoom = regionEnabled ? 0.18 : 0.34;
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -575,11 +578,14 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
         return;
       }
       const isInteracting =
+        showcaseMode ||
         dragRef.current.active ||
         pinchRef.current.active ||
         camRef.current.easing;
       const minInterval = isInteracting
-        ? 0
+        ? showcaseMode
+          ? 32
+          : 0
         : settings.ambientTraffic === 'on'
           ? 32
           : 80;
@@ -611,7 +617,22 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
         centerWholeCity();
       }
 
-      if (camRef.current.easing) {
+      if (showcaseMode && rect.width > 40) {
+        const reduced =
+          typeof window !== 'undefined' &&
+          window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+        const baseSpanW = Math.max(1, gridSize * 32);
+        const baseSpanH = Math.max(1, gridSize * 16 + 90);
+        const fitZ = Math.min(rect.width / baseSpanW, rect.height / baseSpanH);
+        const targetZ = clamp(fitZ * 1.18, 0.56, 1.18);
+        const driftX = reduced ? 0 : Math.sin(now * 0.00018) * Math.min(130, rect.width * 0.14);
+        const driftY = reduced ? 0 : Math.sin(now * 0.00011 + 0.9) * Math.min(58, rect.height * 0.09);
+        const cityCenterY = gridSize * (16 * targetZ) * 0.5;
+        camRef.current.zoom = targetZ;
+        camRef.current.x = rect.width * 0.5 + driftX;
+        camRef.current.y = rect.height * 0.54 - cityCenterY + driftY;
+        camRef.current.easing = false;
+      } else if (camRef.current.easing) {
         camRef.current.x += (camRef.current.targetX - camRef.current.x) * 0.14;
         camRef.current.y += (camRef.current.targetY - camRef.current.y) * 0.14;
         if (
@@ -644,7 +665,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
       const zoom = camRef.current.zoom;
       if (regionEnabled && region) {
         const leadSectorKeys = new Set<RegionSectorKey>();
-        if (!player.prisonMonths && monthlyLeads && monthlyLeads.length > 0) {
+        if (!showcaseMode && !player.prisonMonths && monthlyLeads && monthlyLeads.length > 0) {
           for (const ld of monthlyLeads) {
             if (!ld.claimed && ld.sectorKey !== region.activeSectorKey) {
               leadSectorKeys.add(ld.sectorKey);
@@ -2227,7 +2248,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
           ctx.restore();
         }
 
-        if (hoverTileRef.current) {
+        if (!showcaseMode && hoverTileRef.current) {
           const ht = tileById.get(hoverTileRef.current);
           if (ht) {
             const sx = (ht.col - ht.row) * halfW + camX;
@@ -2245,7 +2266,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
         }
 
         if (regionEnabled && regionExits && regionExits.length > 0) {
-          drawActiveRegionExits(ctx, regionExits, camX, camY, halfW, halfH, zoom, now);
+          if (!showcaseMode) drawActiveRegionExits(ctx, regionExits, camX, camY, halfW, halfH, zoom, now);
         }
 
         // Subtle dashed route preview line from player to selected remote tile
@@ -2327,9 +2348,9 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
                 : `rgba(214, 167, 84, ${(0.45 + pulse * 0.45).toFixed(2)})`;
             ctx.lineWidth = Math.max(1.2, 1.8 * zoom);
             ctx.stroke();
-            // Floating crisp marker diamond
-            const my = ly - Math.max(12, 22 * zoom) + leadBob;
-            const r = Math.max(3.5, 5.5 * zoom);
+            // Floating crisp marker diamond (kept slim so it doesn't crowd nearby turf labels)
+            const my = ly - Math.max(10, 18 * zoom) + leadBob;
+            const r = Math.max(3, 4.4 * zoom);
             ctx.fillStyle = '#0a0a0c';
             ctx.beginPath();
             ctx.moveTo(lx, my - r - 1);
@@ -3099,6 +3120,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
     monthlyLeads,
     citySeed,
     cityBiome,
+    showcaseMode,
   ]);
 
   useEffect(() => {
@@ -3129,6 +3151,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
   }, [commitZoomPct, minZoom]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (showcaseMode) return;
     ambientAudio.wake();
     camRef.current.easing = false;
     pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -3170,6 +3193,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (showcaseMode) return;
     if (pointersRef.current.has(e.pointerId)) {
       pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     }
@@ -3315,11 +3339,11 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
     <div ref={containerRef} className="relative h-full w-full overflow-hidden bg-[#0a0a0c] select-none touch-none">
       <canvas
         ref={canvasRef}
-        className="block h-full w-full touch-none cursor-grab active:cursor-grabbing"
+        className={`block h-full w-full touch-none ${showcaseMode ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'}`}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerUp}
+        onPointerUp={showcaseMode ? undefined : handlePointerUp}
+        onPointerCancel={showcaseMode ? undefined : handlePointerUp}
         onPointerLeave={() => {
           hoverTileRef.current = null;
           hoverSectorRef.current = null;
@@ -3327,6 +3351,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
       />
 
       {/* Gang & grid legend */}
+      {!showcaseMode && (
       <div className="pointer-events-none absolute top-2.5 left-2.5 flex max-w-[76%] flex-wrap items-center gap-x-2.5 gap-y-1 border border-[#262632] bg-[#0a0a0c]/88 px-2.5 py-1.5 text-[10px] text-[#9896a3]">
         {showTerritories ? (
           gangs
@@ -3369,13 +3394,15 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
           {timeOfDay}
         </span>
       </div>
+      )}
 
       {/* Ambush perimeter warning */}
-      {pendingAmbush && (
+      {!showcaseMode && pendingAmbush && (
         <div className="pointer-events-none absolute inset-0 border-2 border-[#b23a3a]/70 shadow-[inset_0_0_60px_rgba(178,58,58,0.22)]" />
       )}
 
       {/* Map overlay, zoom & camera controls */}
+      {!showcaseMode && (
       <div className="absolute top-2.5 right-2.5 flex flex-col gap-1">
         <button
           type="button"
@@ -3425,6 +3452,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
           {zoomPct}%
         </button>
       </div>
+      )}
     </div>
   );
 };

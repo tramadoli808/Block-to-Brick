@@ -16,6 +16,7 @@ import type {
   Tile,
 } from './types';
 
+import { getMealActionCost } from './achievements';
 import { recordDeath } from './legacy';
 import { canUseTurnAction, clamp, cloneGameState, pick, recordTurnAction, uid } from './utils';
 
@@ -395,9 +396,10 @@ export function bodyActionState(
     if (p.food >= 100 && p.hp >= p.maxHp) {
       return { state: prev, ok: false, msg: 'Already full and topped off on HP.' };
     }
-    if (p.cash < 15) return { state: prev, ok: false, msg: 'Need $15 cash.' };
+    const mealCost = getMealActionCost(15);
+    if (p.cash < mealCost) return { state: prev, ok: false, msg: `Need $${mealCost} cash.` };
     recordTurnAction(next, 'body:quick_meal');
-    p.cash -= 15;
+    p.cash -= mealCost;
     p.food = clamp(p.food + 35, 0, 100);
     p.hp = clamp(p.hp + 6, 0, p.maxHp);
     return { state: next, ok: true, msg: 'Hot plate cleared (+35 food, +6 HP).' };
@@ -406,9 +408,10 @@ export function bodyActionState(
     if (!canUseTurnAction(prev, 'body:protein', 1)) {
       return { state: prev, ok: false, msg: 'Already downed a protein shake this month.' };
     }
-    if (p.cash < 18) return { state: prev, ok: false, msg: 'Need $18 cash.' };
+    const shakeCost = getMealActionCost(18);
+    if (p.cash < shakeCost) return { state: prev, ok: false, msg: `Need $${shakeCost} cash.` };
     recordTurnAction(next, 'body:protein');
-    p.cash -= 18;
+    p.cash -= shakeCost;
     p.food = clamp(p.food + 16, 0, 100);
     p.body.proteinBoost = Math.max(p.body.proteinBoost, 2);
     return { state: next, ok: true, msg: 'Protein shake down (+35% hypertrophy for 2 turns).' };
@@ -417,11 +420,12 @@ export function bodyActionState(
     if (!canUseTurnAction(prev, 'body:creatine', 1)) {
       return { state: prev, ok: false, msg: 'Already stocked creatine this month.' };
     }
-    if (p.cash + p.bank < 35) return { state: prev, ok: false, msg: 'Need $35.' };
+    const creatineCost = getMealActionCost(35);
+    if (p.cash + p.bank < creatineCost) return { state: prev, ok: false, msg: `Need $${creatineCost}.` };
     recordTurnAction(next, 'body:creatine');
-    const fromCash = Math.min(p.cash, 35);
+    const fromCash = Math.min(p.cash, creatineCost);
     p.cash -= fromCash;
-    p.bank -= 35 - fromCash;
+    p.bank -= creatineCost - fromCash;
     p.body.creatineTurns = 4;
     return { state: next, ok: true, msg: 'Creatine cycle active (+25% gains for 4 turns).' };
   }
@@ -429,9 +433,10 @@ export function bodyActionState(
     if (!canUseTurnAction(prev, 'body:meal_prep', 1)) {
       return { state: prev, ok: false, msg: 'Already cooked meal prep this month.' };
     }
-    if (p.cash < 45) return { state: prev, ok: false, msg: 'Need $45 cash.' };
+    const prepCost = getMealActionCost(45);
+    if (p.cash < prepCost) return { state: prev, ok: false, msg: `Need $${prepCost} cash.` };
     recordTurnAction(next, 'body:meal_prep');
-    p.cash -= 45;
+    p.cash -= prepCost;
     p.food = 100;
     p.body.proteinBoost = Math.max(p.body.proteinBoost, 3);
     p.stress = clamp(p.stress - 6, 0, 100);

@@ -75,6 +75,7 @@ interface SettingsModalProps {
   onDevUpdateState?: (next: GameState) => void;
   onDevFocusTile?: (col: number, row: number) => void;
   onSendTrain?: () => void;
+  onReplayTutorial?: () => void;
 }
 
 interface PoolFieldEditorProps {
@@ -147,6 +148,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onDevUpdateState,
   onDevFocusTile,
   onSendTrain,
+  onReplayTutorial,
 }) => {
   const fileRef = useRef<HTMLInputElement | null>(null);
   const packFileRef = useRef<HTMLInputElement | null>(null);
@@ -544,6 +546,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </button>
                     </div>
                   </div>
+
+                  {onReplayTutorial && state.player.hasStarted && !state.player.dead && (
+                    <div className="space-y-1.5 sm:col-span-2">
+                      <span className="text-[11px] text-[#9896a3]">Guided walkthrough</span>
+                      <div>
+                        <button
+                          type="button"
+                          onClick={onReplayTutorial}
+                          className="h-9 border border-[#262632] bg-[#0a0a0c] px-3 text-[11px] text-[#d8d4c8] transition-colors hover:border-[#d6a754] hover:text-[#d6a754]"
+                        >
+                          Replay Spotlight Tutorial
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   <div className="space-y-2 sm:col-span-2">
                     <div className="space-y-1.5">

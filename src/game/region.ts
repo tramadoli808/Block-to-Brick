@@ -11,6 +11,7 @@ import {
 } from './data';
 import { getRankLabel, hydrateGangPolitics } from './gangPolitics';
 import { generateHeritage, nameFromHeritage } from './heritage';
+import { getCrossingFareCost } from './achievements';
 import { createPrisonState, recordPlayerCrime } from './prisonAndCourt';
 import type {
   BoatDef,
@@ -1442,7 +1443,10 @@ export function getCrossingOptions(state: GameState, targetKey: RegionSectorKey)
   const empScale = activeCrisisKind === 'solar_emp' ? 0.35 : 1;
   const tsunamiSeaPenalty = activeCrisisKind === 'tsunami' ? (ownedBoat ? 6 : 14) : 0;
 
-  const boatCost = ownedBoat ? 15 : 85;
+  const boatCost = getCrossingFareCost(ownedBoat ? 15 : 85);
+  const ferryCost = getCrossingFareCost(25);
+  const driveCost = hasCar ? getCrossingFareCost(10) : 0;
+  const busCost = getCrossingFareCost(15);
   const boatRiskScale = ownedBoat ? Math.max(0.06, 0.16 * (1 - ownedBoat.riskReduction / 100)) : 0.16;
   const boatLabel = ownedBoat ? `Own Boat · ${ownedBoat.name.split(' ').slice(-1)[0]}` : 'Private Boat';
 
@@ -1451,10 +1455,10 @@ export function getCrossingOptions(state: GameState, targetKey: RegionSectorKey)
       {
         method: 'ferry',
         label: 'Public Ferry',
-        cost: 25,
+        cost: ferryCost,
         riskPct: clamp(Math.round(heatBase * 0.45 * empScale + wantedBoost * 0.4 + tsunamiSeaPenalty), 2, 68),
-        available: state.player.cash >= 25,
-        reason: state.player.cash < 25 ? 'Need $25' : undefined,
+        available: state.player.cash >= ferryCost,
+        reason: state.player.cash < ferryCost ? `Need $${ferryCost}` : undefined,
         note: tsunamiSeaPenalty > 0 ? 'Heavy tsunami swell across the channel' : 'Cheap harbor crossing out to the channel',
       },
       {
@@ -1474,10 +1478,10 @@ export function getCrossingOptions(state: GameState, targetKey: RegionSectorKey)
     options.push({
       method: 'ferry',
       label: 'Public Ferry',
-      cost: 25,
+      cost: ferryCost,
       riskPct: clamp(Math.round(heatBase * 0.55 * empScale + wantedBoost * 0.55 + tsunamiSeaPenalty), 3, 72),
-      available: state.player.cash >= 25,
-      reason: state.player.cash < 25 ? 'Need $25' : undefined,
+      available: state.player.cash >= ferryCost,
+      reason: state.player.cash < ferryCost ? `Need $${ferryCost}` : undefined,
       note: tsunamiSeaPenalty > 0 ? 'Choppy tsunami surf along pier lanes' : 'Crosses water straight to the pier',
     });
     options.push({
@@ -1493,19 +1497,19 @@ export function getCrossingOptions(state: GameState, targetKey: RegionSectorKey)
     options.push({
       method: 'drive',
       label: hasCar ? 'Drive Out' : 'Drive (No Car)',
-      cost: hasCar ? 10 : 0,
+      cost: driveCost,
       riskPct: clamp(Math.round((heatBase * 0.78 + wantedBoost * 0.75) * empScale), 2, 80),
-      available: hasCar && state.player.cash >= 10,
-      reason: !hasCar ? 'No vehicle' : state.player.cash < 10 ? 'Need $10 gas' : undefined,
+      available: hasCar && state.player.cash >= driveCost,
+      reason: !hasCar ? 'No vehicle' : state.player.cash < driveCost ? `Need $${driveCost} gas` : undefined,
       note: activeCrisisKind === 'solar_emp' ? 'Plate scanners fried by EMP storm' : 'Fast highway crossing in your whip',
     });
     options.push({
       method: 'bus',
       label: 'Regional Bus',
-      cost: 15,
+      cost: busCost,
       riskPct: clamp(Math.round((heatBase * 0.5 + wantedBoost * 0.5) * empScale), 2, 64),
-      available: state.player.cash >= 15,
-      reason: state.player.cash < 15 ? 'Need $15' : undefined,
+      available: state.player.cash >= busCost,
+      reason: state.player.cash < busCost ? `Need $${busCost}` : undefined,
       note: activeCrisisKind === 'solar_emp' ? 'Cameras dark along expressway' : 'Steady line, lighter profile than hot plates',
     });
     options.push({
@@ -1519,7 +1523,7 @@ export function getCrossingOptions(state: GameState, targetKey: RegionSectorKey)
     if (active.hasRail && target.hasRail) {
       const isCommuter = state.city.railLine?.kind === 'commuter';
       const isDirectCardinal = Math.abs(active.dx - target.dx) + Math.abs(active.dy - target.dy) === 1;
-      const railCost = isCommuter ? 12 : 8;
+      const railCost = getCrossingFareCost(isCommuter ? 12 : 8);
       const railRiskScale = isCommuter ? 0.38 : 0.44;
       options.push({
         method: 'rail',

@@ -51,8 +51,8 @@ export const BorderCheckpointSheet: React.FC<BorderCheckpointSheetProps> = ({
         : 'Routine Check';
 
   return (
-    <div className="absolute inset-x-3 bottom-3 z-30 border border-[#b23a3a]/70 bg-[#111115]/98 p-3.5 shadow-2xl backdrop-blur-sm lg:inset-x-auto lg:bottom-4 lg:left-4 lg:w-[430px]">
-      <div className="flex items-start justify-between gap-2 border-b border-[#262632] pb-2">
+    <div className="absolute inset-x-2.5 bottom-2.5 z-30 max-h-[62vh] overflow-y-auto border border-[#b23a3a]/70 bg-[#111115]/96 p-2.5 shadow-2xl backdrop-blur-sm lg:inset-x-auto lg:bottom-3 lg:left-3 lg:w-[340px]">
+      <div className="flex items-start justify-between gap-2 border-b border-[#262632] pb-1.5">
         <div className="min-w-0">
           <div className="flex items-center gap-1.5 text-xs font-semibold text-[#ecebe4]">
             <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-[#d96363]" />
@@ -218,19 +218,19 @@ export const RegionCrossingSheet: React.FC<RegionCrossingSheetProps> = ({
   const charterCost = activeBoat ? 15 : 85;
 
   return (
-    <div className="absolute inset-x-3 bottom-3 z-30 border border-[#262632] bg-[#111115]/98 p-3.5 shadow-2xl backdrop-blur-sm lg:inset-x-auto lg:bottom-4 lg:left-4 lg:w-[440px]">
-      <div className="flex items-start justify-between gap-2 border-b border-[#262632] pb-2">
+    <div className="absolute inset-x-2.5 bottom-2.5 z-30 max-h-[60vh] overflow-y-auto border border-[#262632] bg-[#111115]/96 p-2.5 shadow-2xl backdrop-blur-sm lg:inset-x-auto lg:bottom-3 lg:left-3 lg:w-[340px]">
+      <div className="flex items-start justify-between gap-2 border-b border-[#262632] pb-1.5">
         <div className="min-w-0">
-          <div className="flex items-center gap-1.5 text-xs font-semibold text-[#ecebe4]">
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#ecebe4]">
             {isWater ? (
-              <Waves className="h-3.5 w-3.5 shrink-0 text-[#6fa2d4]" />
+              <Waves className="h-3 w-3 shrink-0 text-[#6fa2d4]" />
             ) : (
-              <Navigation className="h-3.5 w-3.5 shrink-0 text-[#d6a754]" />
+              <Navigation className="h-3 w-3 shrink-0 text-[#d6a754]" />
             )}
             <span className="truncate">{target.name}</span>
-            <span className="text-[10px] font-normal text-[#6c6a76]">· {target.key}</span>
+            <span className="text-[10px] font-normal text-[#9896a3]">· {target.key}</span>
           </div>
-          <p className="mt-0.5 text-[10px] text-[#9896a3] tabular-nums">
+          <p className="mt-0.5 truncate text-[10px] text-[#9896a3] tabular-nums">
             {getSectorSummaryLine(target)}
             {connector ? ` · ${connectorLabel(connector.kind)}` : ''}
           </p>
@@ -241,12 +241,12 @@ export const RegionCrossingSheet: React.FC<RegionCrossingSheetProps> = ({
           aria-label="Close region panel"
           className="flex h-6 w-6 shrink-0 items-center justify-center border border-[#262632] bg-[#0a0a0c] text-[#9896a3] hover:border-[#d8d4c8] hover:text-[#ecebe4]"
         >
-          <X className="h-3.5 w-3.5" />
+          <X className="h-3 w-3" />
         </button>
       </div>
 
       {showTradeTabs && !isJailed && (
-        <div className="mt-2 flex items-center gap-3 border-b border-[#262632] text-[10px]">
+        <div className="mt-1.5 flex items-center gap-3 border-b border-[#262632] text-[10px]">
           <button
             type="button"
             onClick={() => setTab('cross')}
@@ -285,19 +285,13 @@ export const RegionCrossingSheet: React.FC<RegionCrossingSheetProps> = ({
         const targetLeads = (state.monthlyLeads ?? []).filter((l) => !l.claimed && l.sectorKey === targetKey);
         return (
         <>
-          <p className="mt-2 text-[11px] leading-snug text-[#c4c1b8]">
-            {target.vibe}
-            {target.lastVisitedTurn ? ` · Visited turn ${target.lastVisitedTurn}` : ''}
-          </p>
-
-          <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5 border border-[#262632] bg-[#0a0a0c] px-2.5 py-1.5 text-[10px]">
-            <span className="text-[#d8d4c8]">
-              <span className="font-semibold text-[#ecebe4]">{targetUnlock.badge}:</span>{' '}
-              {targetUnlock.perks[0]}
+          <div className="mt-1.5 flex items-center justify-between gap-2 text-[10px]">
+            <span className="min-w-0 truncate text-[#c4c1b8]">
+              <span className="font-semibold text-[#ecebe4]">{targetUnlock.badge}</span> · {targetUnlock.perks[0]}
             </span>
             {!isWater && (
               <span
-                className={`shrink-0 font-semibold tabular-nums ${
+                className={`shrink-0 font-semibold tabular-nums whitespace-nowrap ${
                   targetSat.tone === 'sat'
                     ? 'text-[#d96363]'
                     : targetSat.tone === 'warm'
@@ -319,50 +313,34 @@ export const RegionCrossingSheet: React.FC<RegionCrossingSheetProps> = ({
             </div>
           )}
 
-          {!isWater && (
-            <div className="mt-2 border-t border-[#262632] pt-2 text-[10px]">
-              <div className="flex items-center justify-between text-[#9896a3]">
-                <span className="font-medium text-[#d8d4c8]">Local Crew Presence</span>
-                <span className="tabular-nums">
-                  {target.snapshot?.gangSummaries?.length
-                    ? `${target.snapshot.gangSummaries.length} active`
-                    : 'Unscouted'}
-                </span>
-              </div>
-              {target.snapshot?.gangSummaries && target.snapshot.gangSummaries.length > 0 ? (
-                <div className="mt-1 space-y-1">
-                  {target.snapshot.gangSummaries.slice(0, 3).map((gs) => {
-                    const isAlly =
-                      gs.regionalPosture === 'allied' ||
-                      (state.player.gangId && gs.parentRegionalGangId === state.player.gangId);
-                    const isHostile = gs.regionalPosture === 'hostile';
-                    return (
-                      <div key={gs.id} className="flex items-center justify-between gap-2 text-[#c4c1b8]">
-                        <span className="flex min-w-0 items-center gap-1.5">
-                          <span
-                            className="inline-block h-2 w-2 shrink-0"
-                            style={{ backgroundColor: gs.color }}
-                            aria-hidden="true"
-                          />
-                          <span className="truncate font-medium text-[#ecebe4]">{gs.name}</span>
-                          <span className="shrink-0 text-[#9896a3]">[{gs.tag}]</span>
-                        </span>
-                        <span
-                          className={`shrink-0 tabular-nums whitespace-nowrap ${
-                            isAlly ? 'text-[#4fb477]' : isHostile ? 'text-[#d96363]' : 'text-[#9896a3]'
-                          }`}
-                        >
-                          {isAlly ? 'Ally' : isHostile ? 'Hostile' : gs.isSatellite ? 'Set' : 'Local'} · Str {gs.strength}
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : (
-                <p className="mt-0.5 text-[#9896a3]">
-                  Visit {target.name} to reveal active crews and open border actions.
-                </p>
-              )}
+          {!isWater && target.snapshot?.gangSummaries && target.snapshot.gangSummaries.length > 0 && (
+            <div className="mt-1.5 border-t border-[#262632] pt-1.5 text-[10px] space-y-0.5">
+              {target.snapshot.gangSummaries.slice(0, 3).map((gs) => {
+                const isAlly =
+                  gs.regionalPosture === 'allied' ||
+                  (state.player.gangId && gs.parentRegionalGangId === state.player.gangId);
+                const isHostile = gs.regionalPosture === 'hostile';
+                return (
+                  <div key={gs.id} className="flex items-center justify-between gap-2 text-[#c4c1b8]">
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span
+                        className="inline-block h-2 w-2 shrink-0"
+                        style={{ backgroundColor: gs.color }}
+                        aria-hidden="true"
+                      />
+                      <span className="truncate font-medium text-[#ecebe4]">{gs.name}</span>
+                      <span className="shrink-0 text-[#9896a3]">[{gs.tag}]</span>
+                    </span>
+                    <span
+                      className={`shrink-0 tabular-nums whitespace-nowrap ${
+                        isAlly ? 'text-[#4fb477]' : isHostile ? 'text-[#d96363]' : 'text-[#9896a3]'
+                      }`}
+                    >
+                      {isAlly ? 'Ally' : isHostile ? 'Hostile' : gs.isSatellite ? 'Set' : 'Local'} · {gs.strength}
+                    </span>
+                  </div>
+                );
+              })}
             </div>
           )}
 
@@ -449,14 +427,14 @@ export const RegionCrossingSheet: React.FC<RegionCrossingSheetProps> = ({
               )}
             </div>
           ) : (
-            <div className="mt-3 flex flex-col gap-1.5">
+            <div className="mt-2 flex flex-col gap-1">
               {options.map((opt) => (
                 <button
                   key={opt.method}
                   type="button"
                   disabled={!opt.available}
                   onClick={() => onTravel(targetKey, opt.method)}
-                  className={`flex items-center justify-between gap-2 border px-2.5 py-2 text-left disabled:opacity-40 ${
+                  className={`flex items-center justify-between gap-2 border px-2 py-1.5 text-left disabled:opacity-40 ${
                     opt.method === 'rail'
                       ? 'border-[#3a4e42] bg-[#0e1411] hover:border-[#4fb477]'
                       : 'border-[#262632] bg-[#0a0a0c] hover:border-[#d8d4c8]'
@@ -488,7 +466,7 @@ export const RegionCrossingSheet: React.FC<RegionCrossingSheetProps> = ({
       })()}
 
       {effectiveTab === 'cargo' && onBuyCargo && onSellCargo && (
-        <div className="mt-2.5 max-h-[270px] space-y-1.5 overflow-y-auto pr-1">
+        <div className="mt-2 max-h-[210px] space-y-1 overflow-y-auto pr-1">
           <div className="flex items-center justify-between text-[10px] text-[#9896a3] tabular-nums">
             <span className="flex items-center gap-1">
               <Package className="h-3 w-3 text-[#d6a754]" /> Local Dock Market ({active.name})
@@ -560,7 +538,7 @@ export const RegionCrossingSheet: React.FC<RegionCrossingSheetProps> = ({
       )}
 
       {effectiveTab === 'boats' && hasWater && onBuyBoat && (
-        <div className="mt-2.5 max-h-[270px] space-y-2 overflow-y-auto pr-1">
+        <div className="mt-2 max-h-[210px] space-y-1.5 overflow-y-auto pr-1">
           {(state.player.boats ?? []).length > 0 && (
             <div className="space-y-1">
               <div className="text-[10px] font-semibold text-[#9896a3]">Your Slip</div>
@@ -693,7 +671,7 @@ export const RegionCompassPanel: React.FC<RegionCompassPanelProps> = ({
               type="button"
               disabled={isActive}
               onClick={() => onSelectNeighbor(key)}
-              className={`flex min-h-[84px] flex-col justify-between border p-2.5 text-left transition-colors duration-150 ${
+              className={`flex min-h-[68px] flex-col justify-between border p-2 text-left transition-colors duration-150 ${
                 isActive
                   ? 'border-[#d8d4c8] bg-[#1a1a22] text-[#ecebe4]'
                   : hasRaid

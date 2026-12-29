@@ -243,6 +243,8 @@ import type {
   ZoneType,
 } from './types';
 
+export * from './achievements';
+
 export {
   claimBlockLead,
   estimateRouteRisk,

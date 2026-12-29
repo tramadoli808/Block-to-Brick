@@ -7,6 +7,7 @@ import type { CreateNpcFn } from './gangOps';
 import { setPairTreaty } from './gangPolitics';
 import { recordPlayerCrime } from './prisonAndCourt';
 import { getActiveSectorKey, isRecordInActiveSector, isRegionActive } from './region';
+import { getEffectivePropertyPrice } from './achievements';
 import { canUseTurnAction, clamp, cloneGameState, createRng, recordTurnAction, uid } from './utils';
 import type { FacialHair, GameState, Gender, HairStyle, RegionSectorKey, StatDelta, Tile } from './types';
 
@@ -247,7 +248,7 @@ export function buyPropertyAction(
     return prev;
   }
   const pct = prev.player.nextPropDiscountPct ?? 0;
-  const finalPrice = pct > 0 ? Math.max(40, Math.round(tile.price * (1 - pct / 100))) : tile.price;
+  const { finalPrice, totalDiscountPct } = getEffectivePropertyPrice(tile.price, pct);
   if (prev.prison || tile.owner === 'player' || prev.player.cash + prev.player.bank < finalPrice) return prev;
   const next = cloneGameState(prev, { tiles: true });
   const fromBank = Math.min(next.player.bank, finalPrice);
@@ -304,7 +305,7 @@ export function buyPropertyAction(
     location: tile.label,
     body:
       pct > 0
-        ? `Used your street finder's tip (${pct}% off) to sign keys to ${tile.label} in ${ZONE_META[tile.zone].label}. Passive rent lands every month.`
+        ? `Used your street finder's tip (${totalDiscountPct}% total off) to sign keys to ${tile.label} in ${ZONE_META[tile.zone].label}. Passive rent lands every month.`
         : `You signed keys to ${tile.label} in ${ZONE_META[tile.zone].label}. Passive rent lands every month.`,
     deltas: [
       { label: `-$${finalPrice}`, tone: 'neg' },
