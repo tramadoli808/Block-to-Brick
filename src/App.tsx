@@ -44,6 +44,7 @@ import { BorderCheckpointSheet, RegionCrossingSheet } from './components/RegionO
 import { DeathScreen } from './components/DeathScreen';
 import { GangCustomizerPanel } from './components/GangCustomizerPanel';
 import { IsoCityCanvas } from './components/IsoCityCanvas';
+import { IsoPrisonCanvas } from './components/IsoPrisonCanvas';
 import { PixelStatIcon, getDynamicStatColors } from './components/PixelStatIcons';
 import { OverlaysAndModals, type ConfirmDefectGangState } from './components/OverlaysAndModals';
 import { PixelPortrait, resolvePortraitTraits } from './components/PixelPortrait';
@@ -4823,43 +4824,51 @@ export default function App() {
         {activeTab === 'map' && (
           <div className="grid h-full w-full grid-cols-1 lg:grid-cols-[1fr_320px]">
             <div data-tour-id="tour-map" className="relative h-full min-h-0">
-              <IsoCityCanvas
-                tiles={state.tiles}
-                districts={state.districts}
-                roads={state.roads}
-                gangs={state.gangs}
-                player={state.player}
-                memorials={state.memorials.filter((m) => isRecordInActiveSector(state, m.sectorKey))}
-                selectedTileId={selectedTileId}
-                pendingAmbush={state.pendingAmbush}
-                settings={state.settings}
-                timeOfDay={state.city.timeOfDay}
-                policeSweepActive={state.city.policeSweepActive}
-                crisisKind={state.city.activeCrisis?.kind ?? null}
-                chaosScore={getChaosScore(state)}
-                showTerritories={showTerritories}
-                onToggleTerritories={() => {
-                  setShowTerritories((v) => !v);
-                  playSfx('click', state.settings.muted);
-                }}
-                focusRequest={focusRequest}
-                citySeed={state.city.seed}
-                cityBiome={state.city.biome}
-                railLine={state.city.railLine ?? null}
-                trainTriggerNonce={trainTriggerNonce}
-                monthlyLeads={state.monthlyLeads ?? []}
-                onSelectTile={(id) => {
-                  setSelectedTileId(id);
-                  playSfx('click', state.settings.muted);
-                }}
-                regionEnabled={regionEnabled}
-                region={state.region}
-                regionExits={regionExits}
-                onSelectNeighbor={(key) => {
-                  setSelectedRegionKey(key);
-                  playSfx('click', state.settings.muted);
-                }}
-              />
+              {state.prison ? (
+                <IsoPrisonCanvas
+                  state={state}
+                  timeOfDay={state.city.timeOfDay}
+                  onAction={handlePrisonAction}
+                />
+              ) : (
+                <IsoCityCanvas
+                  tiles={state.tiles}
+                  districts={state.districts}
+                  roads={state.roads}
+                  gangs={state.gangs}
+                  player={state.player}
+                  memorials={state.memorials.filter((m) => isRecordInActiveSector(state, m.sectorKey))}
+                  selectedTileId={selectedTileId}
+                  pendingAmbush={state.pendingAmbush}
+                  settings={state.settings}
+                  timeOfDay={state.city.timeOfDay}
+                  policeSweepActive={state.city.policeSweepActive}
+                  crisisKind={state.city.activeCrisis?.kind ?? null}
+                  chaosScore={getChaosScore(state)}
+                  showTerritories={showTerritories}
+                  onToggleTerritories={() => {
+                    setShowTerritories((v) => !v);
+                    playSfx('click', state.settings.muted);
+                  }}
+                  focusRequest={focusRequest}
+                  citySeed={state.city.seed}
+                  cityBiome={state.city.biome}
+                  railLine={state.city.railLine ?? null}
+                  trainTriggerNonce={trainTriggerNonce}
+                  monthlyLeads={state.monthlyLeads ?? []}
+                  onSelectTile={(id) => {
+                    setSelectedTileId(id);
+                    playSfx('click', state.settings.muted);
+                  }}
+                  regionEnabled={regionEnabled}
+                  region={state.region}
+                  regionExits={regionExits}
+                  onSelectNeighbor={(key) => {
+                    setSelectedRegionKey(key);
+                    playSfx('click', state.settings.muted);
+                  }}
+                />
+              )}
 
               {!state.prison && !state.pendingAmbush && !selectedRegionKey && !state.pendingCheckpoint && (() => {
                 const satVal = getSectorSaturation(state);
@@ -4932,9 +4941,9 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setActiveTab('self')}
-                  className="absolute top-3 left-3 z-20 flex items-center gap-2 border border-[#b23a3a] bg-[#1b1111]/95 px-3 py-2 text-xs font-semibold text-[#ecebe4]"
+                  className="absolute top-[60px] left-2.5 z-20 flex items-center gap-1.5 border border-[#262632] bg-[#0a0a0c]/92 px-2.5 py-1.5 text-[10px] font-semibold text-[#ecebe4] hover:border-[#ff923c] lg:hidden whitespace-nowrap"
                 >
-                  Locked in County ({state.prison.monthsLeft}m) · Open Pod Console
+                  Open Pod Console
                 </button>
               )}
 
@@ -4975,7 +4984,7 @@ export default function App() {
                 </div>
               )}
 
-              {!state.pendingAmbush && !mobileTileExpanded && !mobileLandmarksOpen && (
+              {!state.prison && !state.pendingAmbush && !mobileTileExpanded && !mobileLandmarksOpen && (
                 <button
                   type="button"
                   onClick={() => setMobileLandmarksOpen(true)}
@@ -5031,52 +5040,68 @@ export default function App() {
                 </div>
               )}
 
-              {!state.pendingAmbush && !mobileLandmarksOpen && renderTileInspector(true)}
+              {!state.prison && !state.pendingAmbush && !mobileLandmarksOpen && renderTileInspector(true)}
             </div>
 
             <aside className="hidden h-full flex-col overflow-y-auto border-l border-[#262632] bg-[#111115] lg:flex">
-              {renderTileInspector(false)}
-              <div className="border-t border-[#262632] p-4">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-[#ecebe4]">City Landmarks</span>
-                  <span className="text-[10px] text-[#6c6a76] tabular-nums">{state.pois.length} POIs</span>
+              {state.prison ? (
+                <div className="p-3">
+                  <PrisonConsole
+                    state={state}
+                    onAction={handlePrisonAction}
+                    onInmateAction={handlePodInmateAction}
+                    onKeepHeadDown={handleKeepHeadDown}
+                    onSetState={setState}
+                    onToast={setToast}
+                    headingFont={headingFont}
+                  />
                 </div>
-                <div className="mt-2 grid max-h-56 grid-cols-2 gap-1.5 overflow-y-auto pr-0.5 text-[10px]">
-                  {state.pois.map((poi) => (
-                    <button
-                      key={poi.id}
-                      type="button"
-                      onClick={() => jumpToTile(poi.col, poi.row)}
-                      title={`${poi.label} (${poi.col},${poi.row})`}
-                      className={`h-8 truncate border px-1.5 text-left ${
-                        selectedTileId === poi.tileId
-                          ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]'
-                          : 'border-[#262632] bg-[#0a0a0c] text-[#d8d4c8] hover:border-[#d8d4c8]'
-                      }`}
-                    >
-                      {poi.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <div className="border-t border-[#262632] px-4 py-3">
-                <div className="flex items-center justify-between gap-2 text-[10px]">
-                  <span className="text-[#9896a3]">{state.districts.length} districts · {state.roads.length} road tiles</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const manifest = logAssetManifestToConsole(state.tiles);
-                      setToast(`Logged ${manifest.uniqueKeysUsed} assetKeys to console`);
-                    }}
-                    className="border border-[#262632] bg-[#0a0a0c] px-2 py-1 text-[10px] text-[#d8d4c8] hover:border-[#6fa2d4]"
-                  >
-                    Asset Manifest
-                  </button>
-                </div>
-              </div>
-              <div className="mt-auto border-t border-[#262632] p-4 text-[10px] leading-relaxed text-[#6c6a76]">
-                Standing on <span className="text-[#d8d4c8]">{currentTile?.label ?? 'Road'}</span> · {activeVehicle ? activeVehicle.name : state.player.hasCar ? 'Borrowed car' : 'On foot'}
-              </div>
+              ) : (
+                <>
+                  {renderTileInspector(false)}
+                  <div className="border-t border-[#262632] p-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-[#ecebe4]">City Landmarks</span>
+                      <span className="text-[10px] text-[#6c6a76] tabular-nums">{state.pois.length} POIs</span>
+                    </div>
+                    <div className="mt-2 grid max-h-56 grid-cols-2 gap-1.5 overflow-y-auto pr-0.5 text-[10px]">
+                      {state.pois.map((poi) => (
+                        <button
+                          key={poi.id}
+                          type="button"
+                          onClick={() => jumpToTile(poi.col, poi.row)}
+                          title={`${poi.label} (${poi.col},${poi.row})`}
+                          className={`h-8 truncate border px-1.5 text-left ${
+                            selectedTileId === poi.tileId
+                              ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]'
+                              : 'border-[#262632] bg-[#0a0a0c] text-[#d8d4c8] hover:border-[#d8d4c8]'
+                          }`}
+                        >
+                          {poi.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="border-t border-[#262632] px-4 py-3">
+                    <div className="flex items-center justify-between gap-2 text-[10px]">
+                      <span className="text-[#9896a3]">{state.districts.length} districts · {state.roads.length} road tiles</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const manifest = logAssetManifestToConsole(state.tiles);
+                          setToast(`Logged ${manifest.uniqueKeysUsed} assetKeys to console`);
+                        }}
+                        className="border border-[#262632] bg-[#0a0a0c] px-2 py-1 text-[10px] text-[#d8d4c8] hover:border-[#6fa2d4]"
+                      >
+                        Asset Manifest
+                      </button>
+                    </div>
+                  </div>
+                  <div className="mt-auto border-t border-[#262632] p-4 text-[10px] leading-relaxed text-[#6c6a76]">
+                    Standing on <span className="text-[#d8d4c8]">{currentTile?.label ?? 'Road'}</span> · {activeVehicle ? activeVehicle.name : state.player.hasCar ? 'Borrowed car' : 'On foot'}
+                  </div>
+                </>
+              )}
             </aside>
           </div>
         )}
