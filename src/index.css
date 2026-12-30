@@ -124,3 +124,80 @@ select:focus-visible {
   outline: 1px solid #d8d4c8;
   outline-offset: 1px;
 }
+
+@keyframes splash-gold-sweep-on {
+  0% {
+    background-position: 140% 50%;
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  88% {
+    opacity: 1;
+  }
+  100% {
+    background-position: -40% 50%;
+    opacity: 0;
+  }
+}
+
+@keyframes splash-gold-sweep-off {
+  0% {
+    background-position: -40% 50%;
+    opacity: 0;
+  }
+  14% {
+    opacity: 0.9;
+  }
+  86% {
+    opacity: 0.9;
+  }
+  100% {
+    background-position: 140% 50%;
+    opacity: 0;
+  }
+}
+
+.splash-sweep-on {
+  background-image: linear-gradient(
+    105deg,
+    transparent 30%,
+    #9c722c 41%,
+    #d6a754 47%,
+    #f6e3a1 50%,
+    #d6a754 53%,
+    #9c722c 59%,
+    transparent 70%
+  );
+  background-size: 260% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: splash-gold-sweep-on 880ms steps(14, end) forwards;
+}
+
+.splash-sweep-off {
+  background-image: linear-gradient(
+    105deg,
+    transparent 32%,
+    #52505c 43%,
+    #9896a3 50%,
+    #52505c 57%,
+    transparent 68%
+  );
+  background-size: 260% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: splash-gold-sweep-off 720ms steps(12, end) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .splash-sweep-on,
+  .splash-sweep-off {
+    animation-duration: 300ms;
+    animation-timing-function: linear;
+  }
+}
+

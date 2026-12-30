@@ -2908,6 +2908,8 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
       const pGroundY = pyTileTop + halfH;
       const isJailed = player.prisonMonths > 0;
       const accent = isJailed ? '#ff923c' : '#58f29c';
+      const accentHi = isJailed ? '#ffd6ae' : '#b8ffd5';
+      const accentShade = isJailed ? '#b85814' : '#1f9e59';
       const accentRgb = isJailed ? '255, 146, 60' : '88, 242, 156';
 
       // Compute exact top anchor above whatever tile/structure the player occupies
@@ -2945,130 +2947,275 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
         pAnchorY = pGroundY - 5 * zoom;
       }
 
-      // Scale clamps keep beacon unmistakable at 34% zoom and balanced at 200% zoom
+      // Integer-snapped pixel-art beacon helpers (keeps free=green / jailed=orange razor crisp)
+      const reduceBeaconMotion =
+        typeof window !== 'undefined' &&
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
       const mScale = clamp(0.86 + zoom * 0.28, 0.94, 1.3);
-      const bob = Math.sin(now * 0.0048) * 2.4;
-      const pinR = 11.5 * mScale;
-      const pinTipY = pAnchorY - 5 * mScale + bob;
-      const pinCenterY = pinTipY - 19 * mScale;
+      const u = 2; // strict 2px pixel grid for zero subpixel seam blur
+      const bob = reduceBeaconMotion ? 0 : Math.round(Math.sin(now * 0.0052) * 1.4) * u;
+      const sn = (v: number) => Math.round(v);
+      const anchorX = sn(px);
+      const anchorY = sn(pAnchorY);
+      const pinTipY = anchorY - 4 * u + bob;
+      const pinH = 16 * u;
+      const pinTopY = pinTipY - pinH;
+      const pinCenterY = pinTopY + 7 * u;
+
+      const drawPixelIsoDiamond = (
+        cx: number,
+        cy: number,
+        rx: number,
+        ry: number,
+        pxSize: number,
+        color: string
+      ) => {
+        ctx.fillStyle = color;
+        const steps = Math.max(4, Math.round(rx / pxSize));
+        for (let i = 0; i <= steps; i++) {
+          const t = i / steps;
+          const ox = Math.round((t * rx) / pxSize) * pxSize;
+          const oy = Math.round(((1 - t) * ry) / pxSize) * pxSize;
+          ctx.fillRect(cx + ox - pxSize / 2, cy - oy - pxSize / 2, pxSize, pxSize);
+          ctx.fillRect(cx + ox - pxSize / 2, cy + oy - pxSize / 2, pxSize, pxSize);
+          ctx.fillRect(cx - ox - pxSize / 2, cy - oy - pxSize / 2, pxSize, pxSize);
+          ctx.fillRect(cx - ox - pxSize / 2, cy + oy - pxSize / 2, pxSize, pxSize);
+        }
+      };
+
+      const drawChamferTag = (
+        cx: number,
+        topY: number,
+        text: string,
+        opts: { showStem?: boolean; jailed?: boolean; compact?: boolean } = {}
+      ) => {
+        const fontPx = opts.compact ? 14 : Math.round(15 * clamp(mScale, 0.95, 1.15));
+        ctx.font = `400 ${fontPx}px "VT323", monospace`;
+        const tw = Math.ceil(ctx.measureText(text).width);
+        const pipSize = opts.compact ? 4 : 4;
+        const pipGap = 4;
+        const padX = opts.compact ? 5 : 6;
+        const innerW = pipSize + pipGap + tw + padX * 2;
+        const w = Math.ceil(innerW / u) * u;
+        const h = opts.compact ? 18 : 20;
+        const x = sn(cx - w / 2);
+        const y = sn(topY);
+
+        // Hard pixel drop shadow (offset down-right by 1 art pixel)
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.65)';
+        ctx.fillRect(x + u, y + u * 2, w - u * 2, h);
+        ctx.fillRect(x, y + u * 3, w, h - u * 2);
+
+        // Chamfered dark outer frame (cut 1-unit corners)
+        ctx.fillStyle = '#09090b';
+        ctx.fillRect(x + u, y, w - u * 2, h);
+        ctx.fillRect(x, y + u, w, h - u * 2);
+
+        // Crisp colored pixel border
+        ctx.fillStyle = accent;
+        ctx.fillRect(x + u, y, w - u * 2, u);
+        ctx.fillRect(x + u, y + h - u, w - u * 2, u);
+        ctx.fillRect(x, y + u, u, h - u * 2);
+        ctx.fillRect(x + w - u, y + u, u, h - u * 2);
+
+        // Top highlight lip & bottom shade lip for pixel bevel
+        ctx.fillStyle = accentHi;
+        ctx.fillRect(x + u * 2, y, Math.max(u, w - u * 4), u);
+        ctx.fillStyle = accentShade;
+        ctx.fillRect(x + u * 2, y + h - u, Math.max(u, w - u * 4), u);
+
+        // Solid dark interior
+        ctx.fillStyle = '#0a0a0d';
+        ctx.fillRect(x + u, y + u, w - u * 2, h - u * 2);
+
+        // Optional pixel corner notches inside border
+        ctx.fillStyle = accent;
+        ctx.fillRect(x + u, y + u, u, u);
+        ctx.fillRect(x + w - u * 2, y + u, u, u);
+        ctx.fillRect(x + u, y + h - u * 2, u, u);
+        ctx.fillRect(x + w - u * 2, y + h - u * 2, u, u);
+
+        // Downward connector stem pointing directly to the pin head
+        if (opts.showStem) {
+          ctx.fillStyle = '#09090b';
+          ctx.fillRect(cx - u * 2, y + h, u * 4, u);
+          ctx.fillStyle = accentShade;
+          ctx.fillRect(cx - u, y + h, u * 2, u);
+          ctx.fillStyle = '#09090b';
+          ctx.fillRect(cx - u, y + h + u, u * 2, u);
+        }
+
+        // Status pip + crisp pixel font text
+        const contentW = pipSize + pipGap + tw;
+        const startX = sn(cx - contentW / 2);
+        const pipY = sn(y + (h - pipSize) / 2);
+        const pipBlink = reduceBeaconMotion || opts.jailed ? true : Math.sin(now * 0.008) > -0.35;
+        ctx.fillStyle = pipBlink ? accent : accentShade;
+        ctx.fillRect(startX, pipY, pipSize, pipSize);
+        if (opts.jailed) {
+          // Tiny vertical bar cut inside pip when jailed
+          ctx.fillStyle = '#0a0a0d';
+          ctx.fillRect(startX + 1, pipY, 1, pipSize);
+          ctx.fillRect(startX + 3, pipY, 1, pipSize);
+        } else {
+          ctx.fillStyle = accentHi;
+          ctx.fillRect(startX, pipY, 2, 1);
+        }
+
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        const tx = startX + pipSize + pipGap;
+        const ty = sn(y + h / 2) + 1;
+        ctx.fillStyle = '#000000';
+        ctx.fillText(text, tx + 1, ty + 1);
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillText(text, tx, ty);
+        ctx.textBaseline = 'alphabetic';
+      };
+
+      const drawPixelPin = (cx: number, bottomTipY: number, jailed: boolean) => {
+        const map = [
+          '....#####....',
+          '..##HHHHH##..',
+          '.#HAAAAAAAH#.',
+          '.#AA#####AA#.',
+          '#HA##...##AH#',
+          '#AA#.....#AA#',
+          '#AA#.....#AA#',
+          '#AA#.....#AA#',
+          '#SA#.....#AS#',
+          '#SS#.....#SS#',
+          '.#SS#####SS#.',
+          '..#SSSSSSS#..',
+          '...#SSASS#...',
+          '....#SAS#....',
+          '.....#S#.....',
+          '......#......',
+        ];
+        const ox = sn(cx - (13 * u) / 2);
+        const oy = sn(bottomTipY - 16 * u);
+
+        // Soft pixel shadow behind pin silhouette
+        ctx.fillStyle = `rgba(${accentRgb}, 0.22)`;
+        ctx.fillRect(ox - u, oy + u * 2, 15 * u, 9 * u);
+        ctx.fillRect(ox + u, oy, 11 * u, 13 * u);
+
+        for (let r = 0; r < map.length; r++) {
+          const row = map[r];
+          for (let c = 0; c < row.length; c++) {
+            const ch = row[c];
+            if (ch === '.') {
+              // Dark inner medallion backing
+              if (r >= 4 && r <= 9 && c >= 4 && c <= 8) {
+                ctx.fillStyle = '#0d0d12';
+                ctx.fillRect(ox + c * u, oy + r * u, u, u);
+              }
+              continue;
+            }
+            if (ch === '#') ctx.fillStyle = '#09090b';
+            else if (ch === 'H') ctx.fillStyle = accentHi;
+            else if (ch === 'A') ctx.fillStyle = accent;
+            else ctx.fillStyle = accentShade;
+            ctx.fillRect(ox + c * u, oy + r * u, u, u);
+          }
+        }
+
+        // Crisp white pixel head-and-shoulders bust inside medallion
+        const bust = [
+          { x: 5, y: 5, w: 3, h: 2, c: '#f8fafc' },
+          { x: 5, y: 5, w: 2, h: 1, c: '#ffffff' },
+          { x: 6, y: 7, w: 1, h: 1, c: '#cbd5e1' },
+          { x: 5, y: 8, w: 3, h: 1, c: '#e2e8f0' },
+          { x: 4, y: 9, w: 5, h: 1, c: '#f8fafc' },
+        ];
+        for (const b of bust) {
+          ctx.fillStyle = b.c;
+          ctx.fillRect(ox + b.x * u, oy + b.y * u, b.w * u, b.h * u);
+        }
+
+        // Subtle prison cell bars framing the bust when jailed
+        if (jailed) {
+          ctx.fillStyle = '#64748b';
+          ctx.fillRect(ox + 4 * u, oy + 4 * u, Math.max(1, u - 1), 6 * u);
+          ctx.fillRect(ox + 8 * u + 1, oy + 4 * u, Math.max(1, u - 1), 6 * u);
+          ctx.fillStyle = '#94a3b8';
+          ctx.fillRect(ox + 4 * u, oy + 4 * u, 5 * u, 1);
+          ctx.fillStyle = '#1e293b';
+          ctx.fillRect(ox + 6 * u + 1, oy + 4 * u, 1, 6 * u);
+        }
+      };
 
       const isOffscreen =
         px < 20 ||
         px > rect.width - 20 ||
-        pinCenterY - pinR - 18 < 12 ||
+        pinTopY - 26 < 12 ||
         pGroundY + 12 > rect.height - 12;
 
       if (!isOffscreen) {
         offscreenBtnRef.current.active = false;
-
-        // 1. Highlighted tile diamond drawn on top of ground edges / subtle xray outline
         ctx.save();
+
+        // 1. Subtle tinted isometric tile fill + corner pixel outline
         ctx.beginPath();
         ctx.moveTo(px, pyTileTop);
         ctx.lineTo(px + halfW, pyTileTop + halfH);
         ctx.lineTo(px, pyTileTop + tileH);
         ctx.lineTo(px - halfW, pyTileTop + halfH);
         ctx.closePath();
-        ctx.strokeStyle = `rgba(${accentRgb}, ${0.55 + pulse * 0.4})`;
-        ctx.lineWidth = 2.0;
+        ctx.fillStyle = `rgba(${accentRgb}, ${0.09 + pulse * 0.08})`;
+        ctx.fill();
+        ctx.strokeStyle = `rgba(${accentRgb}, ${0.55 + pulse * 0.35})`;
+        ctx.lineWidth = 2;
         ctx.stroke();
 
-        // 2. Dual animated radar pulse rings centered on anchor point (screen-sized so visible when zoomed out)
-        const wave1 = (now * 0.00085) % 1;
+        // 2. Dual animated stepped pixel isometric radar diamonds
+        const wave1 = reduceBeaconMotion ? 0.32 : (now * 0.00078) % 1;
         const wave2 = (wave1 + 0.5) % 1;
         for (const w of [wave1, wave2]) {
-          const rx = (12 + w * 30) * mScale;
-          const ry = rx * 0.52;
-          ctx.beginPath();
-          ctx.ellipse(px, pAnchorY, rx, ry, 0, 0, Math.PI * 2);
-          ctx.strokeStyle = `rgba(${accentRgb}, ${(1 - w) * 0.78})`;
-          ctx.lineWidth = 2.0 * (1 - w * 0.45);
-          ctx.stroke();
+          const rx = sn((12 + w * 26) * mScale);
+          const ry = sn(rx * 0.52);
+          drawPixelIsoDiamond(
+            anchorX,
+            anchorY,
+            rx,
+            ry,
+            u,
+            `rgba(${accentRgb}, ${(1 - w) * 0.8})`
+          );
         }
 
-        // 3. Soft vertical light beam shaft rising straight up from the tile
-        const beamH = Math.max(46, 56 * mScale);
-        const beamGrad = ctx.createLinearGradient(px, pAnchorY, px, pAnchorY - beamH);
-        beamGrad.addColorStop(0, `rgba(${accentRgb}, 0.42)`);
-        beamGrad.addColorStop(0.55, `rgba(${accentRgb}, 0.14)`);
-        beamGrad.addColorStop(1, `rgba(${accentRgb}, 0)`);
-        ctx.fillStyle = beamGrad;
-        ctx.fillRect(px - 5 * mScale, pAnchorY - beamH, 10 * mScale, beamH);
+        // 3. Stepped pixel vertical light column with rising data ticks
+        const beamH = sn(Math.max(40, 48 * mScale) / u) * u;
+        ctx.fillStyle = `rgba(${accentRgb}, 0.16)`;
+        ctx.fillRect(anchorX - u * 2, anchorY - beamH, u * 4, beamH);
+        ctx.fillStyle = `rgba(${accentRgb}, 0.30)`;
+        ctx.fillRect(anchorX - u, anchorY - beamH + u * 2, u * 2, beamH - u * 2);
+        if (!reduceBeaconMotion) {
+          for (let k = 0; k < 3; k++) {
+            const pTick = ((now * 0.0012 + k / 3) % 1);
+            const ty = sn((anchorY - u * 2 - pTick * (beamH - u * 6)) / u) * u;
+            ctx.fillStyle = `rgba(${accentRgb}, ${(1 - pTick) * 0.9})`;
+            ctx.fillRect(anchorX - u, ty, u * 2, u);
+          }
+        }
 
-        // Anchor dot
-        ctx.beginPath();
-        ctx.arc(px, pAnchorY, 3.2 * mScale, 0, Math.PI * 2);
-        ctx.fillStyle = accent;
-        ctx.fill();
-        ctx.strokeStyle = '#09090b';
-        ctx.lineWidth = 1.4;
-        ctx.stroke();
-
-        // 4. Outer halo glow behind pin
-        const pinGlow = ctx.createRadialGradient(px, pinCenterY, pinR * 0.5, px, pinCenterY, pinR * 2.2);
-        pinGlow.addColorStop(0, `rgba(${accentRgb}, 0.45)`);
-        pinGlow.addColorStop(1, `rgba(${accentRgb}, 0)`);
-        ctx.fillStyle = pinGlow;
-        ctx.beginPath();
-        ctx.arc(px, pinCenterY, pinR * 2.2, 0, Math.PI * 2);
-        ctx.fill();
-
-        // 5. High-contrast map pin silhouette
-        ctx.beginPath();
-        ctx.arc(px, pinCenterY, pinR, Math.PI * 0.18, Math.PI * 0.82, true);
-        ctx.lineTo(px, pinTipY);
-        ctx.closePath();
+        // 4. Crisp pixel diamond anchor on the ground
         ctx.fillStyle = '#09090b';
-        ctx.fill();
-        ctx.lineWidth = 3.2;
-        ctx.strokeStyle = '#09090b';
-        ctx.stroke();
-
-        ctx.beginPath();
-        ctx.arc(px, pinCenterY, pinR - 1.2, Math.PI * 0.18, Math.PI * 0.82, true);
-        ctx.lineTo(px, pinTipY - 1.6);
-        ctx.closePath();
+        ctx.fillRect(anchorX - u * 2, anchorY - u, u * 4, u * 2);
+        ctx.fillRect(anchorX - u, anchorY - u * 2, u * 2, u * 4);
         ctx.fillStyle = accent;
-        ctx.fill();
+        ctx.fillRect(anchorX - u, anchorY - u, u * 2, u * 2);
+        ctx.fillStyle = accentHi;
+        ctx.fillRect(anchorX - u, anchorY - u, u, u);
 
-        // Dark inner circle medallion inside pin
-        ctx.beginPath();
-        ctx.arc(px, pinCenterY, pinR * 0.66, 0, Math.PI * 2);
-        ctx.fillStyle = '#09090b';
-        ctx.fill();
-
-        // Crisp player head-and-shoulders figure icon inside medallion
-        ctx.fillStyle = '#ffffff';
-        ctx.beginPath();
-        ctx.arc(px, pinCenterY - 2.1 * mScale, 2.7 * mScale, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.beginPath();
-        ctx.arc(px, pinCenterY + 5.2 * mScale, 4.4 * mScale, Math.PI, 0, false);
-        ctx.fill();
-
-        // 6. Sharp high-contrast floating YOU tag above pin (matches brutalist mono UI)
+        // 5. Pixel-art drop pin sprite + chamfered pixel YOU / YOU • JAIL tag
+        drawPixelPin(anchorX, pinTipY, isJailed);
         const tagText = isJailed ? 'YOU • JAIL' : 'YOU';
-        ctx.font = `700 ${Math.round(10 * mScale)}px "JetBrains Mono", monospace`;
-        const tw = ctx.measureText(tagText).width;
-        const bwTag = tw + 12 * mScale;
-        const bhTag = 16 * mScale;
-        const tagX = px - bwTag / 2;
-        const tagY = pinCenterY - pinR - bhTag - 4 * mScale;
+        drawChamferTag(anchorX, pinTopY - 24, tagText, { showStem: true, jailed: isJailed });
 
-        ctx.fillStyle = '#09090b';
-        ctx.fillRect(tagX, tagY, bwTag, bhTag);
-        ctx.strokeStyle = accent;
-        ctx.lineWidth = 1.6;
-        ctx.strokeRect(tagX, tagY, bwTag, bhTag);
-
-        ctx.fillStyle = '#ffffff';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(tagText, px, tagY + bhTag / 2 + 0.5);
-        ctx.textBaseline = 'alphabetic';
         ctx.restore();
       } else {
-        // Off-screen clickable edge pointer pointing back toward player
+        // Off-screen clickable pixel edge pointer pointing back toward player
         const padLeft = 42;
         const padRight = 64;
         const padTop = 58;
@@ -3087,47 +3234,47 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
         const txEdge = Math.abs(cos) > 0.001 ? halfWBox / Math.abs(cos) : 9999;
         const tyEdge = Math.abs(sin) > 0.001 ? halfHBox / Math.abs(sin) : 9999;
         const tEdge = Math.min(txEdge, tyEdge);
-        const ix = boxCenterX + cos * tEdge;
-        const iy = boxCenterY + sin * tEdge;
+        const ix = sn(boxCenterX + cos * tEdge);
+        const iy = sn(boxCenterY + sin * tEdge);
 
         offscreenBtnRef.current = { active: true, x: ix, y: iy, r: 30 };
 
         ctx.save();
-        // Pulsing ring
-        ctx.beginPath();
-        ctx.arc(ix, iy, 18 + pulse * 5, 0, Math.PI * 2);
-        ctx.strokeStyle = `rgba(${accentRgb}, ${0.35 + pulse * 0.45})`;
-        ctx.lineWidth = 1.8;
-        ctx.stroke();
+        // Pulsing stepped pixel diamond frame behind badge
+        const ringR = sn(20 + (reduceBeaconMotion ? 2 : pulse * 5));
+        drawPixelIsoDiamond(
+          ix,
+          iy,
+          ringR,
+          ringR,
+          u,
+          `rgba(${accentRgb}, ${0.38 + (reduceBeaconMotion ? 0.25 : pulse * 0.42)})`
+        );
 
-        // Directional chevron arrow
+        // Stepped pixel directional arrow pointing toward player
         ctx.save();
         ctx.translate(ix, iy);
         ctx.rotate(angle);
-        ctx.beginPath();
-        ctx.moveTo(22, 0);
-        ctx.lineTo(10, -8);
-        ctx.lineTo(10, 8);
-        ctx.closePath();
-        ctx.fillStyle = accent;
-        ctx.fill();
-        ctx.strokeStyle = '#09090b';
-        ctx.lineWidth = 1.4;
-        ctx.stroke();
+        const arrowCols = [
+          { x: 20, half: 7 },
+          { x: 22, half: 5 },
+          { x: 24, half: 3 },
+          { x: 26, half: 1 },
+        ];
+        ctx.fillStyle = '#09090b';
+        for (const col of arrowCols) {
+          ctx.fillRect(col.x - 2, -col.half - 2, 4, col.half * 2 + 4);
+        }
+        for (const col of arrowCols) {
+          ctx.fillStyle = accent;
+          ctx.fillRect(col.x, -col.half, 2, col.half * 2);
+          ctx.fillStyle = accentHi;
+          ctx.fillRect(col.x, -col.half, 2, 2);
+        }
         ctx.restore();
 
-        // Badge box
-        ctx.fillStyle = '#09090b';
-        ctx.fillRect(ix - 18, iy - 10, 36, 20);
-        ctx.strokeStyle = accent;
-        ctx.lineWidth = 1.8;
-        ctx.strokeRect(ix - 18, iy - 10, 36, 20);
-        ctx.fillStyle = '#ffffff';
-        ctx.font = '700 10px "JetBrains Mono", monospace';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText('YOU', ix, iy + 0.5);
-        ctx.textBaseline = 'alphabetic';
+        // Matching chamfered pixel badge box
+        drawChamferTag(ix, iy - 9, 'YOU', { jailed: isJailed, compact: true });
         ctx.restore();
       }
 

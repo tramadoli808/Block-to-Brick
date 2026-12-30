@@ -6,10 +6,12 @@ import {
   Download,
   FileJson,
   MapPin,
+  Package,
   RotateCcw,
   Save,
   Sparkles,
   Terminal,
+  Trash2,
   Upload,
   Users,
   X,
@@ -49,9 +51,30 @@ import { createRng } from '../game/utils';
 import { DEFAULT_RADIO_SETTINGS, type RadioSnapshot, radioEngine } from '../game/radioEngine';
 import { CRISIS_META } from '../game/engine';
 import type { CityCrisisKind, CrisisFrequencySetting, GameSettings, GameState, Gang, RadioSettings } from '../game/types';
+import {
+  type CustomFacialHairDef,
+  type CustomHairStyleDef,
+  deleteCustomFacialHair,
+  deleteCustomHairStyle,
+  loadCustomFacialHairs,
+  loadCustomHairStyles,
+} from '../game/customHairs';
+import {
+  type CustomOutfitDef,
+  deleteCustomOutfit,
+  loadCustomOutfits,
+} from '../game/customOutfits';
+import {
+  downloadJsonFile,
+  exportStylePackJson,
+  formatImportSummary,
+  importAnyStyleJson,
+  slugifyFilename,
+} from '../game/stylePacks';
 import { ColorGradeEditor } from './ColorGradeEditor';
 import { DevToolsPanel } from './DevToolsPanel';
 import { GangCustomizerPanel } from './GangCustomizerPanel';
+import { PixelPortrait } from './PixelPortrait';
 import { PWAInstallButton } from './PWAControls';
 import { RadioSettingsPanel } from './RadioSettingsPanel';
 
@@ -152,8 +175,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const fileRef = useRef<HTMLInputElement | null>(null);
   const packFileRef = useRef<HTMLInputElement | null>(null);
+  const styleFileRef = useRef<HTMLInputElement | null>(null);
   const [activeTab, setActiveTab] = useState<SettingsModalTab>(initialTab);
-  const [customSubTab, setCustomSubTab] = useState<'names' | 'cities' | 'gangs'>('names');
+  const [customSubTab, setCustomSubTab] = useState<'names' | 'cities' | 'gangs' | 'styles'>('names');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [confirmWipe, setConfirmWipe] = useState(false);
   const [showManifestKeys, setShowManifestKeys] = useState(false);
@@ -165,6 +189,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [copiedPack, setCopiedPack] = useState(false);
   const [testSample, setTestSample] = useState<string | null>(null);
   const [testGangSample, setTestGangSample] = useState<Gang[] | null>(null);
+  const [customHairs, setCustomHairs] = useState<CustomHairStyleDef[]>(() => loadCustomHairStyles());
+  const [customFacials, setCustomFacials] = useState<CustomFacialHairDef[]>(() => loadCustomFacialHairs());
+  const [customOutfits, setCustomOutfits] = useState<CustomOutfitDef[]>(() => loadCustomOutfits());
+  const [stylePackName, setStylePackName] = useState('My Style Pack');
+  const [showStylePaste, setShowStylePaste] = useState(false);
+  const [stylePasteText, setStylePasteText] = useState('');
+  const [copiedStylePack, setCopiedStylePack] = useState(false);
+  const [styleFeedback, setStyleFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [radioSnap, setRadioSnap] = useState<RadioSnapshot>(() => radioEngine.getSnapshot());
 
   useEffect(() => {
@@ -176,10 +208,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   useEffect(() => {
     if (open) {
-      setActiveTab(initialTab);
+      setActiveTab(initialTab === 'dev' && !onDevUpdateState ? 'general' : initialTab);
       setPacks(loadCustomPacks());
+      setCustomHairs(loadCustomHairStyles());
+      setCustomFacials(loadCustomFacialHairs());
+      setCustomOutfits(loadCustomOutfits());
+      setStyleFeedback(null);
     }
-  }, [open, initialTab]);
+  }, [open, initialTab, onDevUpdateState]);
+
+  useEffect(() => {
+    if (activeTab === 'dev' && !onDevUpdateState) {
+      setActiveTab('general');
+    }
+  }, [activeTab, onDevUpdateState]);
 
   const manifest = useMemo(() => exportAssetManifest(state.tiles, false), [state.tiles]);
 
@@ -1066,8 +1108,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 )}
               </section>
 
-              {/* Sub-navigation for Name Pools / City Pools / Gangs */}
-              <div className="grid grid-cols-3 gap-1.5">
+              {/* Sub-navigation for Name Pools / City Pools / Gangs / Style Packs */}
+              <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
                 {(() => {
                   const nameCount =
                     packs.namePools.maleFirst.length +
@@ -1088,12 +1130,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     packs.gangPools.suffixes.length +
                     packs.gangPools.vibes.length +
                     (packs.customGangs?.length ?? 0);
+                  const styleCount = customHairs.length + customFacials.length + customOutfits.length;
                   return (
                     <>
                       <button
                         type="button"
                         onClick={() => setCustomSubTab('names')}
-                        className={`flex h-9 items-center justify-center gap-1.5 border text-[11px] font-semibold ${
+                        className={`flex h-9 items-center justify-center gap-1.5 whitespace-nowrap shrink-0 border text-[11px] font-semibold ${
                           customSubTab === 'names'
                             ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]'
                             : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
@@ -1105,7 +1148,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <button
                         type="button"
                         onClick={() => setCustomSubTab('cities')}
-                        className={`flex h-9 items-center justify-center gap-1.5 border text-[11px] font-semibold ${
+                        className={`flex h-9 items-center justify-center gap-1.5 whitespace-nowrap shrink-0 border text-[11px] font-semibold ${
                           customSubTab === 'cities'
                             ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]'
                             : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
@@ -1117,7 +1160,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <button
                         type="button"
                         onClick={() => setCustomSubTab('gangs')}
-                        className={`flex h-9 items-center justify-center gap-1.5 border text-[11px] font-semibold ${
+                        className={`flex h-9 items-center justify-center gap-1.5 whitespace-nowrap shrink-0 border text-[11px] font-semibold ${
                           customSubTab === 'gangs'
                             ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]'
                             : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
@@ -1125,6 +1168,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       >
                         <Sparkles className="h-3.5 w-3.5" /> Gangs
                         {gangCount > 0 && <span className="text-[10px] text-[#c8963e] tabular-nums">({gangCount})</span>}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCustomSubTab('styles')}
+                        className={`flex h-9 items-center justify-center gap-1.5 whitespace-nowrap shrink-0 border text-[11px] font-semibold ${
+                          customSubTab === 'styles'
+                            ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]'
+                            : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
+                        }`}
+                      >
+                        <Package className="h-3.5 w-3.5" /> Styles
+                        {styleCount > 0 && <span className="text-[10px] text-[#4fb477] tabular-nums">({styleCount})</span>}
                       </button>
                     </>
                   );
@@ -1589,6 +1644,348 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   />
                 </section>
               )}
+
+              {/* STYLE STUDIO PACKS (HAIR, FACIAL HAIR & OUTFITS) */}
+              {customSubTab === 'styles' && (() => {
+                const totalStyles = customHairs.length + customFacials.length + customOutfits.length;
+                const previewSkin = state.player.skinTone || '#b07a52';
+                const previewHairCol = state.player.hairColor || '#181414';
+                const previewShirt = state.player.shirtColor || '#3a4a5e';
+                const previewGender = state.player.gender || 'man';
+
+                const applyStyleImportRaw = (raw: string, clearPaste = false) => {
+                  const res = importAnyStyleJson(raw);
+                  if (!res.ok) {
+                    setStyleFeedback({ kind: 'err', text: res.error });
+                    setStatusMsg(res.error);
+                    return;
+                  }
+                  setCustomHairs(res.hairs);
+                  setCustomFacials(res.facialStyles);
+                  setCustomOutfits(res.outfits);
+                  const summary = formatImportSummary(res);
+                  setStyleFeedback({ kind: 'ok', text: summary });
+                  setStatusMsg(summary);
+                  if (clearPaste) {
+                    setStylePasteText('');
+                    setShowStylePaste(false);
+                  }
+                };
+
+                const handleStyleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (!file) return;
+                  const reader = new FileReader();
+                  reader.onload = () => {
+                    applyStyleImportRaw(String(reader.result ?? ''), false);
+                  };
+                  reader.onerror = () => {
+                    setStyleFeedback({ kind: 'err', text: 'Could not read that .json file.' });
+                  };
+                  reader.readAsText(file);
+                };
+
+                const handleExportStylePack = () => {
+                  if (totalStyles === 0) return;
+                  const json = exportStylePackJson({
+                    name: stylePackName.trim() || 'My Style Pack',
+                    hairs: customHairs,
+                    facialStyles: customFacials,
+                    outfits: customOutfits,
+                  });
+                  const filename = `${slugifyFilename(stylePackName, 'style-pack')}.json`;
+                  downloadJsonFile(filename, json);
+                  const msg = `Exported ${totalStyles} style${totalStyles === 1 ? '' : 's'} to ${filename}.`;
+                  setStyleFeedback({ kind: 'ok', text: msg });
+                  setStatusMsg(msg);
+                };
+
+                const handleCopyStylePack = async () => {
+                  if (totalStyles === 0) return;
+                  const json = exportStylePackJson({
+                    name: stylePackName.trim() || 'My Style Pack',
+                    hairs: customHairs,
+                    facialStyles: customFacials,
+                    outfits: customOutfits,
+                  });
+                  try {
+                    await navigator.clipboard.writeText(json);
+                    setCopiedStylePack(true);
+                    setStyleFeedback({ kind: 'ok', text: 'Copied Style Pack JSON to clipboard.' });
+                    window.setTimeout(() => setCopiedStylePack(false), 1800);
+                  } catch {
+                    setStyleFeedback({ kind: 'err', text: 'Clipboard unavailable — use Export Pack (.json) instead.' });
+                  }
+                };
+
+                return (
+                  <section className="space-y-3">
+                    <div className="space-y-2.5 border border-[#262632] bg-[#0a0a0c] p-3">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <h4 className="text-xs font-semibold text-[#ecebe4]">Style Studio Packs</h4>
+                          <p className="text-[10px] text-[#9896a3]">
+                            Import custom hair, facial hair, or outfits from v2 packs, legacy packs, arrays, or single items. Ready in Setup &amp; Fade Lab right away.
+                          </p>
+                        </div>
+                        <span className="text-[10px] tabular-nums text-[#4fb477] whitespace-nowrap shrink-0">
+                          {customHairs.length} hair · {customFacials.length} facial · {customOutfits.length} outfit
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          value={stylePackName}
+                          maxLength={40}
+                          onChange={(e) => setStylePackName(e.target.value)}
+                          placeholder="Pack name for export..."
+                          className="h-9 min-w-[140px] flex-1 border border-[#262632] bg-[#111115] px-2.5 text-xs text-[#ecebe4] placeholder-[#595763] focus:border-[#d8d4c8] focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => styleFileRef.current?.click()}
+                          className="flex h-9 items-center gap-1.5 whitespace-nowrap shrink-0 border border-[#2e8b57] bg-[#121e17] px-2.5 text-[11px] font-semibold text-[#9be0b7] hover:bg-[#192b21]"
+                        >
+                          <Upload className="h-3.5 w-3.5" /> Upload .json
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowStylePaste((v) => !v)}
+                          className="h-9 whitespace-nowrap shrink-0 border border-[#262632] bg-[#111115] px-2.5 text-[11px] text-[#d8d4c8] hover:border-[#d8d4c8]"
+                        >
+                          {showStylePaste ? 'Hide Paste' : 'Paste JSON'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={totalStyles === 0}
+                          onClick={handleExportStylePack}
+                          className={`flex h-9 items-center gap-1.5 whitespace-nowrap shrink-0 border px-2.5 text-[11px] ${
+                            totalStyles > 0
+                              ? 'border-[#4a7ba7] bg-[#141d26] text-[#ecebe4] hover:border-[#7fb1de]'
+                              : 'cursor-not-allowed border-[#262632] bg-[#0f0f13] text-[#595763]'
+                          }`}
+                        >
+                          <Download className="h-3.5 w-3.5" /> Export Pack
+                        </button>
+                        <button
+                          type="button"
+                          disabled={totalStyles === 0}
+                          onClick={handleCopyStylePack}
+                          className={`flex h-9 items-center gap-1.5 whitespace-nowrap shrink-0 border px-2.5 text-[11px] ${
+                            totalStyles > 0
+                              ? 'border-[#262632] bg-[#18181f] text-[#d8d4c8] hover:border-[#d8d4c8]'
+                              : 'cursor-not-allowed border-[#262632] bg-[#0f0f13] text-[#595763]'
+                          }`}
+                        >
+                          {copiedStylePack ? (
+                            <Check className="h-3.5 w-3.5 text-[#4fb477]" />
+                          ) : (
+                            <ClipboardCopy className="h-3.5 w-3.5" />
+                          )}
+                          Copy JSON
+                        </button>
+                        <input
+                          ref={styleFileRef}
+                          type="file"
+                          accept=".json,application/json"
+                          onChange={handleStyleFileChange}
+                          className="hidden"
+                        />
+                      </div>
+
+                      {showStylePaste && (
+                        <div className="space-y-2 border-t border-[#262632] pt-2">
+                          <textarea
+                            rows={5}
+                            value={stylePasteText}
+                            onChange={(e) => setStylePasteText(e.target.value)}
+                            placeholder='Paste a Style Studio v2 pack, legacy hair/facial/outfit JSON, array, or single item here...'
+                            className="w-full resize-y border border-[#262632] bg-[#111115] p-2 font-mono text-[10px] text-[#ecebe4] placeholder-[#595763] focus:border-[#d8d4c8] focus:outline-none"
+                          />
+                          <div className="flex justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => applyStyleImportRaw(stylePasteText, true)}
+                              className="h-8 whitespace-nowrap shrink-0 border border-[#2e8b57] bg-[#121e17] px-3 text-[11px] font-semibold text-[#9be0b7] hover:bg-[#192b21]"
+                            >
+                              Import JSON
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {styleFeedback && (
+                        <div
+                          className={`border px-2.5 py-1.5 text-[11px] ${
+                            styleFeedback.kind === 'ok'
+                              ? 'border-[#2e8b57]/70 bg-[#121e17] text-[#9be0b7]'
+                              : 'border-[#b23a3a]/70 bg-[#1d1112] text-[#f0a3a3]'
+                          }`}
+                        >
+                          {styleFeedback.text}
+                        </div>
+                      )}
+                    </div>
+
+                    {totalStyles === 0 ? (
+                      <div className="border border-dashed border-[#262632] bg-[#0a0a0c] px-4 py-6 text-center">
+                        <div className="text-xs font-semibold text-[#d8d4c8]">No custom styles installed yet</div>
+                        <p className="mt-1 text-[10px] text-[#9896a3]">
+                          Upload or paste a Style Studio .json pack above to unlock custom hair, facial hair, and outfits.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="space-y-3">
+                        {customHairs.length > 0 && (
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between text-[11px] font-semibold text-[#d8d4c8]">
+                              <span>Head Hair</span>
+                              <span className="text-[10px] tabular-nums text-[#9896a3]">{customHairs.length}</span>
+                            </div>
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                              {customHairs.map((item) => (
+                                <div
+                                  key={item.id}
+                                  className="flex items-center gap-2.5 border border-[#262632] bg-[#0a0a0c] p-2"
+                                >
+                                  <div className="h-10 w-10 shrink-0 overflow-hidden border border-[#262632] bg-[#14141a]">
+                                    <PixelPortrait
+                                      skinTone={previewSkin}
+                                      gender={item.genderPool === 'unisex' ? previewGender : item.genderPool}
+                                      hairStyle="buzz"
+                                      hairColor={previewHairCol}
+                                      shirtColor={previewShirt}
+                                      age={24}
+                                      size={40}
+                                      customHairOverride={{
+                                        backSpans: item.backSpans,
+                                        frontSpans: item.frontSpans,
+                                        capBehavior: item.capBehavior,
+                                      }}
+                                    />
+                                  </div>
+                                  <div className="min-w-0 flex-1">
+                                    <div className="truncate text-[11px] font-semibold text-[#ecebe4]">{item.name}</div>
+                                    <div className="text-[10px] text-[#9896a3] tabular-nums">
+                                      {item.backSpans.length + item.frontSpans.length} spans · {item.genderPool}
+                                    </div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    aria-label={`Delete ${item.name}`}
+                                    onClick={() => {
+                                      setCustomHairs(deleteCustomHairStyle(item.id));
+                                      setStyleFeedback({ kind: 'ok', text: `Removed hair "${item.name}".` });
+                                    }}
+                                    className="flex h-7 w-7 shrink-0 items-center justify-center border border-[#262632] bg-[#14141a] text-[#9896a3] hover:border-[#b23a3a] hover:text-[#f0a3a3]"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {customFacials.length > 0 && (
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between text-[11px] font-semibold text-[#d8d4c8]">
+                              <span>Facial Hair</span>
+                              <span className="text-[10px] tabular-nums text-[#9896a3]">{customFacials.length}</span>
+                            </div>
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                              {customFacials.map((item) => (
+                                <div
+                                  key={item.id}
+                                  className="flex items-center gap-2.5 border border-[#262632] bg-[#0a0a0c] p-2"
+                                >
+                                  <div className="h-10 w-10 shrink-0 overflow-hidden border border-[#262632] bg-[#14141a]">
+                                    <PixelPortrait
+                                      skinTone={previewSkin}
+                                      gender="man"
+                                      hairStyle="buzz"
+                                      hairColor={previewHairCol}
+                                      shirtColor={previewShirt}
+                                      age={26}
+                                      size={40}
+                                      customFacialOverride={{ spans: item.spans }}
+                                    />
+                                  </div>
+                                  <div className="min-w-0 flex-1">
+                                    <div className="truncate text-[11px] font-semibold text-[#ecebe4]">{item.name}</div>
+                                    <div className="text-[10px] text-[#9896a3] tabular-nums">
+                                      {item.spans.length} spans
+                                    </div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    aria-label={`Delete ${item.name}`}
+                                    onClick={() => {
+                                      setCustomFacials(deleteCustomFacialHair(item.id));
+                                      setStyleFeedback({ kind: 'ok', text: `Removed facial hair "${item.name}".` });
+                                    }}
+                                    className="flex h-7 w-7 shrink-0 items-center justify-center border border-[#262632] bg-[#14141a] text-[#9896a3] hover:border-[#b23a3a] hover:text-[#f0a3a3]"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {customOutfits.length > 0 && (
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between text-[11px] font-semibold text-[#d8d4c8]">
+                              <span>Outfits</span>
+                              <span className="text-[10px] tabular-nums text-[#9896a3]">{customOutfits.length}</span>
+                            </div>
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                              {customOutfits.map((item) => (
+                                <div
+                                  key={item.id}
+                                  className="flex items-center gap-2.5 border border-[#262632] bg-[#0a0a0c] p-2"
+                                >
+                                  <div className="h-10 w-10 shrink-0 overflow-hidden border border-[#262632] bg-[#14141a]">
+                                    <PixelPortrait
+                                      skinTone={previewSkin}
+                                      gender={previewGender}
+                                      hairStyle={state.player.hairStyle || 'buzz'}
+                                      hairColor={previewHairCol}
+                                      shirtColor={previewShirt}
+                                      age={24}
+                                      size={40}
+                                      customOutfitOverride={{ spans: item.spans }}
+                                    />
+                                  </div>
+                                  <div className="min-w-0 flex-1">
+                                    <div className="truncate text-[11px] font-semibold text-[#ecebe4]">{item.name}</div>
+                                    <div className="text-[10px] text-[#9896a3] tabular-nums">
+                                      {item.spans.length} spans
+                                    </div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    aria-label={`Delete ${item.name}`}
+                                    onClick={() => {
+                                      setCustomOutfits(deleteCustomOutfit(item.id));
+                                      setStyleFeedback({ kind: 'ok', text: `Removed outfit "${item.name}".` });
+                                    }}
+                                    className="flex h-7 w-7 shrink-0 items-center justify-center border border-[#262632] bg-[#14141a] text-[#9896a3] hover:border-[#b23a3a] hover:text-[#f0a3a3]"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </section>
+                );
+              })()}
             </div>
           )}
 

@@ -9,11 +9,15 @@ import {
   Download,
   Eraser,
   FlipHorizontal2,
+  Hand,
   Lock,
   Minus,
+  Package,
   PaintBucket,
   Pipette,
+  Plus,
   Redo2,
+  RotateCcw,
   Save,
   Trash2,
   Undo2,
@@ -42,11 +46,7 @@ import {
   deleteCustomHairStyle,
   expandSpansToGrid,
   exportCustomFacialAsTs,
-  exportCustomFacialHairsJson,
   exportCustomHairAsTs,
-  exportCustomHairsJson,
-  importCustomFacialHairsJson,
-  importCustomHairsJson,
   loadCustomFacialHairs,
   loadCustomHairStyles,
   makeCustomFacialId,
@@ -67,8 +67,6 @@ import {
   deleteCustomOutfit,
   expandOutfitSpansToGrid,
   exportCustomOutfitAsTs,
-  exportCustomOutfitsJson,
-  importCustomOutfitsJson,
   loadCustomOutfits,
   makeCustomOutfitId,
   saveCustomOutfit,
@@ -78,6 +76,15 @@ import {
   type OutfitToneRole,
   type OutfitToneValue,
 } from '../game/customOutfits';
+import {
+  downloadJsonFile,
+  exportSingleItemJson,
+  exportStylePackJson,
+  formatImportSummary,
+  importAnyStyleJson,
+  slugifyFilename,
+  type ExportScope,
+} from '../game/stylePacks';
 import type { FacialHair, GameState, GangAccessory, Gender, HairStyle, OutfitStyle } from '../game/types';
 import {
   PixelPortrait,
@@ -337,6 +344,39 @@ export const HairMakerPanel: React.FC<HairMakerPanelProps> = ({ state, onUpdateS
   );
   const [showJsonBox, setShowJsonBox] = useState(false);
   const [jsonInput, setJsonInput] = useState('');
+  const [exportScope, setExportScope] = useState<ExportScope>('pack');
+  const [packName, setPackName] = useState('Custom Style Pack');
+  const [packAuthor, setPackAuthor] = useState('');
+  const [packIncludeHair, setPackIncludeHair] = useState(true);
+  const [packIncludeFacial, setPackIncludeFacial] = useState(true);
+  const [packIncludeOutfit, setPackIncludeOutfit] = useState(true);
+  const [jsonPretty, setJsonPretty] = useState(true);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Viewport pinch-zoom & pan state (shared across Head Hair, Facial Hair & Outfit modes)
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [panTool, setPanTool] = useState(false);
+  const [spaceHeld, setSpaceHeld] = useState(false);
+  const zoomRef = useRef(1);
+  const panRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  zoomRef.current = zoom;
+  panRef.current = pan;
+
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchStateRef = useRef<{
+    startDist: number;
+    startZoom: number;
+    startPan: { x: number; y: number };
+    startMid: { x: number; y: number };
+  } | null>(null);
+  const panDragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startPan: { x: number; y: number };
+  } | null>(null);
 
   // Pointer drawing state
   const overlayRef = useRef<HTMLCanvasElement | null>(null);
@@ -671,10 +711,107 @@ export const HairMakerPanel: React.FC<HairMakerPanelProps> = ({ state, onUpdateS
     [activeTool, nibSize, mirrorX, clipLock]
   );
 
+  const clampPanForZoom = useCallback((nextPan: { x: number; y: number }, z: number) => {
+    if (z <= 1) return { x: 0, y: 0 };
+    const vp = viewportRef.current;
+    const size = vp ? Math.min(vp.clientWidth, vp.clientHeight) : EDITOR_PX;
+    const maxOffset = Math.max(0, (size * (z - 1)) / 2 + size * 0.15);
+    return {
+      x: Math.max(-maxOffset, Math.min(maxOffset, nextPan.x)),
+      y: Math.max(-maxOffset, Math.min(maxOffset, nextPan.y)),
+    };
+  }, []);
+
+  const applyZoomAtPoint = useCallback(
+    (targetZoom: number, clientX?: number, clientY?: number) => {
+      const prevZoom = zoomRef.current;
+      const nextZoom = Math.max(1, Math.min(6, Math.round(targetZoom * 100) / 100));
+      if (nextZoom === 1) {
+        setZoom(1);
+        setPan({ x: 0, y: 0 });
+        return;
+      }
+      const vp = viewportRef.current;
+      if (vp && clientX !== undefined && clientY !== undefined) {
+        const rect = vp.getBoundingClientRect();
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + rect.height / 2;
+        const relX = clientX - cx - panRef.current.x;
+        const relY = clientY - cy - panRef.current.y;
+        const ratio = nextZoom / prevZoom;
+        const nextPan = {
+          x: panRef.current.x - relX * (ratio - 1),
+          y: panRef.current.y - relY * (ratio - 1),
+        };
+        setZoom(nextZoom);
+        setPan(clampPanForZoom(nextPan, nextZoom));
+      } else {
+        setZoom(nextZoom);
+        setPan(clampPanForZoom(panRef.current, nextZoom));
+      }
+    },
+    [clampPanForZoom]
+  );
+
+  const resetView = useCallback(() => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  }, []);
+
+  // Spacebar hold for quick desktop panning
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'Space') return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      setSpaceHeld(true);
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') setSpaceHeld(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, []);
+
+  // Non-passive wheel handler for trackpad pinch (ctrlKey) & mouse wheel zoom
+  useEffect(() => {
+    const vp = viewportRef.current;
+    if (!vp) return;
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey || zoomRef.current > 1 || e.deltaY < 0) {
+        e.preventDefault();
+        const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+        applyZoomAtPoint(zoomRef.current * factor, e.clientX, e.clientY);
+      }
+    };
+    vp.addEventListener('wheel', onWheel, { passive: false });
+    return () => vp.removeEventListener('wheel', onWheel);
+  }, [applyZoomAtPoint]);
+
+  const cancelActiveStroke = useCallback(() => {
+    if (drawingRef.current && strokeSnapshotRef.current) {
+      const snap = strokeSnapshotRef.current;
+      setBackGrid(snap.back);
+      setFrontGrid(snap.front);
+      setFacialGrid(snap.facial);
+      setOutfitGrid(snap.outfit);
+    }
+    drawingRef.current = false;
+    strokeSnapshotRef.current = null;
+    lastCellRef.current = null;
+    lineStartRef.current = null;
+    setLineEndCell(null);
+  }, []);
+
   const cellFromPointer = (e: React.PointerEvent<HTMLCanvasElement>): [number, number] | null => {
     const canvas = overlayRef.current;
     if (!canvas) return null;
     const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
     const rx = ((e.clientX - rect.left) / rect.width) * PORTRAIT_GRID_SIZE;
     const ry = ((e.clientY - rect.top) / rect.height) * PORTRAIT_GRID_SIZE;
     const cx = Math.max(0, Math.min(47, Math.floor(rx)));
@@ -684,6 +821,40 @@ export const HairMakerPanel: React.FC<HairMakerPanelProps> = ({ state, onUpdateS
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     e.preventDefault();
+    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic capture failures
+    }
+
+    // Two-finger pinch-to-zoom & pan gesture (works in every mode regardless of tool)
+    if (activePointersRef.current.size >= 2) {
+      cancelActiveStroke();
+      panDragRef.current = null;
+      const pts = Array.from(activePointersRef.current.values());
+      const dx = pts[1].x - pts[0].x;
+      const dy = pts[1].y - pts[0].y;
+      pinchStateRef.current = {
+        startDist: Math.max(12, Math.hypot(dx, dy)),
+        startZoom: zoomRef.current,
+        startPan: { ...panRef.current },
+        startMid: { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 },
+      };
+      return;
+    }
+
+    // Single-pointer pan (Pan tool, middle mouse button, or Space held)
+    if (panTool || spaceHeld || e.button === 1) {
+      panDragRef.current = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        startPan: { ...panRef.current },
+      };
+      return;
+    }
+
     const cell = cellFromPointer(e);
     if (!cell) return;
     const [cx, cy] = cell;
@@ -729,7 +900,6 @@ export const HairMakerPanel: React.FC<HairMakerPanelProps> = ({ state, onUpdateS
       return;
     }
 
-    e.currentTarget.setPointerCapture(e.pointerId);
     strokeSnapshotRef.current = makeSnapshot();
     drawingRef.current = true;
     lastCellRef.current = cell;
@@ -746,8 +916,54 @@ export const HairMakerPanel: React.FC<HairMakerPanelProps> = ({ state, onUpdateS
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (activePointersRef.current.has(e.pointerId)) {
+      activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+
+    // Active two-finger pinch-to-zoom & pan
+    if (activePointersRef.current.size >= 2 && pinchStateRef.current) {
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.max(12, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+      const mid = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
+      const st = pinchStateRef.current;
+      const nextZoom = Math.max(1, Math.min(6, st.startZoom * (dist / st.startDist)));
+      const vp = viewportRef.current;
+      if (vp) {
+        const rect = vp.getBoundingClientRect();
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + rect.height / 2;
+        const ratio = nextZoom / st.startZoom;
+        const rawPan = {
+          x: st.startPan.x + (mid.x - st.startMid.x) - (st.startMid.x - cx - st.startPan.x) * (ratio - 1),
+          y: st.startPan.y + (mid.y - st.startMid.y) - (st.startMid.y - cy - st.startPan.y) * (ratio - 1),
+        };
+        setZoom(Math.round(nextZoom * 100) / 100);
+        setPan(clampPanForZoom(rawPan, nextZoom));
+      } else {
+        setZoom(Math.round(nextZoom * 100) / 100);
+      }
+      setHoverCell(null);
+      return;
+    }
+
+    // Active single-pointer pan drag
+    if (panDragRef.current && panDragRef.current.pointerId === e.pointerId) {
+      const d = panDragRef.current;
+      setPan(
+        clampPanForZoom(
+          {
+            x: d.startPan.x + (e.clientX - d.startX),
+            y: d.startPan.y + (e.clientY - d.startY),
+          },
+          zoomRef.current
+        )
+      );
+      setHoverCell(null);
+      return;
+    }
+
     const cell = cellFromPointer(e);
-    setHoverCell(cell);
+    setHoverCell(panTool || spaceHeld ? null : cell);
     if (!drawingRef.current || !cell) return;
     const [cx, cy] = cell;
 
@@ -771,7 +987,19 @@ export const HairMakerPanel: React.FC<HairMakerPanelProps> = ({ state, onUpdateS
     });
   };
 
-  const finishStroke = () => {
+  const finishStroke = (e?: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e) {
+      activePointersRef.current.delete(e.pointerId);
+      if (panDragRef.current?.pointerId === e.pointerId) {
+        panDragRef.current = null;
+      }
+    } else {
+      activePointersRef.current.clear();
+      panDragRef.current = null;
+    }
+    if (activePointersRef.current.size < 2) {
+      pinchStateRef.current = null;
+    }
     if (!drawingRef.current) return;
     if (activeTool === 'line' && lineStartRef.current && lineEndCell) {
       const pts = bresenhamLine(lineStartRef.current[0], lineStartRef.current[1], lineEndCell[0], lineEndCell[1]);
@@ -1095,41 +1323,199 @@ export const HairMakerPanel: React.FC<HairMakerPanelProps> = ({ state, onUpdateS
     }
   };
 
+  const buildCurrentExportJson = useCallback((): { json: string; filename: string; summary: string } | null => {
+    const baseName = packName.trim() || 'Custom Style Pack';
+    if (exportScope === 'item') {
+      if (studioMode === 'outfit') {
+        if (outfitSpans.length === 0) {
+          onStatus('Draw some outfit pixels before exporting.');
+          return null;
+        }
+        const name = outfitName.trim() || 'Custom Fit';
+        const json = exportSingleItemJson({
+          category: 'outfit',
+          name,
+          author: packAuthor,
+          pretty: jsonPretty,
+          outfit: {
+            id: editingOutfitId ?? makeCustomOutfitId(name),
+            name,
+            spans: outfitSpans,
+            createdAt: Date.now(),
+          },
+        });
+        return { json, filename: `${slugifyFilename(name, 'outfit')}-outfit.json`, summary: `1 outfit ("${name}")` };
+      }
+      if (studioMode === 'facial') {
+        if (facialSpans.length === 0) {
+          onStatus('Draw some facial hair pixels before exporting.');
+          return null;
+        }
+        const name = facialName.trim() || 'Custom Beard';
+        const json = exportSingleItemJson({
+          category: 'facial',
+          name,
+          author: packAuthor,
+          pretty: jsonPretty,
+          facial: {
+            id: editingFacialId ?? makeCustomFacialId(name),
+            name,
+            spans: facialSpans,
+            createdAt: Date.now(),
+          },
+        });
+        return { json, filename: `${slugifyFilename(name, 'facial')}-facial.json`, summary: `1 facial ("${name}")` };
+      }
+      if (backSpans.length === 0 && frontSpans.length === 0) {
+        onStatus('Draw some hair pixels before exporting.');
+        return null;
+      }
+      const name = hairName.trim() || 'Custom Cut';
+      const json = exportSingleItemJson({
+        category: 'hair',
+        name,
+        author: packAuthor,
+        pretty: jsonPretty,
+        hair: {
+          id: editingHairId ?? makeCustomHairId(name),
+          name,
+          genderPool,
+          capBehavior,
+          backSpans,
+          frontSpans,
+          createdAt: Date.now(),
+        },
+      });
+      return { json, filename: `${slugifyFilename(name, 'hair')}-hair.json`, summary: `1 hairstyle ("${name}")` };
+    }
+
+    if (exportScope === 'mode') {
+      const hairs = studioMode === 'hair' ? savedStyles : [];
+      const facialStyles = studioMode === 'facial' ? savedFacials : [];
+      const outfits = studioMode === 'outfit' ? savedOutfits : [];
+      const total = hairs.length + facialStyles.length + outfits.length;
+      if (total === 0) {
+        onStatus(`Save at least one ${studioMode} style before exporting this mode.`);
+        return null;
+      }
+      const label = studioMode === 'outfit' ? 'outfits' : studioMode === 'facial' ? 'facials' : 'hairs';
+      const json = exportStylePackJson({
+        name: `${baseName} (${label})`,
+        author: packAuthor,
+        hairs,
+        facialStyles,
+        outfits,
+        pretty: jsonPretty,
+      });
+      return {
+        json,
+        filename: `${slugifyFilename(baseName)}-${label}.json`,
+        summary: `${total} ${studioMode} item(s)`,
+      };
+    }
+
+    // Full unified pack (any combination of hair, facial, outfit)
+    const hairs = packIncludeHair ? savedStyles : [];
+    const facialStyles = packIncludeFacial ? savedFacials : [];
+    const outfits = packIncludeOutfit ? savedOutfits : [];
+    const total = hairs.length + facialStyles.length + outfits.length;
+    if (total === 0) {
+      onStatus('Select at least one non-empty category to export a pack.');
+      return null;
+    }
+    const json = exportStylePackJson({
+      name: baseName,
+      author: packAuthor,
+      hairs,
+      facialStyles,
+      outfits,
+      pretty: jsonPretty,
+    });
+    return {
+      json,
+      filename: `${slugifyFilename(baseName)}-pack.json`,
+      summary: `${hairs.length} hair · ${facialStyles.length} facial · ${outfits.length} outfit`,
+    };
+  }, [
+    exportScope,
+    studioMode,
+    packName,
+    packAuthor,
+    jsonPretty,
+    packIncludeHair,
+    packIncludeFacial,
+    packIncludeOutfit,
+    savedStyles,
+    savedFacials,
+    savedOutfits,
+    outfitSpans,
+    outfitName,
+    editingOutfitId,
+    facialSpans,
+    facialName,
+    editingFacialId,
+    backSpans,
+    frontSpans,
+    hairName,
+    editingHairId,
+    genderPool,
+    capBehavior,
+    onStatus,
+  ]);
+
   const handleExportJson = () => {
-    if (studioMode === 'outfit') {
-      setJsonInput(exportCustomOutfitsJson(savedOutfits));
+    const built = buildCurrentExportJson();
+    if (!built) return;
+    setJsonInput(built.json);
+    setShowJsonBox(true);
+    onStatus(`Generated JSON (${built.summary} · ${built.json.length.toLocaleString()} bytes).`);
+  };
+
+  const handleDownloadJson = () => {
+    const built = buildCurrentExportJson();
+    if (!built) return;
+    setJsonInput(built.json);
+    downloadJsonFile(built.filename, built.json);
+    onStatus(`Downloaded ${built.filename} (${built.summary}).`);
+  };
+
+  const handleCopyJson = async () => {
+    const built = buildCurrentExportJson();
+    if (!built) return;
+    setJsonInput(built.json);
+    try {
+      await navigator.clipboard.writeText(built.json);
+      onStatus(`Copied JSON (${built.summary}) to clipboard.`);
+    } catch {
       setShowJsonBox(true);
-      onStatus(`Ready JSON export for ${savedOutfits.length} saved custom outfit(s).`);
-    } else if (studioMode === 'facial') {
-      setJsonInput(exportCustomFacialHairsJson(savedFacials));
-      setShowJsonBox(true);
-      onStatus(`Ready JSON export for ${savedFacials.length} saved facial style(s).`);
-    } else {
-      setJsonInput(exportCustomHairsJson(savedStyles));
-      setShowJsonBox(true);
-      onStatus(`Ready JSON export for ${savedStyles.length} saved hair style(s).`);
+      onStatus('Clipboard blocked — JSON loaded in the box below.');
     }
   };
 
-  const handleImportJson = () => {
-    if (studioMode === 'outfit') {
-      const res = importCustomOutfitsJson(jsonInput);
-      if (!res.ok) return onStatus(res.error);
-      setSavedOutfits(res.outfits);
-      onStatus(`Imported custom outfit pack (${res.addedCount} new, ${res.outfits.length} total).`);
-      return;
-    }
-    if (studioMode === 'facial') {
-      const res = importCustomFacialHairsJson(jsonInput);
-      if (!res.ok) return onStatus(res.error);
-      setSavedFacials(res.styles);
-      onStatus(`Imported custom facial pack (${res.addedCount} new, ${res.styles.length} total).`);
-      return;
-    }
-    const res = importCustomHairsJson(jsonInput);
+  const handleImportJson = (rawOverride?: string) => {
+    const source = rawOverride ?? jsonInput;
+    const res = importAnyStyleJson(source);
     if (!res.ok) return onStatus(res.error);
-    setSavedStyles(res.styles);
-    onStatus(`Imported custom hair pack (${res.addedCount} new, ${res.styles.length} total).`);
+    setSavedStyles(res.hairs);
+    setSavedFacials(res.facialStyles);
+    setSavedOutfits(res.outfits);
+    if (res.packName) setPackName(res.packName);
+    onStatus(formatImportSummary(res));
+  };
+
+  const handleUploadJsonFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = typeof reader.result === 'string' ? reader.result : '';
+      setJsonInput(text);
+      setShowJsonBox(true);
+      handleImportJson(text);
+    };
+    reader.onerror = () => onStatus('Failed to read JSON file.');
+    reader.readAsText(file);
   };
 
   const toolBtn = (active: boolean) =>
@@ -1497,39 +1883,124 @@ export const HairMakerPanel: React.FC<HairMakerPanelProps> = ({ state, onUpdateS
             </div>
           </div>
 
-          {/* 48x48 LAYERED MANNEQUIN + INTERACTIVE CANVAS */}
+          {/* 48x48 LAYERED MANNEQUIN + PINCH-ZOOM INTERACTIVE CANVAS */}
           <div className="flex flex-col items-center justify-center border border-[#262632] bg-[#070709] p-3">
-            <div className="relative h-[384px] w-[384px] max-w-full border border-[#262632] bg-[#111115]">
-              <PixelPortrait
-                skinTone={previewSkin}
-                gender={previewGender}
-                hairStyle={studioMode === 'hair' ? 'bald' : previewHairStyle}
-                hairColor={previewHairColor}
-                facialHair={studioMode === 'facial' ? 'none' : previewFacialHair}
-                shirtColor={previewShirtColor}
-                bandanaColor={effectiveBandanaColor}
-                gangAccessory={previewAccessory}
-                age={previewAge}
-                dead={previewDead}
-                size={EDITOR_PX}
-                seed="hair_maker_mannequin"
-                className="!border-0"
-                customHairOverride={studioMode === 'hair' ? customHairOverride : undefined}
-                customFacialOverride={studioMode === 'facial' ? customFacialOverride : undefined}
-                customOutfitOverride={studioMode === 'outfit' ? customOutfitOverride : undefined}
-              />
-              <canvas
-                ref={overlayRef}
-                width={EDITOR_PX}
-                height={EDITOR_PX}
-                onContextMenu={(e) => e.preventDefault()}
-                onPointerDown={handlePointerDown}
-                onPointerMove={handlePointerMove}
-                onPointerUp={finishStroke}
-                onPointerCancel={finishStroke}
-                onPointerLeave={() => setHoverCell(null)}
-                className="pixelated absolute inset-0 h-full w-full cursor-crosshair touch-none"
-              />
+            {/* ZOOM & PAN BAR */}
+            <div className="mb-2 flex w-full max-w-[384px] flex-wrap items-center justify-between gap-1 text-[10px]">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => applyZoomAtPoint(zoom - 0.5)}
+                  disabled={zoom <= 1}
+                  title="Zoom out"
+                  className="flex h-7 w-7 items-center justify-center border border-[#262632] bg-[#111115] text-[#ecebe4] hover:border-[#d6a754] disabled:opacity-40"
+                >
+                  <Minus className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={resetView}
+                  title="Reset zoom to 100%"
+                  className="h-7 min-w-[44px] border border-[#262632] bg-[#111115] px-1.5 font-mono text-[10px] tabular-nums text-[#ecebe4] hover:border-[#d6a754]"
+                >
+                  {Math.round(zoom * 100)}%
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyZoomAtPoint(zoom + 0.5)}
+                  disabled={zoom >= 6}
+                  title="Zoom in"
+                  className="flex h-7 w-7 items-center justify-center border border-[#262632] bg-[#111115] text-[#ecebe4] hover:border-[#d6a754] disabled:opacity-40"
+                >
+                  <Plus className="h-3 w-3" />
+                </button>
+                {[1, 2, 4].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => (preset === 1 ? resetView() : applyZoomAtPoint(preset))}
+                    className={`h-7 border px-1.5 font-mono text-[10px] tabular-nums ${
+                      Math.abs(zoom - preset) < 0.05
+                        ? 'border-[#d6a754] bg-[#211a10] text-[#ecebe4]'
+                        : 'border-[#262632] bg-[#111115] text-[#9896a3] hover:text-[#ecebe4]'
+                    }`}
+                  >
+                    {preset}×
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setPanTool((v) => !v)}
+                  title="Pan tool (drag canvas when zoomed in; also works with 2 fingers or holding Space)"
+                  className={`flex h-7 items-center gap-1 whitespace-nowrap border px-2 text-[10px] font-semibold ${
+                    panTool || spaceHeld
+                      ? 'border-[#d6a754] bg-[#211a10] text-[#ecebe4]'
+                      : 'border-[#262632] bg-[#111115] text-[#9896a3] hover:text-[#ecebe4]'
+                  }`}
+                >
+                  <Hand className="h-3 w-3" /> Pan
+                </button>
+                {(zoom > 1 || pan.x !== 0 || pan.y !== 0) && (
+                  <button
+                    type="button"
+                    onClick={resetView}
+                    title="Reset zoom and pan"
+                    className="flex h-7 w-7 items-center justify-center border border-[#262632] bg-[#111115] text-[#9896a3] hover:border-[#d6a754] hover:text-[#ecebe4]"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div
+              ref={viewportRef}
+              className="relative h-[384px] w-[384px] max-w-full overflow-hidden border border-[#262632] bg-[#111115] touch-none select-none"
+            >
+              <div
+                style={{
+                  transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+                  transformOrigin: 'center center',
+                }}
+                className="relative h-full w-full will-change-transform"
+              >
+                <PixelPortrait
+                  skinTone={previewSkin}
+                  gender={previewGender}
+                  hairStyle={studioMode === 'hair' ? 'bald' : previewHairStyle}
+                  hairColor={previewHairColor}
+                  facialHair={studioMode === 'facial' ? 'none' : previewFacialHair}
+                  shirtColor={previewShirtColor}
+                  bandanaColor={effectiveBandanaColor}
+                  gangAccessory={previewAccessory}
+                  age={previewAge}
+                  dead={previewDead}
+                  size={EDITOR_PX}
+                  seed="hair_maker_mannequin"
+                  className="!border-0 h-full w-full"
+                  customHairOverride={studioMode === 'hair' ? customHairOverride : undefined}
+                  customFacialOverride={studioMode === 'facial' ? customFacialOverride : undefined}
+                  customOutfitOverride={studioMode === 'outfit' ? customOutfitOverride : undefined}
+                />
+                <canvas
+                  ref={overlayRef}
+                  width={EDITOR_PX}
+                  height={EDITOR_PX}
+                  onContextMenu={(e) => e.preventDefault()}
+                  onPointerDown={handlePointerDown}
+                  onPointerMove={handlePointerMove}
+                  onPointerUp={finishStroke}
+                  onPointerCancel={finishStroke}
+                  onPointerLeave={(e) => {
+                    if (e.buttons === 0) setHoverCell(null);
+                  }}
+                  className={`pixelated absolute inset-0 h-full w-full touch-none ${
+                    panTool || spaceHeld ? 'cursor-grab active:cursor-grabbing' : 'cursor-crosshair'
+                  }`}
+                />
+              </div>
             </div>
 
             {/* CANVAS CONTROLS & NUDGE */}
@@ -1598,10 +2069,10 @@ export const HairMakerPanel: React.FC<HairMakerPanelProps> = ({ state, onUpdateS
                 {hoverCell
                   ? `x:${hoverCell[0]} y:${hoverCell[1]}${clipLock ? ' · clip lock' : ''}`
                   : clipLock
-                    ? 'Clip ON · paints only inside drawn pixels'
+                    ? 'Clip ON · pinch or scroll to zoom'
                     : studioMode === 'outfit'
-                      ? '48×48 grid · dashed line = collar row y:32'
-                      : '48×48 grid · right-click erases'}
+                      ? 'Pinch/scroll zoom · dashed y:32 collar'
+                      : 'Pinch or scroll to zoom · right-click erases'}
               </span>
               <span>
                 {studioMode === 'outfit'
@@ -1865,46 +2336,173 @@ export const HairMakerPanel: React.FC<HairMakerPanelProps> = ({ state, onUpdateS
               </button>
               <button
                 type="button"
-                onClick={handleExportJson}
-                className="flex h-7 items-center gap-1 whitespace-nowrap border border-[#262632] bg-[#111115] px-2 text-[10px] text-[#d8d4c8] hover:border-[#d6a754]"
-              >
-                <Download className="h-3 w-3" /> JSON
-              </button>
-              <button
-                type="button"
                 onClick={() => setShowJsonBox((v) => !v)}
-                className="flex h-7 items-center gap-1 whitespace-nowrap border border-[#262632] bg-[#111115] px-2 text-[10px] text-[#d8d4c8] hover:border-[#d6a754]"
+                className={`flex h-7 flex-1 items-center justify-center gap-1 whitespace-nowrap border px-2 text-[10px] font-semibold ${
+                  showJsonBox
+                    ? 'border-[#d6a754] bg-[#211a10] text-[#ecebe4]'
+                    : 'border-[#262632] bg-[#111115] text-[#d8d4c8] hover:border-[#d6a754]'
+                }`}
               >
-                <Upload className="h-3 w-3" /> Import
+                <Package className="h-3 w-3" /> Export / Pack
               </button>
             </div>
 
             {showJsonBox && (
-              <div className="space-y-1.5 border-t border-[#1e1e26] pt-2">
+              <div className="space-y-2 border-t border-[#1e1e26] pt-2 text-[10px]">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={handleUploadJsonFile}
+                  className="hidden"
+                />
+
+                {/* Scope selector */}
+                <div className="grid grid-cols-3 border border-[#262632] bg-[#111115]">
+                  {(
+                    [
+                      { id: 'item', label: 'Current Item' },
+                      { id: 'mode', label: 'This Mode' },
+                      { id: 'pack', label: 'Full Pack' },
+                    ] as const
+                  ).map((sc) => (
+                    <button
+                      key={sc.id}
+                      type="button"
+                      onClick={() => setExportScope(sc.id)}
+                      className={`h-7 whitespace-nowrap text-[10px] font-semibold transition-colors ${
+                        exportScope === sc.id
+                          ? 'bg-[#211a10] text-[#ecebe4]'
+                          : 'text-[#9896a3] hover:text-[#ecebe4]'
+                      }`}
+                    >
+                      {sc.label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Pack meta */}
+                <div className="grid grid-cols-2 gap-1.5">
+                  <input
+                    type="text"
+                    value={packName}
+                    onChange={(e) => setPackName(e.target.value)}
+                    placeholder="Pack name"
+                    maxLength={40}
+                    className="h-7 border border-[#262632] bg-[#111115] px-2 text-[10px] text-[#ecebe4] focus:border-[#d6a754] focus:outline-none"
+                  />
+                  <input
+                    type="text"
+                    value={packAuthor}
+                    onChange={(e) => setPackAuthor(e.target.value)}
+                    placeholder="Author (optional)"
+                    maxLength={32}
+                    className="h-7 border border-[#262632] bg-[#111115] px-2 text-[10px] text-[#ecebe4] focus:border-[#d6a754] focus:outline-none"
+                  />
+                </div>
+
+                {/* Category toggles for Full Pack */}
+                {exportScope === 'pack' && (
+                  <div className="flex flex-wrap items-center gap-2 text-[10px] text-[#d8d4c8]">
+                    <label className="flex cursor-pointer items-center gap-1">
+                      <input
+                        type="checkbox"
+                        checked={packIncludeHair}
+                        onChange={(e) => setPackIncludeHair(e.target.checked)}
+                        className="accent-[#d6a754]"
+                      />
+                      <span className="tabular-nums">Hair ({savedStyles.length})</span>
+                    </label>
+                    <label className="flex cursor-pointer items-center gap-1">
+                      <input
+                        type="checkbox"
+                        checked={packIncludeFacial}
+                        onChange={(e) => setPackIncludeFacial(e.target.checked)}
+                        className="accent-[#d6a754]"
+                      />
+                      <span className="tabular-nums">Facial ({savedFacials.length})</span>
+                    </label>
+                    <label className="flex cursor-pointer items-center gap-1">
+                      <input
+                        type="checkbox"
+                        checked={packIncludeOutfit}
+                        onChange={(e) => setPackIncludeOutfit(e.target.checked)}
+                        className="accent-[#d6a754]"
+                      />
+                      <span className="tabular-nums">Outfits ({savedOutfits.length})</span>
+                    </label>
+                  </div>
+                )}
+
+                {/* Format + Export action strip */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setJsonPretty((p) => !p)}
+                    className="h-7 border border-[#262632] bg-[#111115] px-2 text-[10px] text-[#9896a3] hover:text-[#ecebe4]"
+                  >
+                    {jsonPretty ? 'Pretty' : 'Minified'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExportJson}
+                    className="h-7 border border-[#262632] bg-[#18181f] px-2 text-[10px] font-semibold text-[#ecebe4] hover:border-[#d6a754]"
+                  >
+                    Preview
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCopyJson}
+                    className="flex h-7 items-center gap-1 border border-[#262632] bg-[#18181f] px-2 text-[10px] font-semibold text-[#ecebe4] hover:border-[#d6a754]"
+                  >
+                    <ClipboardCopy className="h-3 w-3" /> Copy
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadJson}
+                    className="flex h-7 flex-1 items-center justify-center gap-1 whitespace-nowrap border border-[#d6a754] bg-[#211a10] px-2 text-[10px] font-semibold text-[#ecebe4] hover:bg-[#2c2214]"
+                  >
+                    <Download className="h-3 w-3" /> Download .json
+                  </button>
+                </div>
+
+                {/* JSON textarea */}
                 <textarea
                   value={jsonInput}
                   onChange={(e) => setJsonInput(e.target.value)}
-                  rows={4}
-                  placeholder={`Paste exported custom ${
-                    studioMode === 'outfit' ? 'outfit' : studioMode === 'facial' ? 'facial hair' : 'hair'
-                  } JSON here...`}
+                  rows={5}
+                  placeholder="Generated JSON appears here, or paste any v2 style pack / legacy hair, facial, or outfit JSON to import..."
                   className="w-full border border-[#262632] bg-[#111115] p-2 font-mono text-[10px] text-[#ecebe4] focus:border-[#d6a754] focus:outline-none"
                 />
-                <div className="flex justify-end gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setShowJsonBox(false)}
-                    className="h-7 border border-[#262632] bg-[#111115] px-2 text-[10px] text-[#9896a3]"
-                  >
-                    Close
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleImportJson}
-                    className="h-7 border border-[#d6a754] bg-[#211a10] px-2.5 text-[10px] font-semibold text-[#ecebe4]"
-                  >
-                    Import Pack
-                  </button>
+
+                {/* Import action strip */}
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="text-[9px] tabular-nums text-[#9896a3]">
+                    {jsonInput.length > 0 ? `${jsonInput.length.toLocaleString()} bytes` : 'Accepts packs or single items'}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="flex h-7 items-center gap-1 whitespace-nowrap border border-[#262632] bg-[#111115] px-2 text-[10px] text-[#d8d4c8] hover:border-[#d6a754]"
+                    >
+                      <Upload className="h-3 w-3" /> File
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleImportJson()}
+                      className="h-7 whitespace-nowrap border border-[#2e8b57] bg-[#132118] px-2.5 text-[10px] font-semibold text-[#7ed6a1]"
+                    >
+                      Import JSON
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowJsonBox(false)}
+                      className="h-7 border border-[#262632] bg-[#111115] px-2 text-[10px] text-[#9896a3]"
+                    >
+                      Close
+                    </button>
+                  </div>
                 </div>
               </div>
             )}

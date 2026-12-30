@@ -406,6 +406,24 @@ const Meter: React.FC<{
 export default function App() {
   const [showSplash, setShowSplash] = useState<boolean>(true);
   const [splashClosing, setSplashClosing] = useState<boolean>(false);
+  const [devMode, setDevMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('btb_dev_mode_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const handleToggleDevMode = useCallback((): boolean => {
+    const next = !devMode;
+    setDevMode(next);
+    try {
+      if (next) localStorage.setItem('btb_dev_mode_v1', '1');
+      else localStorage.removeItem('btb_dev_mode_v1');
+    } catch {
+      // Ignore storage errors
+    }
+    return next;
+  }, [devMode]);
   const [state, setState] = useState<GameState>(() => loadSavedGame());
   const [hasSavedRun, setHasSavedRun] = useState<boolean>(() => {
     try {
@@ -2219,6 +2237,8 @@ export default function App() {
       >
         <SplashScreen
           hasSavedRun={hasSavedRun}
+          devMode={devMode}
+          onToggleDevMode={handleToggleDevMode}
           onContinue={handleSplashContinue}
           onNewRun={handleSplashNewRun}
         >
@@ -2909,6 +2929,7 @@ export default function App() {
           onApplyCityPools={handleApplyCityPools}
           onSyncCustomGangs={handleSyncCustomGangs}
           onCustomPacksChanged={handleCustomPacksChanged}
+          onDevUpdateState={devMode ? (next) => setState(next) : undefined}
         />
         <OfflineIndicator />
       </div>
@@ -7388,27 +7409,35 @@ export default function App() {
         onApplyCityPools={handleApplyCityPools}
         onSyncCustomGangs={handleSyncCustomGangs}
         onCustomPacksChanged={handleCustomPacksChanged}
-        onTriggerCrisis={(kind) => {
-          const isDry =
-            state.city.geographyType === 'inland_corridor' ||
-            state.city.geographyType === 'Inland Corridor' ||
-            Boolean(state.region?.isLandlocked);
-          setState((prev) => (kind ? triggerManualCrisis(prev, kind) : clearCityCrisis(prev)));
-          playSfx(kind ? 'ambush' : 'click', state.settings.muted);
-          setToast(
-            kind
-              ? kind === 'tsunami' && isDry
-                ? `${CRISIS_META[kind].title} manually forced (inland city override).`
-                : `${CRISIS_META[kind].title} triggered.`
-              : 'City crisis cleared.'
-          );
-        }}
-        onDevUpdateState={(next) => setState(next)}
-        onDevFocusTile={(col, row) => {
-          setSelectedTileId(`${col},${row}`);
-          setFocusRequest({ col, row, nonce: Date.now() });
-        }}
-        onSendTrain={() => setTrainTriggerNonce((n) => n + 1)}
+        onTriggerCrisis={
+          devMode
+            ? (kind) => {
+                const isDry =
+                  state.city.geographyType === 'inland_corridor' ||
+                  state.city.geographyType === 'Inland Corridor' ||
+                  Boolean(state.region?.isLandlocked);
+                setState((prev) => (kind ? triggerManualCrisis(prev, kind) : clearCityCrisis(prev)));
+                playSfx(kind ? 'ambush' : 'click', state.settings.muted);
+                setToast(
+                  kind
+                    ? kind === 'tsunami' && isDry
+                      ? `${CRISIS_META[kind].title} manually forced (inland city override).`
+                      : `${CRISIS_META[kind].title} triggered.`
+                    : 'City crisis cleared.'
+                );
+              }
+            : undefined
+        }
+        onDevUpdateState={devMode ? (next) => setState(next) : undefined}
+        onDevFocusTile={
+          devMode
+            ? (col, row) => {
+                setSelectedTileId(`${col},${row}`);
+                setFocusRequest({ col, row, nonce: Date.now() });
+              }
+            : undefined
+        }
+        onSendTrain={devMode ? () => setTrainTriggerNonce((n) => n + 1) : undefined}
         onReplayTutorial={handleReplayTutorial}
       />
 

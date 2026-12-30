@@ -1,19 +1,38 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 
 interface SplashScreenProps {
   hasSavedRun: boolean;
+  devMode: boolean;
+  onToggleDevMode: () => boolean;
   onContinue: () => void;
   onNewRun: () => void;
   children?: React.ReactNode;
 }
 
+const DEV_TAP_TARGET = 7;
+const DEV_TAP_RESET_MS = 2200;
+
 export const SplashScreen: React.FC<SplashScreenProps> = ({
   hasSavedRun,
+  devMode: _devMode,
+  onToggleDevMode,
   onContinue,
   onNewRun,
   children,
 }) => {
   const [confirmNewRun, setConfirmNewRun] = useState(false);
+  const [sweep, setSweep] = useState<{ mode: 'on' | 'off'; nonce: number } | null>(null);
+
+  const tapCountRef = useRef(0);
+  const resetTimerRef = useRef<number | null>(null);
+  const sweepTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (resetTimerRef.current !== null) window.clearTimeout(resetTimerRef.current);
+      if (sweepTimerRef.current !== null) window.clearTimeout(sweepTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -31,6 +50,28 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [confirmNewRun, onContinue]);
+
+  const handleTitleTap = () => {
+    if (resetTimerRef.current !== null) window.clearTimeout(resetTimerRef.current);
+
+    const nextCount = tapCountRef.current + 1;
+    if (nextCount >= DEV_TAP_TARGET) {
+      tapCountRef.current = 0;
+      const nextEnabled = onToggleDevMode();
+      setSweep({ mode: nextEnabled ? 'on' : 'off', nonce: Date.now() });
+      if (sweepTimerRef.current !== null) window.clearTimeout(sweepTimerRef.current);
+      sweepTimerRef.current = window.setTimeout(
+        () => setSweep(null),
+        nextEnabled ? 960 : 800
+      );
+      return;
+    }
+
+    tapCountRef.current = nextCount;
+    resetTimerRef.current = window.setTimeout(() => {
+      tapCountRef.current = 0;
+    }, DEV_TAP_RESET_MS);
+  };
 
   return (
     <div
@@ -53,18 +94,38 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
 
       {/* Minimal centered title lockup */}
       <div className="relative z-10 flex flex-col items-center px-6 text-center">
-        <h1
-          className="text-[#ecebe4] select-none tracking-[0.04em]"
-          style={{
-            fontFamily: "'VT323', ui-monospace, monospace",
-            fontSize: 'clamp(3.6rem, 9.5vw, 6.8rem)',
-            lineHeight: 0.94,
-            textShadow: '0 6px 28px rgba(0,0,0,0.88), 0 2px 0 rgba(10,10,12,0.95)',
-            textWrap: 'balance',
-          }}
-        >
-          Block to Brick
-        </h1>
+        <div className="relative inline-block">
+          <h1
+            onClick={handleTitleTap}
+            className="cursor-default text-[#ecebe4] select-none tracking-[0.04em]"
+            style={{
+              fontFamily: "'VT323', ui-monospace, monospace",
+              fontSize: 'clamp(3.6rem, 9.5vw, 6.8rem)',
+              lineHeight: 0.94,
+              textShadow: '0 6px 28px rgba(0,0,0,0.88), 0 2px 0 rgba(10,10,12,0.95)',
+              textWrap: 'balance',
+            }}
+          >
+            Block to Brick
+          </h1>
+          {sweep && (
+            <span
+              key={sweep.nonce}
+              aria-hidden="true"
+              className={`pointer-events-none absolute inset-0 select-none tracking-[0.04em] ${
+                sweep.mode === 'on' ? 'splash-sweep-on' : 'splash-sweep-off'
+              }`}
+              style={{
+                fontFamily: "'VT323', ui-monospace, monospace",
+                fontSize: 'clamp(3.6rem, 9.5vw, 6.8rem)',
+                lineHeight: 0.94,
+                textWrap: 'balance',
+              }}
+            >
+              Block to Brick
+            </span>
+          )}
+        </div>
 
         <div className="mt-8 flex min-h-[48px] flex-wrap items-center justify-center gap-3">
           {!confirmNewRun ? (
