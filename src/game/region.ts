@@ -591,12 +591,32 @@ export function ensureRegionState(state: GameState): RegionState {
             ? 'Open Sea'
             : 'Inland Water';
     const vibePool = kind === 'city' ? CITY_VIBES : kind === 'town' ? TOWN_VIBES : WATER_VIBES;
+    const bordersWaterSector =
+      !isLandlocked &&
+      NEIGHBOR_SECTOR_KEYS.some((ok) => {
+        const kindAt = slotPlan[ok as Exclude<RegionSectorKey, 'C'>];
+        if (kindAt !== 'ocean' && kindAt !== 'lake') return false;
+        const otherSlot = REGION_SLOTS.find((s) => s.key === ok);
+        return Boolean(otherSlot && Math.abs(otherSlot.dx - slot.dx) + Math.abs(otherSlot.dy - slot.dy) === 1);
+      });
+    const bordersOceanSector =
+      !isLandlocked &&
+      NEIGHBOR_SECTOR_KEYS.some((ok) => {
+        if (slotPlan[ok as Exclude<RegionSectorKey, 'C'>] !== 'ocean') return false;
+        const otherSlot = REGION_SLOTS.find((s) => s.key === ok);
+        return Boolean(otherSlot && Math.abs(otherSlot.dx - slot.dx) + Math.abs(otherSlot.dy - slot.dy) === 1);
+      });
+    const wateredChoices = geoChoices.filter((g) => g !== 'inland_corridor');
     const geo =
       kind === 'ocean'
         ? 'coastal_bay'
         : kind === 'lake'
           ? 'central_lake'
-          : geoChoices[Math.floor(rng() * geoChoices.length)];
+          : bordersWaterSector && wateredChoices.length > 0
+            ? bordersOceanSector && rng() < 0.55
+              ? 'coastal_bay'
+              : wateredChoices[Math.floor(rng() * wateredChoices.length)]
+            : geoChoices[Math.floor(rng() * geoChoices.length)];
 
     const secBiome: CityBiome | undefined =
       kind === 'ocean' || kind === 'lake' ? undefined : pickCityBiome(seed, geo, rng);
@@ -886,11 +906,28 @@ export function generateSectorCity(
   gangIds: GangId[],
   region?: RegionState
 ): GeneratedCity {
-  const dryCluster = Boolean(region?.isLandlocked || isDryGeographyType(sector.geographyType));
-  const neighborWaterEdges =
-    region && sector.key !== 'C' && !dryCluster ? getSectorNeighborWaterEdges(region, sector) : undefined;
-  const edgeWaterProfiles =
-    region && sector.key !== 'C' && !dryCluster ? getIncomingEdgeWaterProfiles(region, sector) : undefined;
+  const rawNeighborWaterEdges =
+    region && !region.isLandlocked && sector.key !== 'C'
+      ? getSectorNeighborWaterEdges(region, sector)
+      : undefined;
+  const rawEdgeWaterProfiles =
+    region && !region.isLandlocked && sector.key !== 'C'
+      ? getIncomingEdgeWaterProfiles(region, sector)
+      : undefined;
+  const hasBorderingWater = Boolean(
+    (rawNeighborWaterEdges &&
+      (rawNeighborWaterEdges.n ||
+        rawNeighborWaterEdges.s ||
+        rawNeighborWaterEdges.e ||
+        rawNeighborWaterEdges.w)) ||
+      (rawEdgeWaterProfiles &&
+        Object.values(rawEdgeWaterProfiles).some((prof) => Boolean(prof && /[12]/.test(prof))))
+  );
+  const dryCluster = Boolean(
+    region?.isLandlocked || (isDryGeographyType(sector.geographyType) && !hasBorderingWater)
+  );
+  const neighborWaterEdges = !dryCluster ? rawNeighborWaterEdges : undefined;
+  const edgeWaterProfiles = !dryCluster ? rawEdgeWaterProfiles : undefined;
   const edgeRailHint =
     region && sector.key !== 'C' ? getIncomingEdgeRailHint(region, sector) : null;
   const pinnedRailLine =
@@ -1817,12 +1854,14 @@ function findArrivalTile(
   if (dock && Math.abs(dx) === 1 && Math.abs(dy) === 1) return dock;
 
   const candidates = tiles.filter((t) => t.isRoad || (!t.isWater && t.isWalkable));
+  const safeFallback =
+    candidates[0] ?? tiles.find((t) => t.isWalkable && !t.isWater) ?? tiles[0];
   if (Math.abs(dy) >= Math.abs(dx) && dy < 0) {
     return (
       candidates
         .filter((t) => t.row <= 2)
         .sort((a, b) => a.row - b.row || Number(b.isRoad) - Number(a.isRoad) || Math.abs(a.col - mid) - Math.abs(b.col - mid))[0] ??
-      tiles[0]
+      safeFallback
     );
   }
   if (Math.abs(dy) >= Math.abs(dx) && dy > 0) {
@@ -1830,7 +1869,7 @@ function findArrivalTile(
       candidates
         .filter((t) => t.row >= gridSize - 3)
         .sort((a, b) => b.row - a.row || Number(b.isRoad) - Number(a.isRoad) || Math.abs(a.col - mid) - Math.abs(b.col - mid))[0] ??
-      tiles[0]
+      safeFallback
     );
   }
   if (dx < 0) {
@@ -1838,7 +1877,7 @@ function findArrivalTile(
       candidates
         .filter((t) => t.col <= 2)
         .sort((a, b) => a.col - b.col || Number(b.isRoad) - Number(a.isRoad) || Math.abs(a.row - mid) - Math.abs(b.row - mid))[0] ??
-      tiles[0]
+      safeFallback
     );
   }
   if (dx > 0) {
@@ -1846,10 +1885,11 @@ function findArrivalTile(
       candidates
         .filter((t) => t.col >= gridSize - 3)
         .sort((a, b) => b.col - a.col || Number(b.isRoad) - Number(a.isRoad) || Math.abs(a.row - mid) - Math.abs(b.row - mid))[0] ??
-      tiles[0]
+      safeFallback
     );
   }
-  return getTileAt(tiles, mid, mid, gridSize) ?? tiles[0];
+  const midTile = getTileAt(tiles, mid, mid, gridSize);
+  return midTile && midTile.isWalkable && !midTile.isWater ? midTile : safeFallback;
 }
 
 export function finalizeSectorArrival(

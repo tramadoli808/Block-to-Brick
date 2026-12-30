@@ -34,6 +34,7 @@ export interface PixelRoadSpriteKey {
   mask: PixelRoadMask;
   variant: number; // 0..7 deterministic visual variety
   bridge?: boolean;
+  culDeSac?: boolean;
   lod?: PixelRoadLod;
 }
 
@@ -179,10 +180,12 @@ function getPalette(rt: RoadType): RoadPalette {
 }
 
 export function getPixelRoadSprite(key: PixelRoadSpriteKey): HTMLCanvasElement {
-  const { roadType, mask, variant, bridge = false, lod = 'near' } = key;
+  const { roadType, mask, variant, bridge = false, culDeSac = false, lod = 'near' } = key;
+  const armCountRaw = (mask.left ? 1 : 0) + (mask.right ? 1 : 0) + (mask.up ? 1 : 0) + (mask.down ? 1 : 0);
+  const useCulDeSac = Boolean(culDeSac && armCountRaw === 1 && !bridge && roadType !== 'footpath' && roadType !== 'alley');
   const maskBits = (mask.left ? 1 : 0) | (mask.right ? 2 : 0) | (mask.up ? 4 : 0) | (mask.down ? 8 : 0);
   const v = variant & 7;
-  const cacheId = `${lod}:${roadType}:${maskBits}:${v}:${bridge ? 1 : 0}`;
+  const cacheId = `${lod}:${roadType}:${maskBits}:${v}:${bridge ? 1 : 0}:${useCulDeSac ? 1 : 0}`;
   const existing = spriteCache.get(cacheId);
   if (existing) return existing;
 
@@ -242,23 +245,62 @@ export function getPixelRoadSprite(key: PixelRoadSpriteKey): HTMLCanvasElement {
       let onUp = false;
       let onDown = false;
 
-      if (!mask.left && du < -curbStart) {
-        onLeft = true;
-        closedEdge = Math.max(closedEdge, -du);
-        litEdge = true;
-      }
-      if (!mask.right && du > curbStart) {
-        onRight = true;
-        closedEdge = Math.max(closedEdge, du);
-      }
-      if (!mask.up && dv < -curbStart) {
-        onUp = true;
-        closedEdge = Math.max(closedEdge, -dv);
-        litEdge = true;
-      }
-      if (!mask.down && dv > curbStart) {
-        onDown = true;
-        closedEdge = Math.max(closedEdge, dv);
+      if (useCulDeSac) {
+        const openU = mask.left ? -1 : mask.right ? 1 : 0;
+        const openV = mask.up ? -1 : mask.down ? 1 : 0;
+        const s = du * openU + dv * openV; // + toward open street tile, - toward closed tip
+        const perp = openU !== 0 ? dv : du;
+        const dStem = s >= 0 ? Math.abs(perp) : Math.hypot(s, Math.abs(perp));
+        const bU = du - (-1 * scale * openU);
+        const bV = dv - (-1 * scale * openV);
+        const dBulb = Math.hypot(bU, bV) - 3.5 * scale;
+        const distField = Math.min(dStem, dBulb);
+        if (distField >= curbStart) {
+          closedEdge = distField;
+          if (dBulb < dStem) {
+            const len = Math.hypot(bU, bV) || 1;
+            litEdge = bU / len < -0.22 || bV / len < -0.22;
+            onLeft = bU < 0;
+            onRight = bU > 0;
+            onUp = bV < 0;
+            onDown = bV > 0;
+          } else {
+            if (openU !== 0) {
+              if (perp < 0) {
+                onUp = true;
+                litEdge = true;
+              } else {
+                onDown = true;
+              }
+            } else {
+              if (perp < 0) {
+                onLeft = true;
+                litEdge = true;
+              } else {
+                onRight = true;
+              }
+            }
+          }
+        }
+      } else {
+        if (!mask.left && du < -curbStart) {
+          onLeft = true;
+          closedEdge = Math.max(closedEdge, -du);
+          litEdge = true;
+        }
+        if (!mask.right && du > curbStart) {
+          onRight = true;
+          closedEdge = Math.max(closedEdge, du);
+        }
+        if (!mask.up && dv < -curbStart) {
+          onUp = true;
+          closedEdge = Math.max(closedEdge, -dv);
+          litEdge = true;
+        }
+        if (!mask.down && dv > curbStart) {
+          onDown = true;
+          closedEdge = Math.max(closedEdge, dv);
+        }
       }
 
       // Clean rounded inner corner curbs at intersections
@@ -408,7 +450,12 @@ export function getPixelRoadSprite(key: PixelRoadSpriteKey): HTMLCanvasElement {
         const across = hasCol ? adv : adu;
         const halfThick = (roadType === 'arterial' ? 2 : 1.5) * scale;
         const aAlong = Math.abs(along);
-        const dashOn = (aAlong >= 10 * scale && aAlong <= 26 * scale);
+        const openU = mask.left ? -1 : mask.right ? 1 : 0;
+        const openV = mask.up ? -1 : mask.down ? 1 : 0;
+        const stemCoord = useCulDeSac ? du * openU + dv * openV : aAlong;
+        const dashOn = useCulDeSac
+          ? stemCoord >= 14 * scale && stemCoord <= 28 * scale
+          : aAlong >= 10 * scale && aAlong <= 26 * scale;
 
         if (dashOn && across <= halfThick) {
           col = isNear && (hval & 7) === 0 ? pal.centerDim : pal.center;

@@ -38,6 +38,7 @@ import {
   BIOME_LOW_SHADOW_KEYS,
   BIOME_STRUCTURE_KEYS,
   getBiomeGroundSprite,
+  getBiomeStructureShadowHeight,
   getBiomeStructureSprite,
   type BiomeGroundKind,
 } from '../game/biomeSprites';
@@ -170,6 +171,12 @@ interface IsoStaticCache {
   patrolCoords: Array<{ sx: number; sy: number }>;
   lampGlowCoords: Array<{ sx: number; sy: number }>;
   crossingCoords: CrossingSignalCoord[];
+}
+
+function mixNaturalVar(col: number, row: number, tileVariant: number, salt = 0): number {
+  let h = ((col * 374761393) ^ (row * 668265263) ^ (tileVariant * 2147483647) ^ salt) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) & 15;
 }
 
 const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
@@ -988,10 +995,15 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
             ctx.setLineDash([]);
           }
         } else if (tile.isRoad) {
-          const leftR = getTile(tiles, tile.col - 1, tile.row, gridSize)?.isRoad ?? false;
-          const rightR = getTile(tiles, tile.col + 1, tile.row, gridSize)?.isRoad ?? false;
-          const upR = getTile(tiles, tile.col, tile.row - 1, gridSize)?.isRoad ?? false;
-          const downR = getTile(tiles, tile.col, tile.row + 1, gridSize)?.isRoad ?? false;
+          const leftNb = getTile(tiles, tile.col - 1, tile.row, gridSize)?.isRoad ?? false;
+          const rightNb = getTile(tiles, tile.col + 1, tile.row, gridSize)?.isRoad ?? false;
+          const upNb = getTile(tiles, tile.col, tile.row - 1, gridSize)?.isRoad ?? false;
+          const downNb = getTile(tiles, tile.col, tile.row + 1, gridSize)?.isRoad ?? false;
+          const isExitRoad = tile.roadType !== 'alley' && tile.roadType !== 'footpath';
+          const leftR = tile.col === 0 && isExitRoad && rightNb && !upNb && !downNb ? true : leftNb;
+          const rightR = tile.col === gridSize - 1 && isExitRoad && leftNb && !upNb && !downNb ? true : rightNb;
+          const upR = tile.row === 0 && isExitRoad && downNb && !leftNb && !rightNb ? true : upNb;
+          const downR = tile.row === gridSize - 1 && isExitRoad && upNb && !leftNb && !rightNb ? true : downNb;
           const hasColAxis = leftR || rightR;
           const hasRowAxis = upR || downR;
 
@@ -1002,6 +1014,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
               roadType: tile.roadType ?? 'street',
               mask: { left: leftR, right: rightR, up: upR, down: downR },
               variant,
+              culDeSac: Boolean(tile.isCulDeSac),
               lod: roadLod,
             });
             const { dx, dy, dw, dh } = computeGroundTileDrawRect(sx, sy, halfW, tileH, true);
@@ -1148,7 +1161,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
                 up: upT?.isRoad ?? false,
                 down: downT?.isRoad ?? false,
               },
-              variant: Math.abs(tile.col * 13 + tile.row * 7) & 7,
+              variant: mixNaturalVar(tile.col, tile.row, tile.variant, 5),
               lod: landLod,
             });
             const { dx, dy, dw, dh } = computeGroundTileDrawRect(sx, sy, halfW, tileH, true);
@@ -1171,7 +1184,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
             const sprite = getPixelLandGroundSprite({
               kind: landKind,
               roadMask: { left: leftRoad, right: rightRoad, up: upRoad, down: downRoad },
-              variant: Math.abs(tile.col * 13 + tile.row * 7) & 7,
+              variant: mixNaturalVar(tile.col, tile.row, tile.variant, 11),
               lod: landLod,
             });
             const { dx, dy, dw, dh } = computeGroundTileDrawRect(sx, sy, halfW, tileH, true);
@@ -1467,13 +1480,17 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
                     ? 0.85
                     : 1.0;
           const isBiomeTall = BIOME_STRUCTURE_KEYS.has(tile.assetKey);
+          const naturalShadowH = isBiomeTall
+            ? getBiomeStructureShadowHeight(tile.assetKey, mixNaturalVar(tile.col, tile.row, tile.variant, 17))
+            : null;
+          if (naturalShadowH === 0) return;
           const wallPx = isBiomeTall
-            ? tile.assetKey === 'env_water_tower'
-              ? 18 * zoom
-              : tile.assetKey === 'env_barn_silo' || tile.assetKey === 'env_desert_mesa'
-                ? 16 * zoom
-                : tile.assetKey === 'env_pine_woods'
-                  ? 15 * zoom
+            ? naturalShadowH !== null
+              ? naturalShadowH * zoom
+              : tile.assetKey === 'env_water_tower'
+                ? 18 * zoom
+                : tile.assetKey === 'env_barn_silo'
+                  ? 16 * zoom
                   : Math.max(6, tile.height * zoom * 0.72 * (proc.heightScale ?? 1))
             : Math.max(4, tile.height * zoom * 0.88 * (proc.heightScale ?? 1) * wingScale * shapeMult);
           const footprintRatio =
@@ -1658,7 +1675,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
             (showTerritories || poi === 'stash_house' || (tile.col + tile.row) % 5 === 0)
           );
           const spr = getBiomeStructureSprite(tile.assetKey, {
-            variant: Math.abs(tile.col * 7 + tile.row * 13 + tile.variant) & 3,
+            variant: mixNaturalVar(tile.col, tile.row, tile.variant, 17),
             lod: propLod,
             timeOfDay,
             blackout: isGridOut,
@@ -1725,8 +1742,9 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
             const baseSprH = propLod === 'near' ? PIXEL_ROAD_NEAR_H : PIXEL_ROAD_FAR_H;
             if (proc.shape === 'hill' || tile.assetKey === 'env_greenbelt_hill') {
               const sprite = getPixelHillSprite({
-                variant: Math.abs(tile.col * 7 + tile.row * 13) & 3,
+                variant: mixNaturalVar(tile.col, tile.row, tile.variant, 23),
                 lod: propLod,
+                cityBiome: cityBiome ?? 'temperate',
               });
               const sprH = propLod === 'near' ? PIXEL_HILL_NEAR_H : PIXEL_HILL_FAR_H;
               const dh = Math.max(1, Math.round((tileH * sprH) / baseSprH));
@@ -1737,7 +1755,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
               ctx.restore();
             } else if (tile.assetKey === 'env_park_lot') {
               const sprite = getPixelVacantPropSprite({
-                variant: Math.abs(tile.col * 5 + tile.row * 11) & 3,
+                variant: mixNaturalVar(tile.col, tile.row, tile.variant, 31),
                 lod: propLod,
               });
               const sprH = propLod === 'near' ? PIXEL_VACANT_PROP_NEAR_H : PIXEL_VACANT_PROP_FAR_H;
@@ -1749,9 +1767,10 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
               ctx.restore();
             } else {
               const sprite = getPixelTreeClusterSprite({
-                variant: Math.abs(tile.col * 9 + tile.row * 5) & 3,
+                variant: mixNaturalVar(tile.col, tile.row, tile.variant, 41),
                 lod: propLod,
                 hasBench: Boolean(tile.propKeys?.includes('prop_bench')),
+                cityBiome: cityBiome ?? 'temperate',
               });
               const sprH = propLod === 'near' ? PIXEL_TREE_NEAR_H : PIXEL_TREE_FAR_H;
               const dh = Math.max(1, Math.round((tileH * sprH) / baseSprH));
@@ -1958,12 +1977,20 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
             if (pk === 'prop_tree') {
               if (settings.pixelArtRoads) {
                 if (proc.shape !== 'park' && proc.shape !== 'hill') {
-                  const spr = getPixelMiniTreeSprite(propLod);
-                  const tw = Math.max(4, Math.round(7.5 * zoom));
-                  const th = Math.max(4, Math.round(8.5 * zoom));
+                  const treeVar = mixNaturalVar(tile.col, tile.row, tile.variant, 53) % 12;
+                  const spr = getPixelMiniTreeSprite({
+                    variant: treeVar,
+                    lod: propLod,
+                    cityBiome: cityBiome ?? 'temperate',
+                  });
+                  const tw = Math.max(5, Math.round(10.5 * zoom));
+                  const th = Math.max(6, Math.round(12.4 * zoom));
+                  const sideMode = tileSeed % 3;
+                  const offsetX = sideMode === 0 ? bw * 0.62 : sideMode === 1 ? -bw * 1.18 : -bw * 0.92;
+                  const offsetY = sideMode === 0 ? 2.2 * zoom : sideMode === 1 ? 1.2 * zoom : 2.6 * zoom;
                   ctx.save();
                   ctx.imageSmoothingEnabled = false;
-                  ctx.drawImage(spr, Math.round(sx - bw * 1.15), Math.round(cy - th + 1.5 * zoom), tw, th);
+                  ctx.drawImage(spr, Math.round(sx + offsetX), Math.round(cy - th + offsetY), tw, th);
                   ctx.restore();
                 }
               } else {
@@ -3337,7 +3364,6 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
     regionExits,
     monthlyLeads,
     citySeed,
-    cityBiome,
     showcaseMode,
   ]);
 

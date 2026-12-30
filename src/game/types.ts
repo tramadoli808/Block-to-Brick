@@ -493,6 +493,7 @@ export interface Tile {
   isRoad: boolean;
   roadType: RoadType | null;
   bridgeOverWater?: boolean;
+  isCulDeSac?: boolean;
   isWater: boolean;
   rail?: boolean;
   railAxis?: 'row' | 'col';

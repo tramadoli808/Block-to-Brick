@@ -82,12 +82,44 @@ export const BIOME_STRUCTURE_KEYS = new Set<string>([
 
 /** Flat terrain-level biome keys that should NOT cast tall building ground shadows. */
 export const BIOME_LOW_SHADOW_KEYS = new Set<string>([
-  'env_meadow_field',
   'env_dirt_track',
   'env_dune_grass',
   'env_beach_boardwalk',
-  'env_desert_cactus',
 ]);
+
+/** Height-matched shadow length (in base 1x tile pixels) for varied natural formations. */
+export function getBiomeStructureShadowHeight(assetKey: string, variant: number): number | null {
+  const v = variant & 15;
+  if (assetKey === 'env_pine_woods') {
+    const mode = v & 3;
+    if (mode === 1) return 22; // towering old-growth spruce grove
+    if (mode === 2) return 11; // open windfall clearing with single pine
+    return 16;
+  }
+  if (assetKey === 'env_desert_mesa') {
+    const mode = v & 3;
+    if (mode === 0) return 19;
+    if (mode === 2) return 20; // tall eroded hoodoo spire
+    if (mode === 3) return 11; // low sandstone plateau
+    return 16;
+  }
+  if (assetKey === 'env_rock_outcrop') {
+    const mode = v & 3;
+    if (mode === 0) return 15; // tall granite spire
+    if (mode === 1) return 6;  // low flat mossy shelf
+    return 11;
+  }
+  if (assetKey === 'env_desert_cactus') {
+    const mode = v & 3;
+    if (mode === 2) return 4;  // squat barrel / prickly pear cluster
+    if (mode === 3) return 11; // yucca / Joshua tree
+    return 14;                 // towering saguaro
+  }
+  if (assetKey === 'env_meadow_field') {
+    return (v & 3) === 1 ? 10 : 0; // only boundary-tree meadow tiles cast tree shadow
+  }
+  return null;
+}
 
 function hash2(a: number, b: number, c: number): number {
   let h = (a * 374761393 + b * 668265263 + c * 2147483647) | 0;
@@ -163,8 +195,8 @@ export function getBiomeGroundSprite(key: BiomeGroundKey): HTMLCanvasElement {
   const { kind, seamMask, roadMask, variant, lod = 'near' } = key;
   const seamBits = maskToBits(seamMask);
   const roadBits = maskToBits(roadMask);
-  const v = variant & 7;
-  const cacheId = `bg:${lod}:${kind}:${seamBits}:${roadBits}:${v}`;
+  const v = variant & 15;
+  const cacheId = `bg2:${lod}:${kind}:${seamBits}:${roadBits}:${v}`;
   const cached = spriteCache.get(cacheId);
   if (cached) return cached;
 
@@ -205,12 +237,14 @@ export function getBiomeGroundSprite(key: BiomeGroundKey): HTMLCanvasElement {
           setPx(data, w, h, px, py, isRoad ? (onLitEdge ? '#524534' : '#332a1e') : (onLitEdge ? '#423626' : '#2a2218'));
           continue;
         }
-        const ripple = Math.sin((du * 0.14 + dv * 0.08) + Math.sin(dv * 0.05) * 1.4);
+        const ripple = Math.sin((du * 0.14 + dv * 0.08 + v * 0.45) + Math.sin(dv * 0.05) * 1.4);
         let col = '#352c20';
         if (ripple > 0.62) col = '#443828';
         else if (ripple < -0.68) col = '#2c241a';
         if (isNear && (hval & 31) === 0) col = '#4d402d';
         else if (isNear && (hval & 63) === 1) col = '#261f16';
+        else if (isNear && (v % 3 === 1) && (hval & 127) === 7) col = '#5a633b'; // tiny creosote sprig
+        else if (isNear && (v % 4 === 2) && (hval & 127) === 9) col = '#695742'; // pebble
         setPx(data, w, h, px, py, col);
       } else if (kind === 'beach') {
         if (onLitEdge || onShadeEdge) {
@@ -223,6 +257,7 @@ export function getBiomeGroundSprite(key: BiomeGroundKey): HTMLCanvasElement {
         else if (drift < -0.62) col = '#2b271e';
         if (isNear && (hval & 31) === 0) col = '#534a39';
         else if (isNear && (hval & 63) === 2) col = '#665d49';
+        else if (isNear && (v % 3 === 0) && (hval & 127) === 11) col = '#c4baab'; // bleached shell fleck
         setPx(data, w, h, px, py, col);
       } else if (kind === 'woods') {
         if (onLitEdge || onShadeEdge) {
@@ -233,8 +268,9 @@ export function getBiomeGroundSprite(key: BiomeGroundKey): HTMLCanvasElement {
         let col = '#132118';
         if (floorWave > 0.68) col = '#182b1f';
         else if (floorWave < -0.7) col = '#101b14';
-        if (isNear && (hval & 31) === 0) col = '#232018';
-        else if (isNear && (hval & 63) === 3) col = '#1e3828';
+        if (isNear && (hval & 31) === 0) col = '#262118'; // pine needle litter
+        else if (isNear && (hval & 63) === 3) col = '#1e3828'; // moss tuft
+        else if (isNear && (v & 3) === 2 && (hval & 127) === 5) col = '#3b4a2f'; // fern frond fleck
         setPx(data, w, h, px, py, col);
       } else if (kind === 'meadow') {
         if (onLitEdge || onShadeEdge) {
@@ -245,15 +281,20 @@ export function getBiomeGroundSprite(key: BiomeGroundKey): HTMLCanvasElement {
         let col = '#1e281b';
         if (swath > 0.55) col = '#263322';
         else if (swath < -0.58) col = '#182116';
-        if (isNear && (hval & 31) === 0) col = '#324029';
+        if (isNear && (v === 6 || v === 13) && Math.hypot(du + 6, dv - 4) < 8) {
+          col = '#192a2e'; // shallow meadow puddle
+        } else if (isNear && (hval & 31) === 0) col = '#324029';
         else if (isNear && (hval & 63) === 5) col = '#3c4529';
+        else if (isNear && (hval & 127) === 9) {
+          col = (v & 1) === 0 ? '#b89f48' : (v & 2) === 0 ? '#9e7cb8' : '#cfcab8'; // wildflower flecks
+        }
         setPx(data, w, h, px, py, col);
       } else {
         if (onLitEdge || onShadeEdge) {
           setPx(data, w, h, px, py, onLitEdge ? '#3a342a' : '#211e18');
           continue;
         }
-        const grit = Math.sin(du * 0.15) * Math.cos(dv * 0.15);
+        const grit = Math.sin((du + v * 3) * 0.15) * Math.cos((dv - v * 2) * 0.15);
         let col = '#26231c';
         if (grit > 0.45) col = '#2f2b22';
         else if (grit < -0.45) col = '#1f1d17';
@@ -282,7 +323,7 @@ export function getBiomeStructureSprite(
       ? { variant: variantOrOpts, lod: lodArg ?? 'near' }
       : variantOrOpts;
 
-  const v = opts.variant & 3;
+  const v = opts.variant & 15;
   const lod = opts.lod ?? lodArg ?? 'near';
   const timeOfDay = opts.timeOfDay ?? 'day';
   const blackout = Boolean(opts.blackout);
@@ -293,7 +334,7 @@ export function getBiomeStructureSprite(
   const showTurfFlag = Boolean(opts.showTurfFlag);
 
   const cacheId = [
-    'bstruct2',
+    'bstruct3',
     lod,
     assetKey,
     v,
@@ -663,16 +704,39 @@ export function getBiomeStructureSprite(
     }
   };
 
-  /** Draws a stylized isometric pine tree at (uc, vc) */
-  const drawIsoPine = (uc: number, vc: number, tiers: number, shadeIdx: number) => {
-    drawContactShadow(uc - 3, uc + 3, vc - 3, vc + 3, 120);
-    drawStrut(uc, vc, 0, uc, vc, 4, '#3d2a1d', true);
-    const lit = shadeIdx === 0 ? '#2f5c3e' : '#264d33';
-    const mid = shadeIdx === 0 ? '#20422c' : '#1b3826';
-    const drk = '#102418';
+  /** Draws a stylized isometric pine tree at (uc, vc) with configurable height, tiers, and foliage tone */
+  const drawIsoPine = (
+    uc: number,
+    vc: number,
+    tiers: number,
+    shadeIdx: number,
+    trunkH = 4,
+    tierStep = 3.5,
+    radScale = 1.0
+  ) => {
+    drawContactShadow(uc - 3 * radScale, uc + 3 * radScale, vc - 3 * radScale, vc + 3 * radScale, 120);
+    drawStrut(uc, vc, 0, uc, vc, trunkH, shadeIdx === 2 ? '#4d3525' : '#3d2a1d', true);
+    // shadeIdx: 0 = forest moss-pine, 1 = deep spruce, 2 = blue-spruce, 3 = sunlit cedar
+    const lit =
+      shadeIdx === 2
+        ? '#33615b'
+        : shadeIdx === 3
+          ? '#396b45'
+          : shadeIdx === 1
+            ? '#264d33'
+            : '#2f5c3e';
+    const mid =
+      shadeIdx === 2
+        ? '#234743'
+        : shadeIdx === 3
+          ? '#274d31'
+          : shadeIdx === 1
+            ? '#1b3826'
+            : '#20422c';
+    const drk = shadeIdx === 2 ? '#122625' : '#102418';
     for (let tier = 0; tier < tiers; tier++) {
-      const zBase = 3 + tier * 3.5;
-      const rad = Math.max(1.8, (tiers - tier) * 1.35 + 1.2);
+      const zBase = Math.max(2, trunkH - 1) + tier * tierStep;
+      const rad = Math.max(1.6, ((tiers - tier) * 1.3 + 1.2) * radScale);
       drawIsoCylinder(
         uc,
         vc,
@@ -1161,61 +1225,110 @@ export function getBiomeStructureSprite(
     roofAnchorV = 0;
     roofAnchorZ = 11;
   } else if (assetKey === 'env_desert_mesa') {
-    // Stepped 2:1 Red-Rock Nevada Butte with horizontal sandstone strata
-    drawContactShadow(-12, 12, -12, 12, 140);
-    drawPrism(-12, 12, -11, 11, 0, 5.5, {
-      top: '#7a4933',
-      topAlt: '#6b3e2b',
-      left: '#6e3f2c',
-      leftAlt: '#5c3322',
-      right: '#45261a',
-      rightAlt: '#381e14',
-      trim: '#965c42',
-      trimShade: '#4f2c1f',
-    }, { horizontalRibs: true, eaveShadowZ: 0.7 });
-    const offU = v % 2 === 0 ? -1.5 : 1.5;
-    drawPrism(-8 + offU, 7 + offU, -7, 7, 5.5, 13.0, {
-      top: '#8f583e',
-      topAlt: '#7a4832',
-      left: '#804c35',
-      leftAlt: '#6b3d29',
-      right: '#4f2c1e',
-      rightAlt: '#402217',
-      trim: '#ad6d4e',
-      trimShade: '#593323',
-    }, { horizontalRibs: true, eaveShadowZ: 0.8 });
-    drawPrism(-4 + offU, 3 + offU, -3.5, 3.5, 13.0, 18.5, {
-      top: '#a6684a',
-      topAlt: '#8f563c',
-      left: '#91583e',
-      right: '#593323',
-      trim: '#bf7c5a',
-      trimShade: '#693d2b',
-    }, { horizontalRibs: true });
-    roofAnchorU = offU;
-    roofAnchorV = 0;
-    roofAnchorZ = 19;
+    // 16 distinct Red-Rock / Ochre Canyon Mesas, Hoodoo Spires & Low Sandstone Plateaus
+    const mode = v & 3;
+    const palIdx = (v >> 2) & 3;
+    const palettes = [
+      { top: '#8f583e', topAlt: '#7a4832', left: '#804c35', leftAlt: '#6b3d29', right: '#4f2c1e', rightAlt: '#402217', trim: '#ad6d4e', trimShade: '#593323' },
+      { top: '#a17142', topAlt: '#8c6036', left: '#8f6237', leftAlt: '#78502b', right: '#593b1f', rightAlt: '#472f18', trim: '#bf8a54', trimShade: '#664526' },
+      { top: '#945f4f', topAlt: '#7d4e40', left: '#825143', leftAlt: '#6e4235', right: '#523128', rightAlt: '#42261e', trim: '#b37564', trimShade: '#5e392f' },
+      { top: '#856547', topAlt: '#73563b', left: '#73563b', leftAlt: '#614830', right: '#473422', rightAlt: '#382819', trim: '#a37e5a', trimShade: '#523d28' },
+    ];
+    const p = palettes[palIdx];
+    const offU = (v & 1) === 0 ? -1.5 : 1.5;
+    const offV = (v & 2) === 0 ? -1.0 : 1.0;
+
+    if (mode === 2) {
+      // Slender eroded hoodoo spire + sandstone talus rocks
+      drawContactShadow(-8, 9, -8, 8, 135);
+      drawPrism(-8, 8, -7, 7, 0, 4.5, p, { horizontalRibs: true, eaveShadowZ: 0.7 });
+      drawPrism(-4 + offU, 4 + offU, -4 + offV, 4 + offV, 4.5, 14.5, p, { horizontalRibs: true, eaveShadowZ: 0.8 });
+      drawPrism(-2.2 + offU, 2.2 + offU, -2.2 + offV, 2.2 + offV, 14.5, 22.0, p, { horizontalRibs: true });
+      drawPrism(6, 10, 4, 8, 0, 2.8, p);
+      roofAnchorU = offU;
+      roofAnchorV = offV;
+      roofAnchorZ = 22.5;
+    } else if (mode === 3) {
+      // Wide low eroded sandstone plateau + desert scrub
+      drawContactShadow(-12, 12, -11, 11, 130);
+      drawPrism(-12, 12, -10, 10, 0, 5.0, p, { horizontalRibs: true, eaveShadowZ: 0.6 });
+      drawPrism(-8 + offU, 7 + offU, -6 + offV, 6 + offV, 5.0, 10.0, p, { horizontalRibs: true });
+      plotIso(-9, 7, 1.8, '#5f7044');
+      plotIso(8, -6, 1.8, '#6e824f');
+      roofAnchorU = offU;
+      roofAnchorV = offV;
+      roofAnchorZ = 10.5;
+    } else {
+      // Towering stepped mesa (tallest on mode === 0)
+      const capTop = mode === 0 ? 21.5 : 17.5;
+      drawContactShadow(-12, 12, -12, 12, 140);
+      drawPrism(-12, 12, -11, 11, 0, 6.0, p, { horizontalRibs: true, eaveShadowZ: 0.7 });
+      drawPrism(-8 + offU, 7 + offU, -7, 7, 6.0, 13.5, p, { horizontalRibs: true, eaveShadowZ: 0.8 });
+      drawPrism(-4 + offU, 3 + offU, -3.5 + offV * 0.5, 3.5 + offV * 0.5, 13.5, capTop, p, { horizontalRibs: true });
+      roofAnchorU = offU;
+      roofAnchorV = offV * 0.5;
+      roofAnchorZ = capTop + 0.5;
+    }
   } else if (assetKey === 'env_desert_cactus') {
-    const cu = v % 2 === 0 ? -3 : 3;
-    const cv = v % 2 === 0 ? 2 : -2;
-    drawContactShadow(cu - 2, cu + 3, cv - 2, cv + 2, 115);
-    // Main saguaro trunk
-    drawStrut(cu, cv, 0, cu, cv, 15, '#4e7041', true);
-    drawStrut(cu - 3, cv, 6, cu, cv, 6, '#587d4a');
-    drawStrut(cu - 3, cv, 6, cu - 3, cv, 11, '#587d4a', true);
-    drawStrut(cu, cv, 8, cu + 3, cv, 8, '#39542f');
-    drawStrut(cu + 3, cv, 8, cu + 3, cv, 13, '#4e7041', true);
-    // Sandstone boulder + dry scrub
-    const ru = -cu;
-    const rv = -cv;
-    drawPrism(ru - 3.5, ru + 3.5, rv - 3, rv + 3, 0, 3.5, {
-      top: '#785f46',
-      left: '#634d38',
-      right: '#3e2f22',
-    });
-    plotIso(0, 4, 1.5, '#596942');
-    plotIso(0.5, 4, 2.5, '#6d8050');
-    roofAnchorZ = 15;
+    // 16 Arid Flora Variants: towering 3-arm saguaros, Joshua trees, prickly-pear & barrel cactus clusters
+    const mode = v & 3;
+    const cu = (v & 1) === 0 ? -3 : 3;
+    const cv = (v & 2) === 0 ? 2 : -2;
+    if (mode === 2) {
+      // Squat barrel cactus & prickly-pear cluster + sandstone slab
+      drawContactShadow(-7, 7, -6, 6, 110);
+      drawIsoCylinder(-4, 2, 2.2, 0, 4.2, (t) => (t < 0.45 ? '#5b8247' : '#3a572c'), 'dome', '#75a35d', '#314a25', 1.2);
+      drawIsoCylinder(3, -3, 1.7, 0, 3.0, (t) => (t < 0.45 ? '#648f4e' : '#405e30'), 'dome', '#8cb86c', '#354f28', 0.9);
+      plotIso(-4, 2, 5.6, '#e6b84c'); // barrel bloom
+      drawPrism(2, 8, 3, 8, 0, 2.4, { top: '#785f46', left: '#634d38', right: '#3e2f22' });
+      plotIso(0, -5, 1.5, '#596942');
+      roofAnchorZ = 6;
+    } else if (mode === 3) {
+      // Branching Yucca / Joshua tree + dry deadwood
+      drawContactShadow(cu - 3, cu + 4, cv - 3, cv + 3, 115);
+      drawStrut(cu, cv, 0, cu, cv, 7.5, '#66513a', true);
+      drawStrut(cu, cv, 7, cu - 3, cv + 1, 11, '#66513a');
+      drawStrut(cu, cv, 6.5, cu + 3, cv - 1, 10.5, '#52402d');
+      paintDiscSpiky: {
+        const heads: Array<[number, number, number]> = [[cu, cv, 9.5], [cu - 3, cv + 1, 12], [cu + 3, cv - 1, 11.5]];
+        for (const [hu, hv, hz] of heads) {
+          for (let du = -1.5; du <= 1.5; du += 0.5) {
+            for (let dv = -1.5; dv <= 1.5; dv += 0.5) {
+              if (Math.abs(du) + Math.abs(dv) <= 2.0) {
+                plotIso(hu + du, hv + dv, hz + (1.5 - Math.abs(du)) * 0.8, du < 0 ? '#688749' : '#445c2f');
+              }
+            }
+          }
+        }
+        break paintDiscSpiky;
+      }
+      drawStrut(-cu - 2, -cv, 0, -cu + 3, -cv + 1, 1.5, '#8c7d68'); // bleached deadwood
+      roofAnchorZ = 13;
+    } else {
+      // Tall multi-arm saguaro (mode 0 very tall, mode 1 twin saguaros)
+      const hMain = mode === 0 ? 18 : 14.5;
+      drawContactShadow(cu - 2.5, cu + 3.5, cv - 2.5, cv + 2.5, 115);
+      drawStrut(cu, cv, 0, cu, cv, hMain, '#4e7041', true);
+      drawStrut(cu - 3, cv, 6.5, cu, cv, 6.5, '#587d4a');
+      drawStrut(cu - 3, cv, 6.5, cu - 3, cv, hMain - 3.5, '#587d4a', true);
+      drawStrut(cu, cv, 8.5, cu + 3, cv, 8.5, '#39542f');
+      drawStrut(cu + 3, cv, 8.5, cu + 3, cv, hMain - 2, '#4e7041', true);
+      if (mode === 0) {
+        drawStrut(cu - 2, cv + 1, 11, cu, cv, 11, '#4b6e3e');
+      }
+      const ru = -cu;
+      const rv = -cv;
+      if (mode === 1) {
+        drawStrut(ru, rv, 0, ru, rv, 9.5, '#46663a', true);
+        drawStrut(ru + 2, rv, 5, ru, rv, 5, '#587d4a');
+        drawStrut(ru + 2, rv, 5, ru + 2, rv, 8.5, '#587d4a');
+      } else {
+        drawPrism(ru - 3.5, ru + 3.5, rv - 3, rv + 3, 0, 3.6, { top: '#785f46', left: '#634d38', right: '#3e2f22' });
+      }
+      plotIso(0, 5, 1.5, '#596942');
+      plotIso(0.5, 5, 2.5, '#6d8050');
+      roofAnchorZ = hMain;
+    }
   } else if (assetKey === 'env_desert_outpost') {
     drawApron(-13, 13, -13, 13, (_u, _vc, _px, _py, hval) => ((hval & 7) === 0 ? '#3d3325' : '#30281d'));
     drawContactShadow(-12, 11, -10, 8, 145);
@@ -1279,13 +1392,48 @@ export function getBiomeStructureSprite(
     }
     roofAnchorZ = 9;
   } else if (assetKey === 'env_pine_woods') {
-    drawIsoPine(-6, -4, 3, 1);
-    drawIsoPine(4, -5, 4, 0);
-    drawIsoPine(-3, 5, 3, 0);
-    if (v % 2 === 0) drawIsoPine(6, 5, 3, 1);
-    roofAnchorZ = 18;
+    // 16 distinct woodland densities, towering old-growth heights, clearings & palettes
+    const mode = v & 3;
+    const pal = (v >> 2) & 3;
+    const altPal = (pal + 1) % 4;
+    if (mode === 0) {
+      // Dense 4-5 tree woodland with staggered saplings + tall anchor pine
+      drawIsoPine(-7, -5, 5, pal, 5, 3.5, 1.0);
+      drawIsoPine(5, -5, 3, altPal, 3, 3.0, 0.9);
+      drawIsoPine(-4, 5, 3, pal, 3.5, 3.2, 0.95);
+      drawIsoPine(6, 4, 4, altPal, 4, 3.2, 0.92);
+      if (v >= 8) drawIsoPine(0, -1, 2, pal, 2, 2.6, 0.78);
+      roofAnchorZ = 22;
+    } else if (mode === 1) {
+      // Towering old-growth spruce pair + boulder & fern cluster
+      drawIsoPine(-5, -4, 6, pal, 6.5, 3.4, 1.05);
+      drawIsoPine(5, 3, 5, altPal, 5.5, 3.3, 0.98);
+      drawPrism(-2, 2, 5, 9, 0, 2.4, { top: '#68706e', left: '#525957', right: '#323736' });
+      plotIso(-6, 5, 1.5, '#345e3e');
+      plotIso(1, -6, 1.5, '#3f6e49');
+      roofAnchorZ = 27;
+    } else if (mode === 2) {
+      // Open windfall clearing: lone pine + weathered stump + fallen mossy log + rocks
+      drawIsoPine(-6, -5, 4, pal, 4, 3.4, 1.0);
+      // Tree stump with pale sawn top
+      drawIsoCylinder(3, 3, 1.8, 0, 2.5, (t) => (t < 0.45 ? '#593f2b' : '#362519'), 'flat', '#c79e72', '#8f6d4a', 0);
+      // Fallen mossy log
+      drawPrism(-6, 3, 5, 7, 0, 1.8, { top: '#43633c', left: '#593f2b', right: '#a6825b' });
+      plotIso(6, -4, 1.5, '#355c3c');
+      roofAnchorZ = 18;
+    } else {
+      // Mixed spruce + deadwood snag + sapling trio
+      drawIsoPine(4, -5, 4, pal, 4.5, 3.4, 0.95);
+      drawIsoPine(-2, 5, 3, altPal, 3, 3.0, 0.85);
+      // Weathered bare timber snag
+      drawStrut(-6, -2, 0, -6, -2, 13, '#6b6359', true);
+      drawStrut(-6, -2, 8, -4, -3, 10.5, '#595249');
+      drawStrut(-6, -2, 10, -8, -1, 12, '#6b6359');
+      drawPrism(4, 8, 4, 8, 0, 2.0, { top: '#636b69', left: '#4c5250', right: '#2f3332' });
+      roofAnchorZ = 19;
+    }
   } else if (assetKey === 'env_forest_cabin') {
-    drawIsoPine(-8, -7, 3, 1);
+    drawIsoPine(-8, -7, 3, v % 3, 4, 3.4, 0.95);
     drawContactShadow(-4, 11, -4, 10, 145);
     // Log-and-timber woodland cabin
     drawPrism(-4, 10, -4, 9, 0, 8, {
@@ -1338,43 +1486,94 @@ export function getBiomeStructureSprite(
     roofAnchorV = -3;
     roofAnchorZ = 10;
   } else if (assetKey === 'env_rock_outcrop') {
-    drawContactShadow(-10, 10, -9, 9, 140);
-    drawPrism(-10, 5, -8, 7, 0, 6.5, {
-      top: '#68706e',
-      topAlt: '#555c5a',
-      left: '#525957',
-      right: '#323736',
-      trim: '#858f8c',
-      trimShade: '#3d4241',
-    });
-    drawPrism(-2, 9, -5, 5, 0, 11.5, {
-      top: '#78827f',
-      left: '#5f6664',
-      right: '#383d3c',
-      trim: '#96a19e',
-      trimShade: '#454a49',
-    });
-    // Moss cap patches
-    drawApron(-8, -3, -5, 0, () => '#385c41');
-    plotIso(2, 0, 11.8, '#416b4b');
-    roofAnchorZ = 12;
-  } else if (assetKey === 'env_dune_grass') {
-    drawApron(-11, 11, -11, 11, (u, vc, _px, _py, hval) => {
-      if (Math.sin((u + vc) * 0.25) > 0.4) return '#4a4232';
-      return (hval & 7) === 0 ? '#3d3629' : null;
-    });
-    // Weathered driftwood log aligned to 2:1 axis
-    drawPrism(-7, 5, -1, 1, 0, 2.2, {
-      top: '#786955',
-      left: '#635645',
-      right: '#40372c',
-    });
-    // Sea-oat tufts
-    for (const [gu, gv, gh] of [[-5, 5, 5], [3, -6, 6], [6, 4, 4.5], [-2, -4, 4]]) {
-      drawStrut(gu, gv, 0, gu, gv, gh, '#68784c', false);
-      plotIso(gu, gv, gh + 0.5, '#b0b582');
+    // 16 Granite, Slate, & Sandstone Crags: tall spires, flat mossy shelves, boulder scree & split crags
+    const mode = v & 3;
+    const tint = (v >> 2) & 3;
+    const rockPal =
+      tint === 1
+        ? { top: '#59636b', topAlt: '#485057', left: '#495259', right: '#292e33', trim: '#78848f', trimShade: '#363d42' }
+        : tint === 2
+          ? { top: '#807569', topAlt: '#6e6459', left: '#695f55', right: '#403932', trim: '#9e9183', trimShade: '#4f473f' }
+          : { top: '#737c7a', topAlt: '#5e6664', left: '#5b6361', right: '#343837', trim: '#929e9b', trimShade: '#414746' };
+
+    if (mode === 0) {
+      // Tall jagged spire + flanking shoulder boulder
+      drawContactShadow(-9, 10, -8, 9, 145);
+      drawPrism(-9, 3, -7, 6, 0, 7.5, rockPal);
+      drawPrism(-3, 7, -4, 4, 0, 16.5, rockPal);
+      drawPrism(-1, 4, -2, 2, 16.5, 20.5, rockPal);
+      drawApron(-7, -2, -5, 0, () => '#385c41');
+      roofAnchorZ = 21;
+    } else if (mode === 1) {
+      // Low wide flat mossy shelf slab + fern cluster
+      drawContactShadow(-11, 11, -9, 9, 130);
+      drawPrism(-11, 10, -9, 8, 0, 4.2, rockPal);
+      drawPrism(-5, 6, -5, 4, 4.2, 6.8, rockPal);
+      drawApron(-9, 3, -7, 2, (_u, _vc, _px, _py, hv) => ((hv & 3) === 0 ? '#46704c' : '#35573c'));
+      plotIso(-7, 7, 1.5, '#4c7a52');
+      roofAnchorZ = 7;
+    } else if (mode === 2) {
+      // Twin split crags with mossy fern fissure
+      drawContactShadow(-10, 10, -9, 9, 140);
+      drawPrism(-10, -1, -8, 6, 0, 10.5, rockPal);
+      drawPrism(2, 10, -6, 6, 0, 13.0, rockPal);
+      plotIso(0, 1, 2.2, '#416b4b');
+      plotIso(0.5, 2, 3.0, '#558760');
+      roofAnchorZ = 13;
+    } else {
+      // Multi-boulder scree pile
+      drawContactShadow(-10, 10, -8, 9, 135);
+      drawPrism(-10, -2, -6, 3, 0, 6.0, rockPal);
+      drawPrism(-3, 6, -8, 1, 0, 9.0, rockPal);
+      drawPrism(2, 10, 1, 8, 0, 5.0, rockPal);
+      drawPrism(-6, 1, 3, 9, 0, 3.8, rockPal);
+      plotIso(1, -3, 9.2, '#3d6346');
+      roofAnchorZ = 9.5;
     }
-    roofAnchorZ = 7;
+  } else if (assetKey === 'env_dune_grass') {
+    // 16 Coastal Dune Variants: sculpted sand berms, dense/sparse sea oats, driftwood, tidepool rocks, young palms
+    const mode = v & 3;
+    const sandLift = mode === 1 ? 2.6 : mode === 3 ? 1.4 : 0;
+    drawApron(-11, 11, -11, 11, (u, vc, _px, _py, hval) => {
+      if (Math.sin((u + vc + v * 3) * 0.25) > 0.35) return '#4a4232';
+      return (hval & 7) === 0 ? '#3d3629' : (v % 3 === 0 && (hval & 31) === 0) ? '#bfb3a1' : null;
+    });
+    if (sandLift > 0) {
+      drawPrism(-7, 6, -6, 5, 0, sandLift, { top: '#59503d', left: '#4a4232', right: '#332d22' });
+    }
+    if (mode !== 2) {
+      // Angled driftwood plank (varies orientation by v)
+      if ((v & 4) === 0) {
+        drawPrism(-7, 4, -1, 1, sandLift, sandLift + 2.0, { top: '#786955', left: '#635645', right: '#40372c' });
+      } else {
+        drawPrism(-2, 0, -6, 5, sandLift, sandLift + 1.8, { top: '#786955', left: '#635645', right: '#40372c' });
+      }
+    } else {
+      // Coastal tidepool boulders
+      drawPrism(-6, -1, -4, 1, 0, 2.8, { top: '#5f6361', left: '#4b4f4d', right: '#2f3332' });
+      drawPrism(2, 6, 2, 6, 0, 2.0, { top: '#686b69', left: '#525452', right: '#343635' });
+    }
+    // Sea-oat tufts (density & heights vary across variants)
+    const tufts: Array<[number, number, number]> =
+      mode === 0
+        ? [[-5, 5, 5.5], [3, -6, 6.5], [6, 4, 4.5], [-2, -4, 4], [7, -1, 5], [-8, -2, 3.8]]
+        : mode === 1
+          ? [[-4, 4, 5.0], [2, -3, 5.8], [5, 3, 4.2]]
+          : [[-6, 6, 4.5], [4, -5, 5.5], [7, 2, 4.0], [-1, 5, 3.8]];
+    for (const [gu, gv, gh] of tufts) {
+      drawStrut(gu, gv, 0, gu, gv, gh, '#68784c', false);
+      plotIso(gu, gv, gh + 0.5, '#b8bd86');
+    }
+    // Occasional wind-bent coastal shrub / sapling palm
+    if (v % 5 === 0) {
+      drawStrut(3, 3, 0, 5, 4, 8.5, '#69543e', true);
+      for (const [fu, fv] of [[-2.5, 0], [2.5, 0], [0, -2.5], [0, 2.5]]) {
+        drawStrut(5, 4, 8.5, 5 + fu, 4 + fv, 7.5, '#4b783c');
+      }
+      roofAnchorZ = 10;
+    } else {
+      roofAnchorZ = 7.5;
+    }
   } else if (assetKey === 'env_beach_boardwalk') {
     drawContactShadow(-12, 12, -5, 5, 115);
     // Shaded timber pilings
@@ -1425,26 +1624,59 @@ export function getBiomeStructureSprite(
     roofAnchorV = 0;
     roofAnchorZ = 16;
   } else if (assetKey === 'env_meadow_field') {
-    // Tall olive grass clusters & split-rail corner fence
-    for (const [gu, gv] of [[-7, -4], [-2, 6], [5, -5], [7, 4], [0, 0]]) {
-      drawStrut(gu, gv, 0, gu, gv, 2.8, '#536e40');
-      plotIso(gu + 0.5, gv, 2.2, '#6c8c53');
+    // 16 Meadow Variants: tall wheat/reeds, wildflowers, boundary shade trees, hay bales, stone walls vs wood fences
+    const mode = v & 3;
+    const tallReeds = mode === 0 || mode === 3;
+    for (const [gu, gv] of [[-7, -4], [-2, 6], [5, -5], [7, 4], [0, 0], [-5, 3], [4, 2]]) {
+      const gh = tallReeds ? 3.8 : 2.6;
+      drawStrut(gu, gv, 0, gu, gv, gh, tallReeds ? '#6f8245' : '#536e40');
+      plotIso(gu + 0.5, gv, gh - 0.5, tallReeds ? '#a6a856' : '#6c8c53');
     }
-    if (v % 2 === 0) {
+    // Wildflower accents
+    if ((v & 1) === 1 || v >= 8) {
+      const flowerCols = ['#deb84e', '#a987cc', '#e3decb'];
+      for (const [fu, fv] of [[-3, -6], [2, 5], [-6, 1], [6, -2]]) {
+        plotIso(fu, fv, 1.8, flowerCols[(Math.abs(fu + fv) + v) % flowerCols.length]);
+      }
+    }
+    // Lone meadow boundary oak/birch on corner
+    if (mode === 1) {
+      drawContactShadow(-8, -2, -8, -2, 110);
+      drawStrut(-5, -5, 0, -5, -5, 5.5, v >= 8 ? '#cfc9bc' : '#4d3726', true);
+      drawIsoCylinder(-5, -5, 3.6, 5.0, 7.5, (t) => (t < 0.45 ? '#4c8045' : '#2a4d28'), 'dome', '#619e57', '#244222', 2.4);
+      roofAnchorZ = 10;
+    } else if (mode === 3 && v >= 8) {
+      // Cylindrical hay bale sitting in meadow
+      drawIsoCylinder(3, -3, 2.2, 0, 2.8, (t) => (t < 0.45 ? '#bfa154' : '#856d34'), 'flat', '#d9ba68', '#967c3b', 0);
+      roofAnchorZ = 5;
+    } else {
+      roofAnchorZ = 5;
+    }
+    // Split-rail wood fence OR mossy low field stone wall
+    if (mode === 2) {
+      drawPrism(-9, 0, 6, 7.5, 0, 2.2, { top: '#6e7370', left: '#585c5a', right: '#383b3a' });
+    } else if (v % 2 === 0) {
       drawStrut(-8, 6, 0, -8, 6, 4.5, '#594431');
       drawStrut(-1, 6, 0, -1, 6, 4.5, '#594431');
       drawStrut(-8, 6, 3.5, -1, 6, 3.5, '#735840');
       drawStrut(-8, 6, 2.0, -1, 6, 2.0, '#634c37');
     }
-    roofAnchorZ = 5;
   } else if (assetKey === 'env_dirt_track') {
-    // Rutted diagonal tire track along u axis
-    drawApron(-14, 14, -5, 5, (_u, vc, _px, _py, hval) => {
-      if (Math.abs(Math.abs(vc) - 2.2) < 1.1) return '#332a1d';
+    // 16 Dirt Track Variants: curved/deep tire ruts, puddles, roadside rock/bush, wooden milepost/gate
+    drawApron(-14, 14, -5, 5, (u, vc, _px, _py, hval) => {
+      const rutWave = Math.sin((u + v * 4) * 0.22) * 0.6;
+      if ((v % 3 === 1) && Math.hypot(u - 2, vc - 1) < 2.4) return '#273840'; // rainwater rut puddle
+      if (Math.abs(Math.abs(vc + rutWave) - 2.2) < 1.1) return '#332a1d';
       return (hval & 7) === 0 ? '#4d412e' : '#3f3526';
     });
-    drawStrut(8, -6, 0, 8, -6, 5, '#594431');
-    plotIso(8, -6, 4.5, '#c8963e');
+    if ((v & 1) === 0) {
+      drawStrut(8, -6, 0, 8, -6, 5, '#594431');
+      plotIso(8, -6, 4.5, '#c8963e');
+    } else {
+      drawPrism(-7, -3, -8, -5, 0, 2.0, { top: '#686b69', left: '#525452', right: '#333635' });
+      plotIso(6, 7, 1.8, '#4e6b3d');
+      plotIso(6.5, 7.5, 2.5, '#688c51');
+    }
     roofAnchorZ = 5;
   } else if (assetKey === 'env_scrap_yard') {
     drawApron(-13, 13, -13, 13, (_u, _vc, _px, _py, hval) => ((hval & 7) === 0 ? '#302a24' : '#24201b'));

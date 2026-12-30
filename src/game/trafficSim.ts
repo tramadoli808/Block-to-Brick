@@ -11,7 +11,6 @@
  */
 
 import {
-  getBakedVehicleSprite,
   VEHICLE_PALETTES,
   type TrafficDir,
   type VehicleArchetype,
@@ -335,44 +334,36 @@ export function createTrafficSimState(): TrafficSimState {
 export function getTrafficTargets(
   setting: AmbientTrafficSetting,
   roadCount: number,
-  sidewalkCount: number,
+  _sidewalkCount: number,
   timeOfDay: 'day' | 'dusk' | 'night',
   crisisKind?: CityCrisisKind | null
 ): { cars: number; peds: number } {
   if (setting === 'off' || roadCount === 0) return { cars: 0, peds: 0 };
 
   let baseCars = 0;
-  let basePeds = 0;
   if (setting === 'light') {
     baseCars = clamp(Math.round(roadCount * 0.12), 8, 18);
-    basePeds = clamp(Math.round(sidewalkCount * 0.06), 0, 6);
   } else if (setting === 'normal') {
     baseCars = clamp(Math.round(roadCount * 0.24), 18, 38);
-    basePeds = clamp(Math.round(sidewalkCount * 0.16), 8, 22);
   } else {
     // busy
     baseCars = clamp(Math.round(roadCount * 0.42), 34, 72);
-    basePeds = clamp(Math.round(sidewalkCount * 0.30), 18, 42);
   }
 
   // Time-of-day rush hour wave
   const todCarMult = timeOfDay === 'dusk' ? 1.18 : timeOfDay === 'night' ? 0.66 : 1.0;
-  const todPedMult = timeOfDay === 'dusk' ? 1.15 : timeOfDay === 'night' ? 0.45 : 1.0;
 
   // Existing crisis quiet-down behavior
   let crisisCarMult = 1.0;
-  let crisisPedMult = 1.0;
   if (crisisKind === 'crackdown' || crisisKind === 'armageddon') {
     crisisCarMult = 0.52;
-    crisisPedMult = 0.22;
   } else if (crisisKind === 'blackout') {
     crisisCarMult = 0.84;
-    crisisPedMult = 0.52;
   }
 
   return {
     cars: Math.max(setting === 'light' ? 4 : 6, Math.round(baseCars * todCarMult * crisisCarMult)),
-    peds: Math.round(basePeds * todPedMult * crisisPedMult),
+    peds: 0,
   };
 }
 
@@ -912,85 +903,82 @@ export function drawTrafficVehiclesAndPeds(
 
   ctx.save();
   ctx.imageSmoothingEnabled = false;
-  const lightPx = Math.max(1, Math.round(spriteScale * 1.15));
+
+  const headingVec: Record<TrafficDir, [number, number]> = {
+    E: [1, 0.5],
+    W: [-1, -0.5],
+    S: [-1, 0.5],
+    N: [1, -0.5],
+  };
 
   for (let i = 0; i < drawList.length; i++) {
     const item = drawList[i];
-    const spr = getBakedVehicleSprite(item.v.archetype, item.v.colorIdx, item.dir);
-    const dw = Math.round(spr.w * spriteScale);
-    const dh = Math.round(spr.h * spriteScale);
-    const dx = Math.round(item.sx - spr.anchorX * spriteScale);
-    const dy = Math.round(item.sy - spr.anchorY * spriteScale);
+    const v = item.v;
+    const [fx, fy] = headingVec[item.dir];
+    const len = v.archetype === 'bus' || v.archetype === 'truck' ? 4.4 : 2.8;
+    const halfSpan = Math.max(1, Math.round(len * 0.5 * spriteScale));
+    const px = Math.max(2, Math.round(2.4 * spriteScale));
+    const py = Math.max(2, Math.round(2.0 * spriteScale));
+    const bx = Math.round(item.sx);
+    const by = Math.round(item.sy);
+    const bodyColor =
+      VEHICLE_PALETTES[v.archetype][v.colorIdx % VEHICLE_PALETTES[v.archetype].length] ?? '#c7c2b6';
 
-    ctx.drawImage(spr.canvas, dx, dy, dw, dh);
+    // Crisp dark base shadow blip
+    ctx.fillStyle = 'rgba(0,0,0,0.42)';
+    ctx.fillRect(
+      Math.round(bx - px * 0.5) - 1,
+      Math.round(by - py * 0.5) + 1,
+      px + 2,
+      py
+    );
 
-    // Subtle day headlights; crisp bright headlights at dusk/night/blackout
-    ctx.fillStyle = isGridOut
-      ? 'rgba(255, 244, 198, 0.92)'
-      : timeOfDay === 'night'
-        ? 'rgba(255, 242, 194, 0.85)'
-        : timeOfDay === 'dusk'
-          ? 'rgba(255, 238, 190, 0.62)'
-          : 'rgba(255, 250, 232, 0.30)';
-    for (let h = 0; h < spr.headlights.length; h++) {
-      const hl = spr.headlights[h];
+    // Compact vehicle blip body (small crisp two-segment pill aligned to heading)
+    const tx = Math.round(bx - fx * halfSpan * 0.45);
+    const ty = Math.round(by - fy * halfSpan * 0.45);
+    const hx = Math.round(bx + fx * halfSpan * 0.45);
+    const hy = Math.round(by + fy * halfSpan * 0.45);
+    ctx.fillStyle = '#09090b';
+    ctx.fillRect(tx - Math.floor(px * 0.5) - 1, ty - Math.floor(py * 0.5) - 1, px + 2, py + 2);
+    ctx.fillRect(hx - Math.floor(px * 0.5) - 1, hy - Math.floor(py * 0.5) - 1, px + 2, py + 2);
+    ctx.fillStyle = bodyColor;
+    ctx.fillRect(tx - Math.floor(px * 0.5), ty - Math.floor(py * 0.5), px, py);
+    ctx.fillRect(hx - Math.floor(px * 0.5), hy - Math.floor(py * 0.5), px, py);
+
+    // Subtle headlight lead pixel at dusk/night/blackout
+    const lp = Math.max(1, Math.round(1.2 * spriteScale));
+    if (isLit) {
+      ctx.fillStyle = isGridOut
+        ? 'rgba(255, 246, 200, 0.94)'
+        : timeOfDay === 'night'
+          ? 'rgba(255, 244, 198, 0.88)'
+          : 'rgba(255, 238, 192, 0.65)';
       ctx.fillRect(
-        Math.round(dx + hl.x * spriteScale),
-        Math.round(dy + hl.y * spriteScale),
-        lightPx,
-        lightPx
+        Math.round(hx + fx * (px * 0.6)),
+        Math.round(hy + fy * (py * 0.6)),
+        lp,
+        lp
       );
     }
 
-    // Crisp ruby-red brake lights flare when decelerating or queued
-    if (item.v.braking) {
-      ctx.fillStyle = isLit ? 'rgba(255, 76, 68, 0.95)' : 'rgba(232, 62, 54, 0.85)';
-      for (let b = 0; b < spr.brakelights.length; b++) {
-        const bl = spr.brakelights[b];
-        ctx.fillRect(
-          Math.round(dx + bl.x * spriteScale),
-          Math.round(dy + bl.y * spriteScale),
-          lightPx,
-          lightPx
-        );
-      }
+    // Subtle tail/brake red pixel when braking or after dark
+    if (v.braking || isLit) {
+      ctx.fillStyle = v.braking
+        ? 'rgba(255, 76, 68, 0.95)'
+        : 'rgba(218, 62, 54, 0.65)';
+      ctx.fillRect(
+        Math.round(tx - fx * (px * 0.5)),
+        Math.round(ty - fy * (py * 0.5)),
+        lp,
+        lp
+      );
     }
 
-    // Cruiser subtle red/blue roof strobe tick (stronger during active sweeps / night)
-    if (item.v.archetype === 'cruiser' && spr.roofLight && (policeSweepActive || isLit)) {
-      const flash = Math.floor(nowMs / 180 + item.v.id) % 2;
+    // Cruiser subtle red/blue strobe tick
+    if (v.archetype === 'cruiser' && (policeSweepActive || isLit)) {
+      const flash = Math.floor(nowMs / 180 + v.id) % 2;
       ctx.fillStyle = flash === 0 ? '#ff4f4a' : '#4fa8ff';
-      ctx.fillRect(
-        Math.round(dx + spr.roofLight.x * spriteScale),
-        Math.round(dy + spr.roofLight.y * spriteScale),
-        Math.max(1, Math.round(spriteScale * 1.3)),
-        Math.max(1, Math.round(spriteScale))
-      );
-    }
-  }
-
-  // Tiny crisp pixel sidewalk pedestrians (drawn only when zoomed in enough to read cleanly)
-  if (zoom >= 0.50 && sim.pedestrians.length > 0) {
-    const pw = Math.max(1, Math.round(1.7 * zoom));
-    const ph = Math.max(2, Math.round(3.1 * zoom));
-    for (let i = 0; i < sim.pedestrians.length; i++) {
-      const p = sim.pedestrians[i];
-      const seg = graph.sidewalks[p.segId];
-      if (!seg) continue;
-      const col = seg.c0 + (seg.c1 - seg.c0) * p.progress;
-      const row = seg.r0 + (seg.r1 - seg.r0) * p.progress;
-      const sx = Math.round((col - row) * halfW + camX);
-      const sy = Math.round((col + row) * halfH + camY + halfH);
-      if (sx < -20 || sx > viewW + 20 || sy < -20 || sy > viewH + 20) continue;
-      const bob = Math.sin(p.bobPhase) > 0.35 ? -1 : 0;
-
-      const px = Math.round(sx - pw * 0.5);
-      ctx.fillStyle = 'rgba(0,0,0,0.32)';
-      ctx.fillRect(px, sy, pw, 1);
-      ctx.fillStyle = p.coatColor;
-      ctx.fillRect(px, sy - ph + bob, pw, ph);
-      ctx.fillStyle = p.skinTone;
-      ctx.fillRect(px, sy - ph - pw + bob, pw, pw);
+      ctx.fillRect(bx, by - Math.max(1, Math.round(spriteScale)), lp, lp);
     }
   }
 

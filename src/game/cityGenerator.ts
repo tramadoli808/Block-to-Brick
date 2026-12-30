@@ -313,13 +313,23 @@ export function getTurfValueScore(tile: Tile): number {
 
 export function getFallbackHomeTileId(state: GameState): string {
   const homePoi = state.pois?.find((p) => p.poiType === 'home');
-  if (homePoi) return homePoi.tileId;
-  const homeLandmark = state.tiles.find((t) => t.landmark === 'home' || t.poiType === 'home');
+  if (homePoi) {
+    const t = getTile(state, homePoi.col, homePoi.row);
+    if (t && t.isWalkable && !t.isRoad && !t.isWater && !t.rail) return homePoi.tileId;
+  }
+  const homeLandmark = state.tiles.find(
+    (t) => (t.landmark === 'home' || t.poiType === 'home') && t.isWalkable && !t.isRoad && !t.isWater && !t.rail
+  );
   if (homeLandmark) return homeLandmark.id;
   const residential = state.tiles.find(
     (t) => t.isWalkable && !t.isRoad && !t.isWater && !t.rail && (t.zoneType === 'projects' || t.zoneType === 'hood')
   );
-  return residential?.id ?? state.tiles.find((t) => t.isWalkable && !t.isWater && !t.rail)?.id ?? '1,1';
+  return (
+    residential?.id ??
+    state.tiles.find((t) => t.isWalkable && !t.isRoad && !t.isWater && !t.rail)?.id ??
+    state.tiles.find((t) => t.isWalkable && !t.isWater)?.id ??
+    '1,1'
+  );
 }
 
 export function getPoiTile(state: GameState, poiType: PoiType): Tile | undefined {
@@ -914,79 +924,1030 @@ function carveWaterGeography(
 }
 
 /* ============================================================================
-   PASS 3 HELPER: VARIABLE ARTERIAL & SECONDARY STREET LINES
+   PASS 3 HELPER: BLOCK-FIRST URBAN ROAD & COASTAL PLANNER
    ============================================================================ */
 
-function buildAxisLines(
-  size: number,
-  preferredCoords: number[],
-  rng: () => number,
-  minGap: number,
-  maxGap: number,
-  targetCount: number
-): number[] {
-  const chosen: number[] = [];
-  const shuffledPrefs = shuffle(preferredCoords, rng);
-
-  // Snap arterial candidates near major district seeds while obeying min spacing
-  for (const p of shuffledPrefs) {
-    if (chosen.length >= targetCount) break;
-    const jittered = clamp(p + Math.round((rng() - 0.5) * 2), 2, size - 3);
-    if (chosen.every((v) => Math.abs(v - jittered) >= minGap)) {
-      chosen.push(jittered);
-    }
-  }
-
-  // Fill any remaining large gaps across the map so no district is isolated
-  chosen.sort((a, b) => a - b);
-  for (let attempt = 0; attempt < 20; attempt++) {
-    let worstStart = 0;
-    let worstEnd = size - 1;
-    let worstGap = -1;
-    const points = [0, ...chosen, size - 1];
-    for (let i = 0; i < points.length - 1; i++) {
-      const gap = points[i + 1] - points[i];
-      if (gap > worstGap) {
-        worstGap = gap;
-        worstStart = points[i];
-        worstEnd = points[i + 1];
-      }
-    }
-    if (worstGap <= maxGap && chosen.length >= 2) break;
-    const mid = Math.round(lerp(worstStart, worstEnd, 0.38 + rng() * 0.24));
-    const clampedMid = clamp(mid, 2, size - 3);
-    if (chosen.every((v) => Math.abs(v - clampedMid) >= minGap)) {
-      chosen.push(clampedMid);
-      chosen.sort((a, b) => a - b);
-    } else {
-      break;
-    }
-  }
-
-  return chosen.sort((a, b) => a - b);
+interface UrbanRoadPlanInput {
+  N: number;
+  rng: () => number;
+  citySeed: number;
+  settlementKind: 'city' | 'town';
+  archetype: GeographyArchetype;
+  alleyChance: number;
+  isWater: Uint8Array;
+  waterKind: Array<'river' | 'lake' | 'pond' | null>;
+  zoneGrid: ZoneType[];
+  majorCols: number[];
+  majorRows: number[];
+  landCoords: Array<[number, number]>;
 }
 
-function buildSecondaryLines(size: number, arterials: number[], rng: () => number): number[] {
-  const points = [0, ...arterials, size - 1];
-  const secondary: number[] = [];
-  for (let i = 0; i < points.length - 1; i++) {
-    const start = points[i];
-    const end = points[i + 1];
-    const gap = end - start;
-    if (gap >= 5 && gap <= 8) {
-      // Split gap into 2 uneven, authentic blocks (e.g. 2+3 or 3+4)
-      const split = clamp(Math.round(lerp(start, end, 0.38 + rng() * 0.24)), start + 2, end - 2);
-      secondary.push(split);
-    } else if (gap > 8) {
-      const s1 = clamp(start + 2 + Math.floor(rng() * 2), start + 2, end - 4);
-      const s2 = clamp(s1 + 3 + Math.floor(rng() * 2), s1 + 2, end - 2);
-      secondary.push(s1);
-      if (end - s2 >= 2) secondary.push(s2);
-    } else if (gap === 4 && rng() < 0.65) {
-      secondary.push(start + 2);
+interface UrbanRoadPlanOutput {
+  roadGrid: Array<RoadType | null>;
+  culDeSacGrid: Uint8Array;
+}
+
+const CARDINAL_DIRS: ReadonlyArray<readonly [number, number]> = [
+  [1, 0],
+  [-1, 0],
+  [0, 1],
+  [0, -1],
+];
+
+function isDrivableRoadType(rt: RoadType | null | undefined): boolean {
+  return rt === 'arterial' || rt === 'street' || rt === 'bridge';
+}
+
+function planUrbanRoadNetwork(input: UrbanRoadPlanInput): UrbanRoadPlanOutput {
+  const { N, rng, citySeed, settlementKind, archetype, alleyChance, isWater, waterKind, zoneGrid, majorCols, majorRows, landCoords } =
+    input;
+  const idxOf = (c: number, r: number) => r * N + c;
+  const roadGrid: Array<RoadType | null> = new Array(N * N).fill(null);
+  const culDeSacGrid = new Uint8Array(N * N);
+
+  const inBounds = (c: number, r: number) => c >= 0 && r >= 0 && c < N && r < N;
+  const isBorder = (c: number, r: number) => c === 0 || c === N - 1 || r === 0 || r === N - 1;
+
+  const drivableDeg = (c: number, r: number): number => {
+    let d = 0;
+    for (const [dc, dr] of CARDINAL_DIRS) {
+      const nc = c + dc;
+      const nr = r + dr;
+      if (inBounds(nc, nr) && isDrivableRoadType(roadGrid[idxOf(nc, nr)])) d++;
+    }
+    return d;
+  };
+
+  const totalRoadDeg = (c: number, r: number): number => {
+    let d = 0;
+    for (const [dc, dr] of CARDINAL_DIRS) {
+      const nc = c + dc;
+      const nr = r + dr;
+      if (inBounds(nc, nr) && roadGrid[idxOf(nc, nr)]) d++;
+    }
+    return d;
+  };
+
+  const isBorderExit = (c: number, r: number): boolean => {
+    const rt = roadGrid[idxOf(c, r)];
+    if (rt !== 'arterial' && rt !== 'street') return false;
+    if (c === 0) return isDrivableRoadType(roadGrid[idxOf(1, r)]);
+    if (c === N - 1) return isDrivableRoadType(roadGrid[idxOf(N - 2, r)]);
+    if (r === 0) return isDrivableRoadType(roadGrid[idxOf(c, 1)]);
+    if (r === N - 1) return isDrivableRoadType(roadGrid[idxOf(c, N - 2)]);
+    return false;
+  };
+
+  const wouldMake2x2Blob = (c: number, r: number, grid: Array<RoadType | null> = roadGrid): boolean => {
+    for (const [oc, or] of [
+      [-1, -1],
+      [0, -1],
+      [-1, 0],
+      [0, 0],
+    ]) {
+      const c0 = c + oc;
+      const r0 = r + or;
+      if (c0 < 0 || r0 < 0 || c0 + 1 >= N || r0 + 1 >= N) continue;
+      let filled = 0;
+      for (let dr = 0; dr <= 1; dr++) {
+        for (let dc = 0; dc <= 1; dc++) {
+          const cc = c0 + dc;
+          const rr = r0 + dr;
+          if ((cc === c && rr === r) || isDrivableRoadType(grid[idxOf(cc, rr)])) filled++;
+        }
+      }
+      if (filled === 4) return true;
+    }
+    return false;
+  };
+
+  // Validate a straight 1..3-tile narrow river crossing anchored cleanly on both banks
+  const canBridgeRiverSpan = (
+    axis: 'row' | 'col',
+    fixed: number,
+    start: number,
+    end: number
+  ): boolean => {
+    const len = end - start + 1;
+    if (len < 1 || len > 3) return false;
+    if (start < 2 || end > N - 3) return false;
+
+    for (let k = start; k <= end; k++) {
+      const c = axis === 'row' ? k : fixed;
+      const r = axis === 'row' ? fixed : k;
+      const i = idxOf(c, r);
+      if (!isWater[i] || waterKind[i] !== 'river') return false;
+      // Avoid grazing lakes or ponds beside bridge decks
+      for (const [dc, dr] of CARDINAL_DIRS) {
+        const nc = c + dc;
+        const nr = r + dr;
+        if (!inBounds(nc, nr)) continue;
+        const wk = waterKind[idxOf(nc, nr)];
+        if (wk === 'lake' || wk === 'pond') return false;
+      }
+    }
+
+    // Require dry banks at both approaches (2 tiles deep where in interior bounds)
+    for (const offset of [-1, -2]) {
+      const k = start + offset;
+      if (k < 0) return false;
+      const c = axis === 'row' ? k : fixed;
+      const r = axis === 'row' ? fixed : k;
+      if (isWater[idxOf(c, r)]) return false;
+    }
+    for (const offset of [1, 2]) {
+      const k = end + offset;
+      if (k >= N) return false;
+      const c = axis === 'row' ? k : fixed;
+      const r = axis === 'row' ? fixed : k;
+      if (isWater[idxOf(c, r)]) return false;
+    }
+
+    // Keep >= 3 tiles perpendicular clearance from parallel bridges
+    for (let dPerp = -2; dPerp <= 2; dPerp++) {
+      if (dPerp === 0) continue;
+      const pf = fixed + dPerp;
+      if (pf < 0 || pf >= N) continue;
+      for (let k = start - 1; k <= end + 1; k++) {
+        if (k < 0 || k >= N) continue;
+        const c = axis === 'row' ? k : pf;
+        const r = axis === 'row' ? pf : k;
+        if (roadGrid[idxOf(c, r)] === 'bridge') return false;
+      }
+    }
+    return true;
+  };
+
+  // Pre-score axis lines so arterials naturally align with district hubs and valid narrow river bridges
+  const axisCrossScore = (axis: 'row' | 'col', fixed: number): number => {
+    let dryCount = 0;
+    let lakeHits = 0;
+    let validRiverBridges = 0;
+    let invalidRiverSpan = 0;
+    let k = 0;
+    while (k < N) {
+      const c = axis === 'row' ? k : fixed;
+      const r = axis === 'row' ? fixed : k;
+      const i = idxOf(c, r);
+      if (!isWater[i]) {
+        dryCount++;
+        k++;
+        continue;
+      }
+      const start = k;
+      let hasLake = waterKind[i] === 'lake' || waterKind[i] === 'pond';
+      while (k + 1 < N) {
+        const nc = axis === 'row' ? k + 1 : fixed;
+        const nr = axis === 'row' ? fixed : k + 1;
+        const ni = idxOf(nc, nr);
+        if (!isWater[ni]) break;
+        if (waterKind[ni] === 'lake' || waterKind[ni] === 'pond') hasLake = true;
+        k++;
+      }
+      const end = k;
+      if (hasLake) {
+        lakeHits += end - start + 1;
+      } else if (canBridgeRiverSpan(axis, fixed, start, end)) {
+        validRiverBridges++;
+      } else {
+        invalidRiverSpan++;
+      }
+      k++;
+    }
+    return dryCount * 1.0 - lakeHits * 0.45 + validRiverBridges * 5.0 - invalidRiverSpan * 4.0;
+  };
+
+  const buildPrimaryArterials = (
+    preferred: number[],
+    axis: 'row' | 'col',
+    targetCount: number,
+    minGap: number
+  ): number[] => {
+    const chosen: number[] = [];
+    const candScores: Array<{ coord: number; score: number }> = [];
+    for (let x = 3; x <= N - 4; x++) {
+      let sc = axisCrossScore(axis, x);
+      for (const p of preferred) {
+        const d = Math.abs(x - p);
+        if (d <= 2) sc += 3.5 - d;
+      }
+      // Slight balance bias away from very corners
+      sc -= Math.abs(x - (N - 1) * 0.5) * 0.08;
+      candScores.push({ coord: x, score: sc + rng() * 1.6 });
+    }
+    candScores.sort((a, b) => b.score - a.score);
+
+    for (const cand of candScores) {
+      if (chosen.length >= targetCount) break;
+      if (chosen.every((v) => Math.abs(v - cand.coord) >= minGap)) {
+        chosen.push(cand.coord);
+      }
+    }
+
+    // Ensure broad coverage across the 24x24 grid if large gaps remain
+    chosen.sort((a, b) => a - b);
+    for (let pass = 0; pass < 4; pass++) {
+      const pts = [0, ...chosen, N - 1];
+      let bestStart = 0;
+      let bestEnd = N - 1;
+      let worstGap = -1;
+      for (let i = 0; i < pts.length - 1; i++) {
+        const g = pts[i + 1] - pts[i];
+        if (g > worstGap) {
+          worstGap = g;
+          bestStart = pts[i];
+          bestEnd = pts[i + 1];
+        }
+      }
+      if (worstGap < minGap * 1.75 && chosen.length >= 2) break;
+      const targetMid = Math.round(lerp(bestStart, bestEnd, 0.45 + rng() * 0.1));
+      let bestPick = -1;
+      let bestPickScore = -Infinity;
+      for (let dx = -2; dx <= 2; dx++) {
+        const x = clamp(targetMid + dx, 3, N - 4);
+        if (!chosen.every((v) => Math.abs(v - x) >= minGap)) continue;
+        const sc = axisCrossScore(axis, x) - Math.abs(dx) * 0.5;
+        if (sc > bestPickScore) {
+          bestPickScore = sc;
+          bestPick = x;
+        }
+      }
+      if (bestPick < 0) break;
+      chosen.push(bestPick);
+      chosen.sort((a, b) => a - b);
+    }
+
+    return chosen.sort((a, b) => a - b);
+  };
+
+  // Subdivide arterial spans cleanly into 3..4 tile center-to-center spacing (2..3 buildable tiles)
+  const buildBlockCollectors = (arterials: number[], axis: 'row' | 'col'): number[] => {
+    const collectors: number[] = [];
+    const sorted = [...arterials].sort((a, b) => a - b);
+    if (sorted.length === 0) return collectors;
+
+    // Outer West/North band [0 .. sorted[0]]
+    let cur = sorted[0];
+    while (cur >= 6) {
+      const step = cur >= 7 && rng() < 0.48 ? 4 : 3;
+      const next = cur - step;
+      if (next < 2) break;
+      collectors.push(next);
+      cur = next;
+    }
+
+    // Interior bands between consecutive arterials (all gaps >= 6)
+    for (let i = 0; i < sorted.length - 1; i++) {
+      let a = sorted[i];
+      const b = sorted[i + 1];
+      while (b - a >= 6) {
+        const rem = b - a;
+        let step: number;
+        if (rem === 6) step = 3;
+        else if (rem === 7) step = rng() < 0.5 ? 3 : 4;
+        else if (rem === 8) step = 4;
+        else if (rem === 9) step = 3;
+        else step = rng() < 0.55 ? 4 : 3;
+        const candidate = a + step;
+        // Prefer dry/bridgeable spot +/-0 if valid
+        if (candidate <= b - 3) {
+          collectors.push(candidate);
+          a = candidate;
+        } else {
+          break;
+        }
+      }
+    }
+
+    // Outer East/South band [sorted[last] .. N - 1]
+    cur = sorted[sorted.length - 1];
+    while (N - 1 - cur >= 6) {
+      const rem = N - 1 - cur;
+      const step = rem >= 7 && rng() < 0.48 ? 4 : 3;
+      const next = cur + step;
+      if (next > N - 3) break;
+      collectors.push(next);
+      cur = next;
+    }
+
+    // Avoid duplicate coordinates with arterials and enforce strict minGap >= 3
+    const artSet = new Set(sorted);
+    const out: number[] = [];
+    for (const c of Array.from(new Set(collectors)).sort((a, b) => a - b)) {
+      if (artSet.has(c)) continue;
+      if (out.some((o) => Math.abs(o - c) < 3)) continue;
+      if (sorted.some((a) => Math.abs(a - c) < 3)) continue;
+      // Skip degenerate collector lines that sit mostly under ocean/lake
+      if (axisCrossScore(axis, c) <= -N * 0.3) continue;
+      out.push(c);
+    }
+    return out;
+  };
+
+  // Trace an orthogonal line segment across dry land & approved 1..3-tile river bridges
+  const tracePlannedLine = (
+    axis: 'row' | 'col',
+    fixed: number,
+    spanStart: number,
+    spanEnd: number,
+    kind: 'arterial' | 'street',
+    allowBridge: boolean
+  ) => {
+    let k = spanStart;
+    while (k <= spanEnd) {
+      const c = axis === 'row' ? k : fixed;
+      const r = axis === 'row' ? fixed : k;
+      const i = idxOf(c, r);
+      if (!isWater[i]) {
+        if (!roadGrid[i]) {
+          if (!wouldMake2x2Blob(c, r)) {
+            roadGrid[i] = kind;
+          }
+        } else if (kind === 'arterial' && roadGrid[i] === 'street') {
+          roadGrid[i] = 'arterial';
+        }
+        k++;
+        continue;
+      }
+
+      // Contiguous water span
+      const wStart = k;
+      while (k + 1 <= spanEnd) {
+        const nc = axis === 'row' ? k + 1 : fixed;
+        const nr = axis === 'row' ? fixed : k + 1;
+        if (!isWater[idxOf(nc, nr)]) break;
+        k++;
+      }
+      const wEnd = k;
+
+      if (allowBridge && canBridgeRiverSpan(axis, fixed, wStart, wEnd)) {
+        for (let b = wStart; b <= wEnd; b++) {
+          const bc = axis === 'row' ? b : fixed;
+          const br = axis === 'row' ? fixed : b;
+          roadGrid[idxOf(bc, br)] = 'bridge';
+        }
+      }
+      k++;
+    }
+  };
+
+  /* ---- Step 1 & 2: Block-First Arterials & Collectors ---- */
+  let artColList: number[] = [];
+  let artRowList: number[] = [];
+  let strColList: number[] = [];
+  let strRowList: number[] = [];
+
+  if (settlementKind === 'town') {
+    const mid = Math.floor(N / 2);
+    let hubC = mid;
+    let hubR = mid;
+    let bestHubScore = -Infinity;
+    for (let r = mid - 3; r <= mid + 3; r++) {
+      for (let c = mid - 3; c <= mid + 3; c++) {
+        if (!inBounds(c, r) || isWater[idxOf(c, r)]) continue;
+        const sc =
+          axisCrossScore('col', c) +
+          axisCrossScore('row', r) -
+          Math.hypot(c - mid, r - mid) * 1.1;
+        if (sc > bestHubScore) {
+          bestHubScore = sc;
+          hubC = c;
+          hubR = r;
+        }
+      }
+    }
+
+    artColList = [hubC];
+    artRowList = [hubR];
+
+    const colStepW = rng() < 0.5 ? 3 : 4;
+    const colStepE = rng() < 0.5 ? 3 : 4;
+    const rowStepN = rng() < 0.5 ? 3 : 4;
+    const rowStepS = rng() < 0.5 ? 3 : 4;
+    strColList = [hubC - colStepW, hubC + colStepE].filter((x) => x >= 3 && x <= N - 4);
+    strRowList = [hubR - rowStepN, hubR + rowStepS].filter((y) => y >= 3 && y <= N - 4);
+
+    // Optional outer second ring in larger towns
+    if (rng() < 0.45 && hubC - colStepW - 3 >= 3) strColList.unshift(hubC - colStepW - 3);
+    if (rng() < 0.45 && hubC + colStepE + 3 <= N - 4) strColList.push(hubC + colStepE + 3);
+
+    const minCoreC = Math.min(...strColList, hubC - 3);
+    const maxCoreC = Math.max(...strColList, hubC + 3);
+    const minCoreR = Math.min(...strRowList, hubR - 3);
+    const maxCoreR = Math.max(...strRowList, hubR + 3);
+
+    for (const c of artColList) tracePlannedLine('col', c, 0, N - 1, 'arterial', true);
+    for (const r of artRowList) tracePlannedLine('row', r, 0, N - 1, 'arterial', true);
+    for (const c of strColList) tracePlannedLine('col', c, Math.max(2, minCoreR), Math.min(N - 3, maxCoreR), 'street', true);
+    for (const r of strRowList) tracePlannedLine('row', r, Math.max(2, minCoreC), Math.min(N - 3, maxCoreC), 'street', true);
+  } else {
+    const targetCols = archetype === 'coastal_bay' ? 2 + (rng() < 0.5 ? 1 : 0) : rng() < 0.72 ? 3 : 2;
+    const targetRows = archetype === 'coastal_bay' ? 2 + (rng() < 0.5 ? 1 : 0) : rng() < 0.72 ? 3 : 2;
+
+    artColList = buildPrimaryArterials(majorCols, 'col', targetCols, 6);
+    artRowList = buildPrimaryArterials(majorRows, 'row', targetRows, 6);
+    strColList = buildBlockCollectors(artColList, 'col');
+    strRowList = buildBlockCollectors(artRowList, 'row');
+
+    // Trace arterials first (priority bridge claims), then local collectors
+    for (const c of artColList) tracePlannedLine('col', c, 0, N - 1, 'arterial', true);
+    for (const r of artRowList) tracePlannedLine('row', r, 0, N - 1, 'arterial', true);
+    for (const c of strColList) tracePlannedLine('col', c, 2, N - 3, 'street', true);
+    for (const r of strRowList) tracePlannedLine('row', r, 2, N - 3, 'street', true);
+  }
+
+  /* ---- Step 3: Coastal / Waterfront Boulevard Connector ---- */
+  // Any non-border road tile with drivableDeg === 1 near 'lake' (ocean/bay/lagoon) is a shore stop.
+  // Link adjacent shore stops along dry coastal land so waterfront drives hug the shoreline cleanly.
+  const findCoastalRoute = (startC: number, startR: number, goalC: number, goalR: number): Array<[number, number]> | null => {
+    const total = N * N;
+    const bestCost = new Float32Array(total).fill(Infinity);
+    const parent = new Int32Array(total).fill(-1);
+    const startIdx = idxOf(startC, startR);
+    const goalIdx = idxOf(goalC, goalR);
+    bestCost[startIdx] = 0;
+
+    // Lightweight priority queue
+    const open: number[] = [startIdx];
+    const lakeAdj = (c: number, r: number): boolean =>
+      CARDINAL_DIRS.some(([dc, dr]) => {
+        const nc = c + dc;
+        const nr = r + dr;
+        return inBounds(nc, nr) && isWater[idxOf(nc, nr)] && waterKind[idxOf(nc, nr)] === 'lake';
+      });
+
+    while (open.length > 0) {
+      let bestPos = 0;
+      for (let i = 1; i < open.length; i++) {
+        if (bestCost[open[i]] < bestCost[open[bestPos]]) bestPos = i;
+      }
+      const cur = open[bestPos];
+      open[bestPos] = open[open.length - 1];
+      open.pop();
+
+      if (cur === goalIdx) {
+        const path: Array<[number, number]> = [];
+        let trace = goalIdx;
+        while (trace !== -1) {
+          path.push([trace % N, Math.floor(trace / N)]);
+          if (trace === startIdx) break;
+          trace = parent[trace];
+        }
+        path.reverse();
+        return path;
+      }
+
+      const cc = cur % N;
+      const cr = Math.floor(cur / N);
+      const prev = parent[cur];
+      const prevC = prev >= 0 ? prev % N : -1;
+      const prevR = prev >= 0 ? Math.floor(prev / N) : -1;
+
+      for (const [dc, dr] of CARDINAL_DIRS) {
+        const nc = cc + dc;
+        const nr = cr + dr;
+        if (nc < 1 || nr < 1 || nc >= N - 1 || nr >= N - 1) continue;
+        const ni = idxOf(nc, nr);
+        if (isWater[ni]) continue;
+
+        if (ni !== goalIdx) {
+          if (roadGrid[ni]) continue; // Stay off existing roads until target
+          if (wouldMake2x2Blob(nc, nr)) continue;
+          // Avoid parallel road hugging or touching an existing intersection
+          let touchesNonAnchorRoad = false;
+          for (const [ac, ar] of CARDINAL_DIRS) {
+            const tc = nc + ac;
+            const tr = nr + ar;
+            if (!inBounds(tc, tr)) continue;
+            const ti = idxOf(tc, tr);
+            if (ti === startIdx || ti === goalIdx) continue;
+            if (isDrivableRoadType(roadGrid[ti])) {
+              touchesNonAnchorRoad = true;
+              break;
+            }
+          }
+          if (touchesNonAnchorRoad) continue;
+        }
+
+        const turning = prev >= 0 && (cc - prevC !== dc || cr - prevR !== dr);
+        const onCoast = lakeAdj(nc, nr);
+        const stepCost = 1 + (turning ? 0.55 : 0) + (onCoast ? 0 : 1.45);
+        const nextCost = bestCost[cur] + stepCost;
+        if (nextCost > 18) continue;
+        if (nextCost < bestCost[ni]) {
+          bestCost[ni] = nextCost;
+          parent[ni] = cur;
+          open.push(ni);
+        }
+      }
+    }
+    return null;
+  };
+
+  const shoreStops: Array<[number, number]> = [];
+  for (let r = 1; r < N - 1; r++) {
+    for (let c = 1; c < N - 1; c++) {
+      const i = idxOf(c, r);
+      if (!isDrivableRoadType(roadGrid[i]) || drivableDeg(c, r) !== 1) continue;
+      const nearLake = CARDINAL_DIRS.some(([dc, dr]) => {
+        const nc = c + dc;
+        const nr = r + dr;
+        return inBounds(nc, nr) && isWater[idxOf(nc, nr)] && waterKind[idxOf(nc, nr)] === 'lake';
+      });
+      if (nearLake) shoreStops.push([c, r]);
     }
   }
-  return Array.from(new Set(secondary)).sort((a, b) => a - b);
+
+  for (let a = 0; a < shoreStops.length; a++) {
+    const [ac, ar] = shoreStops[a];
+    if (drivableDeg(ac, ar) !== 1) continue;
+    let bestPartner = -1;
+    let bestDist = Infinity;
+    for (let b = 0; b < shoreStops.length; b++) {
+      if (a === b) continue;
+      const [bc, br] = shoreStops[b];
+      if (drivableDeg(bc, br) !== 1) continue;
+      const d = Math.abs(ac - bc) + Math.abs(ar - br);
+      if (d >= 3 && d <= 14 && d < bestDist) {
+        bestDist = d;
+        bestPartner = b;
+      }
+    }
+    if (bestPartner < 0) continue;
+    const [bc, br] = shoreStops[bestPartner];
+    const route = findCoastalRoute(ac, ar, bc, br);
+    if (route && route.length >= 3) {
+      for (let k = 1; k < route.length - 1; k++) {
+        const [rc, rr] = route[k];
+        if (!wouldMake2x2Blob(rc, rr)) {
+          roadGrid[idxOf(rc, rr)] = 'street';
+        }
+      }
+    }
+  }
+
+  // Prune any dangling lake/water stubs before adding alleys/cul-de-sacs so blocks have clean edges
+  const pruneOrphanedDryStubs = (allowValidCulDeSac: boolean) => {
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (let r = 0; r < N; r++) {
+        for (let c = 0; c < N; c++) {
+          const i = idxOf(c, r);
+          const rt = roadGrid[i];
+          if (!rt) continue;
+          if (rt === 'alley' || rt === 'footpath') {
+            if (totalRoadDeg(c, r) <= 1) {
+              roadGrid[i] = null;
+              culDeSacGrid[i] = 0;
+              changed = true;
+            }
+            continue;
+          }
+          const deg = drivableDeg(c, r);
+          if (deg === 0) {
+            roadGrid[i] = null;
+            culDeSacGrid[i] = 0;
+            changed = true;
+            continue;
+          }
+          if (deg === 1) {
+            if (isBorderExit(c, r)) continue;
+            if (allowValidCulDeSac && rt === 'street' && culDeSacGrid[i] === 1 && !isBorder(c, r)) continue;
+            roadGrid[i] = null;
+            culDeSacGrid[i] = 0;
+            changed = true;
+          }
+        }
+      }
+    }
+  };
+  pruneOrphanedDryStubs(false);
+
+  /* ---- Step 4A: Mid-Block Through-Alleys (Street-to-Street Only) ---- */
+  const allCols = Array.from(new Set([...artColList, ...strColList])).sort((a, b) => a - b);
+  const allRows = Array.from(new Set([...artRowList, ...strRowList])).sort((a, b) => a - b);
+  const alleyHashSeed = mixSeed(citySeed + 701);
+
+  const canAttachJunctionAt = (c: number, r: number): boolean => {
+    if (!inBounds(c, r)) return false;
+    const rt = roadGrid[idxOf(c, r)];
+    if (rt !== 'street' && rt !== 'arterial') return false;
+    if (totalRoadDeg(c, r) !== 2) return false;
+    // Must stay >= 2 tiles clear of any existing intersection
+    for (const [dc, dr] of CARDINAL_DIRS) {
+      const nc = c + dc;
+      const nr = r + dr;
+      if (inBounds(nc, nr) && roadGrid[idxOf(nc, nr)] && totalRoadDeg(nc, nr) >= 3) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  for (let ri = 0; ri < allRows.length - 1; ri++) {
+    for (let ci = 0; ci < allCols.length - 1; ci++) {
+      const cA = allCols[ci];
+      const cB = allCols[ci + 1];
+      const rA = allRows[ri];
+      const rB = allRows[ri + 1];
+      const wSpan = cB - cA;
+      const hSpan = rB - rA;
+
+      const tryHorizontal = wSpan >= 3 && wSpan <= 5 && hSpan >= 4;
+      const tryVertical = hSpan >= 3 && hSpan <= 5 && wSpan >= 4;
+      if (!tryHorizontal && !tryVertical) continue;
+      if (hash2d(alleyHashSeed, cA, rA) > alleyChance * 0.9) continue;
+
+      const preferHoriz = tryHorizontal && (!tryVertical || hash2d(alleyHashSeed + 31, cA, rA) < 0.5);
+
+      if (preferHoriz) {
+        const rM = rA + Math.floor(hSpan / 2);
+        if (rM - rA < 2 || rB - rM < 2) continue;
+        if (!canAttachJunctionAt(cA, rM) || !canAttachJunctionAt(cB, rM)) continue;
+        let ok = true;
+        let denseCount = 0;
+        for (let c = cA + 1; c < cB; c++) {
+          const i = idxOf(c, rM);
+          if (isWater[i] || roadGrid[i]) {
+            ok = false;
+            break;
+          }
+          // Keep alley interior 1 tile clear of parallel roads or perpendicular alley junctions
+          if (roadGrid[idxOf(c, rM - 1)] || roadGrid[idxOf(c, rM + 1)]) {
+            ok = false;
+            break;
+          }
+          const z = zoneGrid[i];
+          if (z === 'projects' || z === 'hood' || z === 'commercial' || z === 'downtown' || z === 'industrial') {
+            denseCount++;
+          }
+        }
+        if (ok && denseCount >= Math.max(1, Math.floor((wSpan - 1) * 0.6))) {
+          for (let c = cA + 1; c < cB; c++) roadGrid[idxOf(c, rM)] = 'alley';
+        }
+      } else {
+        const cM = cA + Math.floor(wSpan / 2);
+        if (cM - cA < 2 || cB - cM < 2) continue;
+        if (!canAttachJunctionAt(cM, rA) || !canAttachJunctionAt(cM, rB)) continue;
+        let ok = true;
+        let denseCount = 0;
+        for (let r = rA + 1; r < rB; r++) {
+          const i = idxOf(cM, r);
+          if (isWater[i] || roadGrid[i]) {
+            ok = false;
+            break;
+          }
+          if (roadGrid[idxOf(cM - 1, r)] || roadGrid[idxOf(cM + 1, r)]) {
+            ok = false;
+            break;
+          }
+          const z = zoneGrid[i];
+          if (z === 'projects' || z === 'hood' || z === 'commercial' || z === 'downtown' || z === 'industrial') {
+            denseCount++;
+          }
+        }
+        if (ok && denseCount >= Math.max(1, Math.floor((hSpan - 1) * 0.6))) {
+          for (let r = rA + 1; r < rB; r++) roadGrid[idxOf(cM, r)] = 'alley';
+        }
+      }
+    }
+  }
+
+  /* ---- Step 4B: Intentional Interior Cul-de-Sacs (Suburbs / Quiet Blocks) ---- */
+  const culCandidates: Array<{ hc: number; hr: number; dc: number; dr: number; score: number }> = [];
+  for (let hr = 2; hr < N - 2; hr++) {
+    for (let hc = 2; hc < N - 2; hc++) {
+      const hi = idxOf(hc, hr);
+      if (roadGrid[hi] !== 'street') continue;
+      if (!canAttachJunctionAt(hc, hr)) continue;
+
+      for (const [dc, dr] of CARDINAL_DIRS) {
+        const c1 = hc + dc;
+        const r1 = hr + dr;
+        const c2 = hc + dc * 2;
+        const r2 = hr + dr * 2;
+        if (c1 < 1 || r1 < 1 || c1 >= N - 1 || r1 >= N - 1) continue;
+        if (c2 < 1 || r2 < 1 || c2 >= N - 1 || r2 >= N - 1) continue;
+        const i1 = idxOf(c1, r1);
+        const i2 = idxOf(c2, r2);
+        if (isWater[i1] || isWater[i2] || roadGrid[i1] || roadGrid[i2]) continue;
+
+        // Require buffer around cul-de-sac bulb so tip never crowds another road or lake
+        let clear = true;
+        for (const [ac, ar] of CARDINAL_DIRS) {
+          const nc1 = c1 + ac;
+          const nr1 = r1 + ar;
+          if (inBounds(nc1, nr1)) {
+            const ni1 = idxOf(nc1, nr1);
+            if (ni1 !== hi && ni1 !== i2 && (roadGrid[ni1] || isWater[ni1])) {
+              clear = false;
+              break;
+            }
+          }
+          const nc2 = c2 + ac;
+          const nr2 = r2 + ar;
+          if (inBounds(nc2, nr2)) {
+            const ni2 = idxOf(nc2, nr2);
+            if (ni2 !== i1 && (roadGrid[ni2] || isWater[ni2])) {
+              clear = false;
+              break;
+            }
+          }
+        }
+        if (!clear) continue;
+
+        const z1 = zoneGrid[i1];
+        const z2 = zoneGrid[i2];
+        const zScore =
+          z1 === 'suburbs' || z2 === 'suburbs'
+            ? 4.0
+            : z1 === 'hood' || z2 === 'hood'
+              ? 2.2
+              : z1 === 'waterfront' || z2 === 'waterfront'
+                ? 1.5
+                : z1 === 'park' || z2 === 'park'
+                  ? -4.0
+                  : 0.4;
+        if (zScore < 0) continue;
+
+        culCandidates.push({
+          hc,
+          hr,
+          dc,
+          dr,
+          score: zScore + hash2d(citySeed + 1103, c2, r2) * 2.0,
+        });
+      }
+    }
+  }
+
+  culCandidates.sort((a, b) => b.score - a.score);
+  const placedCulTips: Array<[number, number]> = [];
+  const maxCuls = settlementKind === 'town' ? 2 : 5;
+  for (const cand of culCandidates) {
+    if (placedCulTips.length >= maxCuls) break;
+    const c1 = cand.hc + cand.dc;
+    const r1 = cand.hr + cand.dr;
+    const c2 = cand.hc + cand.dc * 2;
+    const r2 = cand.hr + cand.dr * 2;
+    if (!canAttachJunctionAt(cand.hc, cand.hr)) continue;
+    if (roadGrid[idxOf(c1, r1)] || roadGrid[idxOf(c2, r2)]) continue;
+    if (placedCulTips.some(([tc, tr]) => Math.abs(tc - c2) + Math.abs(tr - r2) < 5)) continue;
+    // Re-check buffer against previously placed cul-de-sacs
+    let bufferOk = true;
+    for (const [ac, ar] of CARDINAL_DIRS) {
+      if (roadGrid[idxOf(c1 + ac, r1 + ar)] && !(c1 + ac === cand.hc && r1 + ar === cand.hr)) bufferOk = false;
+      if (roadGrid[idxOf(c2 + ac, r2 + ar)]) bufferOk = false;
+    }
+    if (!bufferOk) continue;
+
+    roadGrid[idxOf(c1, r1)] = 'street';
+    roadGrid[idxOf(c2, r2)] = 'street';
+    culDeSacGrid[idxOf(c2, r2)] = 1;
+    placedCulTips.push([c2, r2]);
+  }
+
+  /* ---- Step 4C: Continuous Park Footpaths (No Isolated Stubs) ---- */
+  for (let ri = 0; ri < allRows.length - 1; ri++) {
+    for (let ci = 0; ci < allCols.length - 1; ci++) {
+      const cA = allCols[ci];
+      const cB = allCols[ci + 1];
+      const rA = allRows[ri];
+      const rB = allRows[ri + 1];
+      if (cB - cA < 3 || rB - rA < 4) continue;
+      const rM = rA + Math.floor((rB - rA) / 2);
+      if (rM - rA < 2 || rB - rM < 2) continue;
+      if (!canAttachJunctionAt(cA, rM) || !canAttachJunctionAt(cB, rM)) continue;
+      let allParkDry = true;
+      for (let c = cA + 1; c < cB; c++) {
+        const i = idxOf(c, rM);
+        if (isWater[i] || roadGrid[i] || zoneGrid[i] !== 'park') {
+          allParkDry = false;
+          break;
+        }
+        if (roadGrid[idxOf(c, rM - 1)] || roadGrid[idxOf(c, rM + 1)]) {
+          allParkDry = false;
+          break;
+        }
+      }
+      if (allParkDry) {
+        for (let c = cA + 1; c < cB; c++) roadGrid[idxOf(c, rM)] = 'footpath';
+      }
+    }
+  }
+
+  /* ---- Step 5: Validation, Connectivity & Cleanup Pass ---- */
+  const drivableComponents = (): Array<Array<[number, number]>> => {
+    const seen = new Uint8Array(N * N);
+    const comps: Array<Array<[number, number]>> = [];
+    for (let r = 0; r < N; r++) {
+      for (let c = 0; c < N; c++) {
+        const startI = idxOf(c, r);
+        if (seen[startI] || !isDrivableRoadType(roadGrid[startI])) continue;
+        const comp: Array<[number, number]> = [];
+        const q: Array<[number, number]> = [[c, r]];
+        seen[startI] = 1;
+        let head = 0;
+        while (head < q.length) {
+          const [cc, cr] = q[head++];
+          comp.push([cc, cr]);
+          for (const [dc, dr] of CARDINAL_DIRS) {
+            const nc = cc + dc;
+            const nr = cr + dr;
+            if (!inBounds(nc, nr)) continue;
+            const ni = idxOf(nc, nr);
+            if (seen[ni] || !isDrivableRoadType(roadGrid[ni])) continue;
+            seen[ni] = 1;
+            q.push([nc, nr]);
+          }
+        }
+        comps.push(comp);
+      }
+    }
+    comps.sort((a, b) => b.length - a.length);
+    return comps;
+  };
+
+  // Strip any adjacent junctions involving alleys/footpaths cleanly
+  let adjClean = true;
+  while (adjClean) {
+    adjClean = false;
+    for (let r = 1; r < N - 1; r++) {
+      for (let c = 1; c < N - 1; c++) {
+        const i = idxOf(c, r);
+        const rt = roadGrid[i];
+        if (rt !== 'alley' && rt !== 'footpath') continue;
+        const touchesInvalidJunction = CARDINAL_DIRS.some(([dc, dr]) => {
+          const nc = c + dc;
+          const nr = r + dr;
+          if (!inBounds(nc, nr) || !isDrivableRoadType(roadGrid[idxOf(nc, nr)])) return false;
+          if (totalRoadDeg(nc, nr) < 3) return false;
+          return CARDINAL_DIRS.some(([ac, ar]) => {
+            const jc = nc + ac;
+            const jr = nr + ar;
+            return inBounds(jc, jr) && roadGrid[idxOf(jc, jr)] && totalRoadDeg(jc, jr) >= 3;
+          });
+        });
+        if (touchesInvalidJunction) {
+          roadGrid[i] = null;
+          adjClean = true;
+        }
+      }
+    }
+    pruneOrphanedDryStubs(true);
+  }
+
+  // Enforce single connected drivable road component using dry connectors or valid 1..3-tile river bridges
+  for (let pass = 0; pass < 6; pass++) {
+    const comps = drivableComponents();
+    if (comps.length <= 1) break;
+    const mainSet = new Set(comps[0].map(([c, r]) => idxOf(c, r)));
+    const sec = comps[1];
+    const secSet = new Set(sec.map(([c, r]) => idxOf(c, r)));
+
+    // Try straight orthogonal connection along row or col between secondary and main
+    let linked = false;
+    let bestSpan: { axis: 'row' | 'col'; fixed: number; start: number; end: number; cost: number } | null = null;
+
+    for (const [sc, sr] of sec) {
+      for (const axis of ['row', 'col'] as const) {
+        const fixed = axis === 'row' ? sr : sc;
+        const startCoord = axis === 'row' ? sc : sr;
+        for (const stepDir of [-1, 1] as const) {
+          let cur = startCoord + stepDir;
+          let steps = 0;
+          let riverRun = 0;
+          let valid = true;
+          while (cur >= 1 && cur < N - 1 && steps <= 10) {
+            const cc = axis === 'row' ? cur : fixed;
+            const cr = axis === 'row' ? fixed : cur;
+            const ci = idxOf(cc, cr);
+            if (mainSet.has(ci)) {
+              const s = Math.min(startCoord, cur) + 1;
+              const e = Math.max(startCoord, cur) - 1;
+              if (steps >= 1 && (!bestSpan || steps < bestSpan.cost)) {
+                bestSpan = { axis, fixed, start: s, end: e, cost: steps };
+              }
+              break;
+            }
+            if (secSet.has(ci)) {
+              valid = false;
+              break;
+            }
+            if (isWater[ci]) {
+              if (waterKind[ci] !== 'river') {
+                valid = false;
+                break;
+              }
+              riverRun++;
+              if (riverRun > 3) {
+                valid = false;
+                break;
+              }
+            } else {
+              riverRun = 0;
+            }
+            cur += stepDir;
+            steps++;
+          }
+          if (!valid) continue;
+        }
+      }
+    }
+
+    if (bestSpan) {
+      // Verify any river sub-runs inside bestSpan are genuine narrow bridgeable river crossings
+      let spanOk = true;
+      let k = bestSpan.start;
+      while (k <= bestSpan.end) {
+        const cc = bestSpan.axis === 'row' ? k : bestSpan.fixed;
+        const cr = bestSpan.axis === 'row' ? bestSpan.fixed : k;
+        if (isWater[idxOf(cc, cr)]) {
+          const wStart = k;
+          while (k + 1 <= bestSpan.end) {
+            const nc = bestSpan.axis === 'row' ? k + 1 : bestSpan.fixed;
+            const nr = bestSpan.axis === 'row' ? bestSpan.fixed : k + 1;
+            if (!isWater[idxOf(nc, nr)]) break;
+            k++;
+          }
+          if (!canBridgeRiverSpan(bestSpan.axis, bestSpan.fixed, wStart, k)) {
+            spanOk = false;
+            break;
+          }
+        }
+        k++;
+      }
+
+      if (spanOk) {
+        for (let p = bestSpan.start; p <= bestSpan.end; p++) {
+          const cc = bestSpan.axis === 'row' ? p : bestSpan.fixed;
+          const cr = bestSpan.axis === 'row' ? bestSpan.fixed : p;
+          const ci = idxOf(cc, cr);
+          roadGrid[ci] = isWater[ci] ? 'bridge' : 'street';
+          culDeSacGrid[ci] = 0;
+        }
+        linked = true;
+      }
+    }
+
+    if (!linked) {
+      // Isolated pocket separated by wide lake/ocean: remove unbridgeable orphan road tiles
+      for (const [sc, sr] of sec) {
+        const si = idxOf(sc, sr);
+        roadGrid[si] = null;
+        culDeSacGrid[si] = 0;
+      }
+    }
+  }
+
+  // Final pass: eliminate any residual 2x2 drivable blobs, dangling bridges, and sync culDeSacGrid
+  for (let r = 0; r < N - 1; r++) {
+    for (let c = 0; c < N - 1; c++) {
+      const quad = [idxOf(c, r), idxOf(c + 1, r), idxOf(c, r + 1), idxOf(c + 1, r + 1)];
+      if (quad.every((qi) => isDrivableRoadType(roadGrid[qi]))) {
+        // Drop the lowest-priority non-bridge tile in the quad
+        const candidate = quad.find((qi) => roadGrid[qi] === 'street') ?? quad.find((qi) => roadGrid[qi] === 'arterial');
+        if (candidate !== undefined) {
+          roadGrid[candidate] = null;
+          culDeSacGrid[candidate] = 0;
+        }
+      }
+    }
+  }
+
+  // Clear unanchored bridges on water edges
+  for (let r = 0; r < N; r++) {
+    for (let c = 0; c < N; c++) {
+      const i = idxOf(c, r);
+      if (roadGrid[i] === 'bridge' && (!isWater[i] || waterKind[i] !== 'river' || drivableDeg(c, r) < 2)) {
+        roadGrid[i] = null;
+      }
+    }
+  }
+
+  pruneOrphanedDryStubs(true);
+
+  // If the largest component doesn't have at least one drivable road on tiny water-heavy seeds, fall back cleanly
+  if (landCoords.length > 0 && roadGrid.every((r) => !isDrivableRoadType(r))) {
+    const [lc, lr] = landCoords[Math.floor(landCoords.length / 2)];
+    roadGrid[idxOf(lc, lr)] = 'street';
+  }
+
+  // Sync final cul-de-sac flags strictly to interior deg-1 'street' tips (never borders, bridges, or arterials)
+  for (let r = 0; r < N; r++) {
+    for (let c = 0; c < N; c++) {
+      const i = idxOf(c, r);
+      const isValidInteriorTip =
+        roadGrid[i] === 'street' &&
+        !isBorder(c, r) &&
+        drivableDeg(c, r) === 1 &&
+        culDeSacGrid[i] === 1;
+      culDeSacGrid[i] = isValidInteriorTip ? 1 : 0;
+    }
+  }
+
+  return { roadGrid, culDeSacGrid };
 }
 
 /* ============================================================================
@@ -1030,7 +1991,8 @@ export function generateProceduralCity(
     options?.forceDry ? undefined : options?.edgeWaterProfiles,
     { forceDry: options?.forceDry, preferredGeography: options?.preferredGeography }
   );
-  const isDryCity = Boolean(options?.forceDry || archetype === 'inland_corridor');
+  const hasAnyWaterTile = isWater.some((v) => v === 1);
+  const isDryCity = Boolean(options?.forceDry || !hasAnyWaterTile);
 
   const riverPool = resolveNamePool(WATER_NAMES_RIVER, customCityPools.waterNames, customCityPools.mode);
   const bayPool = resolveNamePool(WATER_NAMES_BAY, customCityPools.waterNames, customCityPools.mode);
@@ -1279,7 +2241,6 @@ export function generateProceduralCity(
   }
 
   // Waterfront / Docks auto-placement along land-water edges (skip on pure dry cities)
-  const hasAnyWaterTile = isWater.some((v) => v === 1);
   if (hasAnyWaterTile && !isDryCity) {
     for (let r = 0; r < N; r++) {
       for (let c = 0; c < N; c++) {
@@ -1347,7 +2308,8 @@ export function generateProceduralCity(
     }
   }
 
-  /* ---------------- PASS 3: DYNAMIC ROAD & TRANSIT HIERARCHY ---------------- */
+  /* ---------------- PASS 3: BLOCK-FIRST URBAN ROAD & TRANSIT HIERARCHY ---------------- */
+  const preSettlementKind = options?.settlementKind ?? 'city';
   const majorCols = seeds
     .filter((s) => s.zoneType === 'downtown' || s.zoneType === 'commercial' || s.zoneType === 'projects')
     .map((s) => s.seedCol);
@@ -1355,181 +2317,47 @@ export function generateProceduralCity(
     .filter((s) => s.zoneType === 'downtown' || s.zoneType === 'commercial' || s.zoneType === 'projects')
     .map((s) => s.seedRow);
 
-  const targetArtCols = rng() < 0.55 ? 3 : 4;
-  const targetArtRows = rng() < 0.55 ? 3 : 4;
+  const urbanRoadPlan = planUrbanRoadNetwork({
+    N,
+    rng,
+    citySeed,
+    settlementKind: preSettlementKind,
+    archetype,
+    alleyChance,
+    isWater,
+    waterKind,
+    zoneGrid,
+    majorCols,
+    majorRows,
+    landCoords,
+  });
 
-  const artColList = buildAxisLines(N, majorCols, rng, 4, 8, targetArtCols);
-  const artRowList = buildAxisLines(N, majorRows, rng, 4, 8, targetArtRows);
-  const strColList = buildSecondaryLines(N, artColList, rng);
-  const strRowList = buildSecondaryLines(N, artRowList, rng);
-
-  const arterialCols = new Set(artColList);
-  const arterialRows = new Set(artRowList);
-  const streetCols = new Set(strColList);
-  const streetRows = new Set(strRowList);
-
-  const suburbBreakSeed = mixSeed(citySeed + 521);
-
-  for (let r = 0; r < N; r++) {
-    for (let c = 0; c < N; c++) {
-      const i = idxOf(c, r);
-      const isArt = arterialCols.has(c) || arterialRows.has(r);
-      const isStr = !isArt && (streetCols.has(c) || streetRows.has(r));
-      if (!isArt && !isStr) continue;
-
-      if (isWater[i]) {
-        if (waterKind[i] === 'pond') continue;
-        // Arterials always bridge rivers/narrow channels; secondary streets bridge sparingly
-        const prevColBridge = c > 0 && roadGrid[idxOf(c - 1, r)] === 'bridge';
-        const prevRowBridge = r > 0 && roadGrid[idxOf(c, r - 1)] === 'bridge';
-        const isRiver = waterKind[i] === 'river';
-        if (
-          isArt ||
-          (isRiver && !prevColBridge && !prevRowBridge && (c + r) % 2 === 0 && rng() < 0.55)
-        ) {
-          // Don't draw absurdly long bridges across the middle of a giant ocean edge
-          if (archetype === 'coastal_bay' && waterKind[i] === 'lake') continue;
-          roadGrid[i] = 'bridge';
-        }
-        continue;
-      }
-
-      const z = zoneGrid[i];
-      if (z === 'park' && !isArt) {
-        roadGrid[i] = 'footpath';
-      } else if (z === 'suburbs' && !isArt && hash2d(suburbBreakSeed, c, r) < 0.22) {
-        // Organic suburban breaks / cul-de-sacs instead of a harsh urban grid
-        continue;
-      } else {
-        roadGrid[i] = isArt ? 'arterial' : 'street';
-      }
-    }
+  for (let i = 0; i < N * N; i++) {
+    roadGrid[i] = urbanRoadPlan.roadGrid[i];
   }
+  const culDeSacGrid = urbanRoadPlan.culDeSacGrid;
 
-  // Dense project/hood/commercial blocks get select internal alleys & park footpaths
-  const alleySeed = mixSeed(citySeed + 701);
-  const pathSeed = mixSeed(citySeed + 809);
-  for (let r = 1; r < N - 1; r++) {
-    for (let c = 1; c < N - 1; c++) {
-      const i = idxOf(c, r);
-      if (isWater[i] || roadGrid[i]) continue;
-      const z = zoneGrid[i];
-      if (z === 'projects' || z === 'hood' || z === 'commercial') {
-        const adjRoad =
-          roadGrid[idxOf(c - 1, r)] ||
-          roadGrid[idxOf(c + 1, r)] ||
-          roadGrid[idxOf(c, r - 1)] ||
-          roadGrid[idxOf(c, r + 1)];
-        if (adjRoad && hash2d(alleySeed, c, r) < alleyChance * 0.45) {
-          roadGrid[i] = 'alley';
-        }
-      } else if (z === 'park' && hash2d(pathSeed, c, r) < 0.22) {
-        roadGrid[i] = 'footpath';
+  const hasCulDeSacOrIntersection = (c: number, r: number): boolean => {
+    const i = idxOf(c, r);
+    if (culDeSacGrid[i]) return true;
+    const isCulStem = CARDINAL_DIRS.some(([dc, dr]) => {
+      const nc = c + dc;
+      const nr = r + dr;
+      return nc >= 0 && nr >= 0 && nc < N && nr < N && culDeSacGrid[idxOf(nc, nr)] === 1;
+    });
+    if (isCulStem) return true;
+    let deg = 0;
+    for (const [dc, dr] of CARDINAL_DIRS) {
+      const nc = c + dc;
+      const nr = r + dr;
+      if (nc >= 0 && nr >= 0 && nc < N && nr < N && isDrivableRoadType(roadGrid[idxOf(nc, nr)])) {
+        deg++;
       }
     }
-  }
-
-  // Enforce bridge continuity along arterial water crossings (avoiding ocean edge)
-  if (archetype !== 'coastal_bay') {
-    for (const r of artRowList) {
-      let spanStart = -1;
-      for (let c = 0; c <= N; c++) {
-        const w = c < N && isWater[idxOf(c, r)] && waterKind[idxOf(c, r)] !== 'pond';
-        if (w && spanStart < 0) spanStart = c;
-        else if (!w && spanStart >= 0) {
-          const spanLen = c - spanStart;
-          if (spanLen <= 7) {
-            for (let cc = spanStart; cc < c; cc++) roadGrid[idxOf(cc, r)] = 'bridge';
-          }
-          spanStart = -1;
-        }
-      }
-    }
-    for (const c of artColList) {
-      let spanStart = -1;
-      for (let r = 0; r <= N; r++) {
-        const w = r < N && isWater[idxOf(c, r)] && waterKind[idxOf(c, r)] !== 'pond';
-        if (w && spanStart < 0) spanStart = r;
-        else if (!w && spanStart >= 0) {
-          const spanLen = r - spanStart;
-          if (spanLen <= 7) {
-            for (let rr = spanStart; rr < r; rr++) roadGrid[idxOf(c, rr)] = 'bridge';
-          }
-          spanStart = -1;
-        }
-      }
-    }
-  }
-
-  // BFS reachability guarantee: ensure EVERY dry land tile is reachable across bridges
-  const startLand = landCoords[0] ?? [Math.floor(N / 2), Math.floor(N / 2)];
-  const bfsReachable = () => {
-    const seen = new Uint8Array(N * N);
-    const q: Array<[number, number]> = [[startLand[0], startLand[1]]];
-    seen[idxOf(startLand[0], startLand[1])] = 1;
-    let head = 0;
-    while (head < q.length) {
-      const [cc, cr] = q[head++];
-      for (const [dc, dr] of [
-        [1, 0],
-        [-1, 0],
-        [0, 1],
-        [0, -1],
-      ]) {
-        const nc = cc + dc;
-        const nr = cr + dr;
-        if (nc < 0 || nc >= N || nr < 0 || nr >= N) continue;
-        const ni = idxOf(nc, nr);
-        if (seen[ni]) continue;
-        if (isWater[ni] && roadGrid[ni] !== 'bridge') continue;
-        seen[ni] = 1;
-        q.push([nc, nr]);
-      }
-    }
-    return seen;
+    return deg >= 3;
   };
 
-  for (let attempt = 0; attempt < 8; attempt++) {
-    const reachable = bfsReachable();
-    let strandedCol = -1;
-    let strandedRow = -1;
-    for (let r = 0; r < N && strandedCol < 0; r++) {
-      for (let c = 0; c < N; c++) {
-        const i = idxOf(c, r);
-        if (!isWater[i] && !reachable[i]) {
-          strandedCol = c;
-          strandedRow = r;
-          break;
-        }
-      }
-    }
-    if (strandedCol < 0) break;
-    let bestC = startLand[0];
-    let bestR = startLand[1];
-    let bestDist = Infinity;
-    for (let r = 0; r < N; r++) {
-      for (let c = 0; c < N; c++) {
-        if (!reachable[idxOf(c, r)] || isWater[idxOf(c, r)]) continue;
-        const d = Math.abs(c - strandedCol) + Math.abs(r - strandedRow);
-        if (d < bestDist) {
-          bestDist = d;
-          bestC = c;
-          bestR = r;
-        }
-      }
-    }
-    let cc = strandedCol;
-    let cr = strandedRow;
-    while (cc !== bestC || cr !== bestR) {
-      const i = idxOf(cc, cr);
-      if (isWater[i]) roadGrid[i] = 'bridge';
-      if (cc !== bestC) cc += cc < bestC ? 1 : -1;
-      else if (cr !== bestR) cr += cr < bestR ? 1 : -1;
-    }
-  }
-
   /* ---------------- PASS 3.5: PRE-LOT PROCEDURAL RAIL RIGHT-OF-WAY ---------------- */
-  const preSettlementKind = options?.settlementKind ?? 'city';
   const railPlan = planRailCorridor(
     N,
     rng,
@@ -1541,7 +2369,7 @@ export function generateProceduralCity(
         isRoad: Boolean(rt && rt !== 'alley' && rt !== 'footpath'),
         roadType: rt,
         zone: zoneGrid[i],
-        isProtected: false,
+        isProtected: hasCulDeSacOrIntersection(c, r),
       };
     },
     {
@@ -1557,11 +2385,13 @@ export function generateProceduralCity(
   const railWaypointGrid: Array<RailWaypoint | null> = new Array(N * N).fill(null);
   const railStopGrid: Array<{ poi: 'transit_hub' | 'rail_stop'; facing: RailEdge; label: string } | null> = new Array(N * N).fill(null);
   if (railPlan) {
+    let railClearedAlleyOrPath = false;
     for (const wp of railPlan.waypoints) {
       const i = idxOf(wp.col, wp.row);
       railWaypointGrid[i] = wp;
       if (roadGrid[i] === 'alley' || roadGrid[i] === 'footpath') {
         roadGrid[i] = null;
+        railClearedAlleyOrPath = true;
       }
     }
     for (const st of railPlan.stations) {
@@ -1569,9 +2399,103 @@ export function generateProceduralCity(
       railStopGrid[i] = { poi: st.isMain ? 'transit_hub' : 'rail_stop', facing: st.facing, label: st.label };
       if (roadGrid[i] === 'alley' || roadGrid[i] === 'footpath') {
         roadGrid[i] = null;
+        railClearedAlleyOrPath = true;
+      }
+    }
+    if (railClearedAlleyOrPath) {
+      let pruned = true;
+      while (pruned) {
+        pruned = false;
+        for (let r = 0; r < N; r++) {
+          for (let c = 0; c < N; c++) {
+            const i = idxOf(c, r);
+            const rt = roadGrid[i];
+            if (rt !== 'alley' && rt !== 'footpath') continue;
+            let deg = 0;
+            for (const [dc, dr] of CARDINAL_DIRS) {
+              const nc = c + dc;
+              const nr = r + dr;
+              if (nc >= 0 && nr >= 0 && nc < N && nr < N && roadGrid[idxOf(nc, nr)]) deg++;
+            }
+            if (deg <= 1) {
+              roadGrid[i] = null;
+              pruned = true;
+            }
+          }
+        }
       }
     }
   }
+
+  // Open-water adjacency must exclude road bridges over rivers and small park ponds
+  const hasAdjacentOpenWater = (c: number, r: number): boolean => {
+    for (const [dc, dr] of CARDINAL_DIRS) {
+      const nc = c + dc;
+      const nr = r + dr;
+      if (nc < 0 || nr < 0 || nc >= N || nr >= N) continue;
+      const ni = idxOf(nc, nr);
+      if (isWater[ni] === 1 && waterKind[ni] !== 'pond' && !roadGrid[ni]) return true;
+    }
+    return false;
+  };
+
+  // Demote any dry 'waterfront' tile whose only water neighbor became a bridge deck (or pond)
+  for (let r = 0; r < N; r++) {
+    for (let c = 0; c < N; c++) {
+      const i = idxOf(c, r);
+      if (isWater[i] || zoneGrid[i] !== 'waterfront') continue;
+      if (hasAdjacentOpenWater(c, r)) continue;
+      let replacementIdx = -1;
+      for (const [dc, dr] of CARDINAL_DIRS) {
+        const nc = c + dc;
+        const nr = r + dr;
+        if (nc < 0 || nr < 0 || nc >= N || nr >= N) continue;
+        const ni = idxOf(nc, nr);
+        if (!isWater[ni] && zoneGrid[ni] !== 'waterfront' && districtIdx[ni] >= 0 && districtIdx[ni] < seeds.length) {
+          replacementIdx = districtIdx[ni];
+          break;
+        }
+      }
+      if (replacementIdx < 0) {
+        let bestS = 0;
+        let bestDist = Infinity;
+        for (let s = 0; s < seeds.length; s++) {
+          const d = Math.hypot(c - seeds[s].seedCol, r - seeds[s].seedRow);
+          if (d < bestDist) {
+            bestDist = d;
+            bestS = s;
+          }
+        }
+        replacementIdx = bestS;
+      }
+      districtIdx[i] = replacementIdx;
+      zoneGrid[i] = allDistrictDefs[replacementIdx]?.zoneType ?? 'industrial';
+    }
+  }
+
+  // Pick safe starting land coordinate AFTER roads and rail corridor are finalized
+  const pickSafeStartLand = (): [number, number] => {
+    for (const [c, r] of landCoords) {
+      const i = idxOf(c, r);
+      if (!isWater[i] && !roadGrid[i] && !railWaypointGrid[i] && !railStopGrid[i] && (zoneGrid[i] === 'projects' || zoneGrid[i] === 'hood')) {
+        return [c, r];
+      }
+    }
+    for (let r = 0; r < N; r++) {
+      for (let c = 0; c < N; c++) {
+        const i = idxOf(c, r);
+        if (!isWater[i] && !roadGrid[i] && !railWaypointGrid[i] && !railStopGrid[i]) return [c, r];
+      }
+    }
+    for (let r = 0; r < N; r++) {
+      for (let c = 0; c < N; c++) {
+        const i = idxOf(c, r);
+        if (!isWater[i] && !roadGrid[i]) return [c, r];
+      }
+    }
+    return landCoords[0] ?? [Math.floor(N / 2), Math.floor(N / 2)];
+  };
+  const startLand = pickSafeStartLand();
 
   /* ---------------- PASS 4: LOT SUBDIVISION & POI PLACEMENT ---------------- */
   const lotIdGrid: Array<string | undefined> = new Array(N * N).fill(undefined);
@@ -1702,15 +2626,21 @@ export function generateProceduralCity(
     (r > 0 && Boolean(roadGrid[idxOf(c, r - 1)])) ||
     (r < N - 1 && Boolean(roadGrid[idxOf(c, r + 1)]));
 
-  const pickPoiSpot = (preferredZones: ZoneType[], preferRoadAdj = true): number => {
-    const filterCandidates = (zones: ZoneType[], reqRoad: boolean) => {
+  const pickPoiSpot = (
+    preferredZones: ZoneType[],
+    preferRoadAdj = true,
+    opts?: { requireOpenWater?: boolean }
+  ): number => {
+    const requireOpenWater = Boolean(opts?.requireOpenWater);
+    const filterCandidates = (zones: ZoneType[] | null, reqRoad: boolean) => {
       const list: number[] = [];
       for (let r = 0; r < N; r++) {
         for (let c = 0; c < N; c++) {
           const i = idxOf(c, r);
           if (isWater[i] || roadGrid[i] || railWaypointGrid[i] || railStopGrid[i] || poiGrid[i]) continue;
-          if (!zones.includes(zoneGrid[i])) continue;
+          if (zones && !zones.includes(zoneGrid[i])) continue;
           if (reqRoad && !hasAdjacentRoad(c, r)) continue;
+          if (requireOpenWater && !hasAdjacentOpenWater(c, r)) continue;
           list.push(i);
         }
       }
@@ -1722,6 +2652,13 @@ export function generateProceduralCity(
       if (roadPool.length > 0) return pick(roadPool, rng);
       const anyPool = filterCandidates([z], false);
       if (anyPool.length > 0) return pick(anyPool, rng);
+    }
+    if (requireOpenWater) {
+      const anyOpenWaterRoad = filterCandidates(null, true);
+      if (anyOpenWaterRoad.length > 0) return pick(anyOpenWaterRoad, rng);
+      const anyOpenWater = filterCandidates(null, false);
+      if (anyOpenWater.length > 0) return pick(anyOpenWater, rng);
+      return -1;
     }
     const fallback = filterCandidates(
       ['commercial', 'hood', 'projects', 'downtown', 'industrial', 'suburbs', 'park', 'waterfront'],
@@ -1736,7 +2673,7 @@ export function generateProceduralCity(
     for (let r = 0; r < N; r++) {
       for (let c = 0; c < N; c++) {
         const i = idxOf(c, r);
-        if (!isWater[i] && !railWaypointGrid[i] && !railStopGrid[i] && !poiGrid[i]) return i;
+        if (!isWater[i] && !roadGrid[i] && !railWaypointGrid[i] && !railStopGrid[i] && !poiGrid[i]) return i;
       }
     }
     return -1;
@@ -1779,7 +2716,7 @@ export function generateProceduralCity(
   ];
 
   for (const item of poiSchedule) {
-    const chosenIdx = pickPoiSpot(item.zones, true);
+    const chosenIdx = pickPoiSpot(item.zones, true, item.poi === 'dock' ? { requireOpenWater: true } : undefined);
     if (chosenIdx >= 0 && !poiGrid[chosenIdx]) {
       poiGrid[chosenIdx] = item.poi;
     }
@@ -1945,7 +2882,7 @@ export function generateProceduralCity(
 
       if (water && !bridgeOverWater) {
         assetKey = wk === 'pond' ? 'env_park_pond' : wk === 'lake' ? 'env_water_lake' : 'env_water_river';
-        label = wk === 'pond' ? pondName : wk === 'lake' ? bayName : riverName;
+        label = wk === 'pond' ? pondName || 'Park Pond' : wk === 'lake' ? bayName || 'Harbor Bay' : riverName || 'River';
         owner = 'city';
         height = 0;
         price = 0;
@@ -1956,9 +2893,10 @@ export function generateProceduralCity(
         isIndoor = false;
       } else if (isRoad && roadType) {
         assetKey = `road_${roadType}`;
+        const bridgeWaterLabel = riverName || bayName || 'River';
         label =
           roadType === 'bridge'
-            ? `${riverName} Bridge`
+            ? `${bridgeWaterLabel} Bridge`
             : roadType === 'arterial'
               ? `${dDef.name.split(' ')[0]} Ave`
               : roadType === 'alley'
@@ -2059,7 +2997,7 @@ export function generateProceduralCity(
         assetKey =
           z === 'park' && elevation[i] > 0.64
             ? 'env_greenbelt_hill'
-            : z === 'waterfront' && hash2d(dockHashSeed, c, r) < 0.35
+            : z === 'waterfront' && hasAdjacentOpenWater(c, r) && hash2d(dockHashSeed, c, r) < 0.35
               ? 'env_dock_pier'
               : bKey;
 
@@ -2207,6 +3145,7 @@ export function generateProceduralCity(
         districtId: dDef.id,
         isRoad,
         roadType,
+        ...(culDeSacGrid[i] && roadType === 'street' ? { isCulDeSac: true } : {}),
         bridgeOverWater,
         isWater: water,
         ...(isRailTile
@@ -2931,9 +3870,19 @@ export function applyProceduralRailCorridor(
     (c, r) => {
       const t = byCoord.get(`${c},${r}`);
       if (!t) return null;
+      let adjDrivable = 0;
+      let adjCulDeSac = false;
+      for (const [dc, dr] of CARDINAL_DIRS) {
+        const nb = byCoord.get(`${c + dc},${r + dr}`);
+        if (nb?.isRoad && isDrivableRoadType(nb.roadType)) adjDrivable++;
+        if (nb?.isCulDeSac) adjCulDeSac = true;
+      }
       const isProt =
         t.id === opts.homeTileId ||
         t.isHome ||
+        Boolean(t.isCulDeSac) ||
+        adjCulDeSac ||
+        (t.isRoad && adjDrivable >= 3) ||
         Boolean(t.poiType && PROTECTED_POIS.has(t.poiType));
       return {
         isWater: Boolean(t.isWater),
@@ -3029,8 +3978,9 @@ export function applyCustomCityLabelsToState(prev: GameState, rollCityName = fal
         ? WATER_NAMES_POND
         : WATER_NAMES_RIVER;
   const waterPool = resolveNamePool(baseWaterList, cp.waterNames, cp.mode);
+  const hasWaterTiles = prev.tiles.some((t) => t.isWater);
   const nextWaterName =
-    labelToArch === 'inland_corridor' || prev.city.geographyType === 'inland_corridor'
+    !hasWaterTiles && (labelToArch === 'inland_corridor' || prev.city.geographyType === 'inland_corridor')
       ? ''
       : pick(waterPool, rng);
 

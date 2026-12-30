@@ -22,6 +22,7 @@ import {
 } from '../game/bodyAndEncounters';
 import { PRISON_GANGS, PRISON_JOBS } from '../game/data';
 import {
+  bayer01,
   drawSkewedGroundShadow,
 } from '../game/pixelCityFx';
 import {
@@ -1136,42 +1137,103 @@ export const IsoPrisonCanvas: React.FC<IsoPrisonCanvasProps> = ({
         ctx.drawImage(em.canvas, em.dx, em.dy, em.dw, em.dh);
       }
 
-      // Soft warm sodium pools underneath yard floodlight masts at dusk/night
-      if (timeOfDay !== 'day') {
-        const poolAlpha = timeOfDay === 'night' ? 0.18 : 0.08;
+      const lightPx = Math.max(2, Math.round(zoom * 2.2));
+      const gridOriginX = Math.round(camX);
+      const gridOriginY = Math.round(camY);
+
+      // Stepped pixel sodium pools underneath yard floodlight masts at dusk/night
+      if (timeOfDay !== 'day' && floodlightPools.length > 0) {
+        const poolAlpha = timeOfDay === 'night' ? 0.19 : 0.09;
+        const rad = 58 * zoom;
+        const radY = rad * 0.52;
+        const hotPts: number[] = [];
+        const midPts: number[] = [];
+        const edgePts: number[] = [];
+
         for (let i = 0; i < floodlightPools.length; i++) {
           const fp = floodlightPools[i];
-          const rad = 58 * zoom;
-          const pg = ctx.createRadialGradient(fp.x, fp.y, 4 * zoom, fp.x, fp.y, rad);
-          pg.addColorStop(0, `rgba(255, 224, 148, ${poolAlpha * 1.4})`);
-          pg.addColorStop(0.55, `rgba(255, 198, 104, ${poolAlpha * 0.55})`);
-          pg.addColorStop(1, 'rgba(255, 198, 104, 0)');
-          ctx.fillStyle = pg;
-          ctx.beginPath();
-          ctx.ellipse(fp.x, fp.y, rad, rad * 0.52, 0, 0, Math.PI * 2);
-          ctx.fill();
+          const cMin = Math.floor((fp.x - rad - gridOriginX) / lightPx);
+          const cMax = Math.ceil((fp.x + rad - gridOriginX) / lightPx);
+          const rMin = Math.floor((fp.y - radY - gridOriginY) / lightPx);
+          const rMax = Math.ceil((fp.y + radY - gridOriginY) / lightPx);
+
+          for (let gr = rMin; gr <= rMax; gr++) {
+            const gy = gridOriginY + gr * lightPx + lightPx * 0.5;
+            const dyNorm = (gy - fp.y) / radY;
+            const dySq = dyNorm * dyNorm;
+            if (dySq >= 1) continue;
+            for (let gc = cMin; gc <= cMax; gc++) {
+              const gx = gridOriginX + gc * lightPx + lightPx * 0.5;
+              const dxNorm = (gx - fp.x) / rad;
+              const dSq = dxNorm * dxNorm + dySq;
+              if (dSq >= 1) continue;
+              const v = 1 - Math.sqrt(dSq);
+              const pxX = gridOriginX + gc * lightPx;
+              const pxY = gridOriginY + gr * lightPx;
+              const b = bayer01(gc, gr);
+              if (v > 0.62) {
+                hotPts.push(pxX, pxY);
+              } else if (v > 0.34 || (v > 0.24 && b < 0.5)) {
+                midPts.push(pxX, pxY);
+              } else if (v * 1.28 > b) {
+                edgePts.push(pxX, pxY);
+              }
+            }
+          }
+        }
+
+        if (edgePts.length > 0) {
+          ctx.fillStyle = `rgba(255, 186, 92, ${(poolAlpha * 0.38).toFixed(3)})`;
+          for (let j = 0; j < edgePts.length; j += 2) ctx.fillRect(edgePts[j], edgePts[j + 1], lightPx, lightPx);
+        }
+        if (midPts.length > 0) {
+          ctx.fillStyle = `rgba(255, 200, 108, ${(poolAlpha * 0.7).toFixed(3)})`;
+          for (let j = 0; j < midPts.length; j += 2) ctx.fillRect(midPts[j], midPts[j + 1], lightPx, lightPx);
+        }
+        if (hotPts.length > 0) {
+          ctx.fillStyle = `rgba(255, 228, 156, ${(poolAlpha * 1.25).toFixed(3)})`;
+          for (let j = 0; j < hotPts.length; j += 2) ctx.fillRect(hotPts[j], hotPts[j + 1], lightPx, lightPx);
         }
       }
 
-      // Animated blinking red warning beacons on corner watchtowers
+      // Animated pixel cross warning beacons on corner watchtowers
+      const beaconU = Math.max(1, Math.round(zoom));
       for (let i = 0; i < towerBeacons.length; i++) {
         const tb = towerBeacons[i];
         const pulse = reduced ? 0.85 : Math.sin(now * 0.0042 + tb.phase * 1.7) * 0.5 + 0.5;
         if (pulse > 0.35 || timeOfDay !== 'day') {
-          const br = Math.round((timeOfDay === 'day' ? 4 : 9) * zoom * (0.65 + pulse * 0.45));
-          const bg = ctx.createRadialGradient(tb.x, tb.y, 1, tb.x, tb.y, Math.max(3, br));
-          bg.addColorStop(0, `rgba(255, 78, 72, ${(0.78 * pulse).toFixed(2)})`);
-          bg.addColorStop(1, 'rgba(255, 78, 72, 0)');
-          ctx.fillStyle = bg;
-          ctx.beginPath();
-          ctx.arc(tb.x, tb.y, Math.max(3, br), 0, Math.PI * 2);
-          ctx.fill();
+          const bx = Math.round(tb.x);
+          const by = Math.round(tb.y);
+          const span = timeOfDay === 'day' ? 2 : 4;
+          const haloA = (timeOfDay === 'day' ? 0.24 : 0.34) * pulse;
+          ctx.fillStyle = `rgba(255, 68, 62, ${haloA.toFixed(2)})`;
+          ctx.fillRect(bx - span * beaconU, by - beaconU, (span * 2 + 1) * beaconU, beaconU * 2);
+          ctx.fillRect(bx - beaconU, by - span * beaconU, beaconU * 2, (span * 2 + 1) * beaconU);
+          if (timeOfDay !== 'day') {
+            ctx.fillRect(bx - 2 * beaconU, by - 2 * beaconU, 4 * beaconU, 4 * beaconU);
+          }
+
+          ctx.fillStyle = `rgba(255, 108, 96, ${(0.82 * pulse).toFixed(2)})`;
+          ctx.fillRect(bx - beaconU, by - beaconU, beaconU * 3, beaconU * 2);
+          ctx.fillRect(bx, by - 2 * beaconU, beaconU, beaconU * 4);
+
+          if (pulse > 0.65) {
+            ctx.fillStyle = `rgba(255, 206, 188, ${(0.9 * pulse).toFixed(2)})`;
+            ctx.fillRect(bx, by - beaconU, beaconU, beaconU);
+          }
         }
       }
 
-      // Sweeping watchtower searchlight cones at dusk/night
-      if (timeOfDay !== 'day') {
-        const alpha = timeOfDay === 'night' ? 0.21 : 0.09;
+      // Sweeping pixel-stepped & Bayer-dithered watchtower searchlight cones at dusk/night
+      if (timeOfDay !== 'day' && towerLightHeads.length > 0) {
+        const alpha = timeOfDay === 'night' ? 0.22 : 0.10;
+        const spread = 42 * zoom;
+        const spotRx = spread * 0.78;
+        const spotRy = spread * 0.40;
+        const coneHot: number[] = [];
+        const coneMid: number[] = [];
+        const coneEdge: number[] = [];
+
         for (let i = 0; i < towerLightHeads.length; i++) {
           const twr = towerLightHeads[i];
           const sweep = reduced ? 0 : Math.sin(now * 0.00055 + twr.phase) * 0.42;
@@ -1180,33 +1242,88 @@ export const IsoPrisonCanvas: React.FC<IsoPrisonCanvasProps> = ({
           const targetRow = twr.row + Math.sin(aim) * 7.2;
           const bx = (targetCol - targetRow) * halfW + camX;
           const by = (targetCol + targetRow) * halfH + camY + halfH;
-          const spread = 44 * zoom;
 
-          const perpX = -(by - twr.y);
-          const perpY = bx - twr.x;
-          const plen = Math.hypot(perpX, perpY) || 1;
-          const nx = (perpX / plen) * spread;
-          const ny = (perpY / plen) * spread;
+          const dx = bx - twr.x;
+          const dy = by - twr.y;
+          const beamLen = Math.hypot(dx, dy) || 1;
+          const fx = dx / beamLen;
+          const fy = dy / beamLen;
 
-          const grad = ctx.createLinearGradient(twr.x, twr.y, bx, by);
-          grad.addColorStop(0, `rgba(255, 244, 214, ${alpha * 1.45})`);
-          grad.addColorStop(0.65, `rgba(220, 238, 255, ${alpha * 0.72})`);
-          grad.addColorStop(1, 'rgba(220, 238, 255, 0)');
-          ctx.fillStyle = grad;
-          ctx.beginPath();
-          ctx.moveTo(twr.x, twr.y);
-          ctx.lineTo(bx + nx, by + ny);
-          ctx.lineTo(bx - nx, by - ny);
-          ctx.closePath();
-          ctx.fill();
+          const minX = Math.min(twr.x, bx - spread) - lightPx;
+          const maxX = Math.max(twr.x, bx + spread) + lightPx;
+          const minY = Math.min(twr.y, by - spread * 0.65) - lightPx;
+          const maxY = Math.max(twr.y, by + spread * 0.65) + lightPx;
 
-          ctx.fillStyle = `rgba(240, 244, 255, ${alpha * 0.65})`;
-          ctx.beginPath();
-          ctx.ellipse(bx, by, spread * 0.75, spread * 0.38, 0, 0, Math.PI * 2);
-          ctx.fill();
+          const cMin = Math.floor((minX - gridOriginX) / lightPx);
+          const cMax = Math.ceil((maxX - gridOriginX) / lightPx);
+          const rMin = Math.floor((minY - gridOriginY) / lightPx);
+          const rMax = Math.ceil((maxY - gridOriginY) / lightPx);
+
+          for (let gr = rMin; gr <= rMax; gr++) {
+            const gy = gridOriginY + gr * lightPx + lightPx * 0.5;
+            const relY = gy - twr.y;
+            const spotDy = (gy - by) / spotRy;
+            const spotDySq = spotDy * spotDy;
+            for (let gc = cMin; gc <= cMax; gc++) {
+              const gx = gridOriginX + gc * lightPx + lightPx * 0.5;
+              const relX = gx - twr.x;
+              const proj = relX * fx + relY * fy;
+              const t = proj / beamLen;
+              let coneVal = 0;
+              if (t >= 0 && t <= 1.04) {
+                const halfBeam = 1.8 * zoom + t * spread;
+                const perp = Math.abs(-relX * fy + relY * fx);
+                if (perp <= halfBeam) {
+                  const radial = 1 - perp / halfBeam;
+                  coneVal = Math.pow(1 - Math.min(1, t) * 0.62, 1.05) * Math.min(1, radial * 1.42);
+                }
+              }
+
+              let poolVal = 0;
+              if (spotDySq < 1) {
+                const spotDx = (gx - bx) / spotRx;
+                const dSq = spotDx * spotDx + spotDySq;
+                if (dSq < 1) {
+                  poolVal = (1 - Math.sqrt(dSq)) * 0.78;
+                }
+              }
+
+              const v = Math.max(coneVal, poolVal);
+              if (v <= 0.08) continue;
+
+              const pxX = gridOriginX + gc * lightPx;
+              const pxY = gridOriginY + gr * lightPx;
+              const b = bayer01(gc, gr);
+              if (v > 0.66) {
+                coneHot.push(pxX, pxY);
+              } else if (v > 0.36 || (v > 0.28 && b < 0.45)) {
+                coneMid.push(pxX, pxY);
+              } else if (v * 1.35 > b) {
+                coneEdge.push(pxX, pxY);
+              }
+            }
+          }
+
+          // Crisp pixel turret flare on top of the tower searchlight housing
+          ctx.fillStyle = `rgba(255, 248, 224, ${Math.min(0.95, alpha * 3.8).toFixed(2)})`;
+          ctx.fillRect(Math.round(twr.x) - beaconU, Math.round(twr.y) - beaconU, beaconU * 3, beaconU * 2);
+        }
+
+        if (coneEdge.length > 0) {
+          ctx.fillStyle = `rgba(210, 232, 255, ${(alpha * 0.5).toFixed(3)})`;
+          for (let j = 0; j < coneEdge.length; j += 2) ctx.fillRect(coneEdge[j], coneEdge[j + 1], lightPx, lightPx);
+        }
+        if (coneMid.length > 0) {
+          ctx.fillStyle = `rgba(226, 240, 255, ${(alpha * 0.88).toFixed(3)})`;
+          for (let j = 0; j < coneMid.length; j += 2) ctx.fillRect(coneMid[j], coneMid[j + 1], lightPx, lightPx);
+        }
+        if (coneHot.length > 0) {
+          ctx.fillStyle = `rgba(255, 245, 214, ${(alpha * 1.45).toFixed(3)})`;
+          for (let j = 0; j < coneHot.length; j += 2) ctx.fillRect(coneHot[j], coneHot[j + 1], lightPx, lightPx);
         }
       }
-      // CO guard directional flashlight ticks during dusk/night alley sweeps & door checks
+
+      // CO guard directional pixel flashlight beams during dusk/night alley sweeps & door checks
       if (coFlashlights.length > 0) {
         const isoVec: Record<'N' | 'S' | 'E' | 'W', [number, number]> = {
           E: [1, 0.5],
@@ -1214,21 +1331,47 @@ export const IsoPrisonCanvas: React.FC<IsoPrisonCanvasProps> = ({
           S: [-1, 0.5],
           N: [1, -0.5],
         };
+        const flHot: number[] = [];
+        const flEdge: number[] = [];
         for (let i = 0; i < coFlashlights.length; i++) {
           const fl = coFlashlights[i];
           const [vx, vy] = isoVec[fl.facing];
           const tx = fl.x + vx * 24 * zoom;
           const ty = fl.y + vy * 24 * zoom;
-          const fg = ctx.createLinearGradient(fl.x, fl.y, tx, ty);
-          fg.addColorStop(0, 'rgba(255, 244, 200, 0.34)');
-          fg.addColorStop(1, 'rgba(255, 244, 200, 0)');
-          ctx.fillStyle = fg;
-          ctx.beginPath();
-          ctx.moveTo(fl.x, fl.y);
-          ctx.lineTo(tx - vy * 7 * zoom, ty + vx * 7 * zoom);
-          ctx.lineTo(tx + vy * 7 * zoom, ty - vx * 7 * zoom);
-          ctx.closePath();
-          ctx.fill();
+          const beamLen = Math.hypot(tx - fl.x, ty - fl.y) || 1;
+          const fx = (tx - fl.x) / beamLen;
+          const fy = (ty - fl.y) / beamLen;
+          const endSpread = 7 * zoom;
+          const cMin = Math.floor((Math.min(fl.x, tx - endSpread) - gridOriginX) / lightPx);
+          const cMax = Math.ceil((Math.max(fl.x, tx + endSpread) - gridOriginX) / lightPx);
+          const rMin = Math.floor((Math.min(fl.y, ty - endSpread) - gridOriginY) / lightPx);
+          const rMax = Math.ceil((Math.max(fl.y, ty + endSpread) - gridOriginY) / lightPx);
+          for (let gr = rMin; gr <= rMax; gr++) {
+            const gy = gridOriginY + gr * lightPx + lightPx * 0.5;
+            const relY = gy - fl.y;
+            for (let gc = cMin; gc <= cMax; gc++) {
+              const gx = gridOriginX + gc * lightPx + lightPx * 0.5;
+              const relX = gx - fl.x;
+              const t = (relX * fx + relY * fy) / beamLen;
+              if (t < 0 || t > 1.02) continue;
+              const halfBeam = 1.2 * zoom + t * endSpread;
+              const perp = Math.abs(-relX * fy + relY * fx);
+              if (perp > halfBeam) continue;
+              const val = (1 - t * 0.72) * (1 - perp / halfBeam);
+              const pxX = gridOriginX + gc * lightPx;
+              const pxY = gridOriginY + gr * lightPx;
+              if (val > 0.42) flHot.push(pxX, pxY);
+              else if (val * 1.4 > bayer01(gc, gr)) flEdge.push(pxX, pxY);
+            }
+          }
+        }
+        if (flEdge.length > 0) {
+          ctx.fillStyle = 'rgba(255, 240, 190, 0.16)';
+          for (let j = 0; j < flEdge.length; j += 2) ctx.fillRect(flEdge[j], flEdge[j + 1], lightPx, lightPx);
+        }
+        if (flHot.length > 0) {
+          ctx.fillStyle = 'rgba(255, 244, 204, 0.34)';
+          for (let j = 0; j < flHot.length; j += 2) ctx.fillRect(flHot[j], flHot[j + 1], lightPx, lightPx);
         }
       }
       ctx.restore();

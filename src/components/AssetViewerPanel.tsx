@@ -11,6 +11,7 @@ import { getPixelBuildingSprite } from '../game/pixelBuildingSprites';
 import {
   getPixelHillSprite,
   getPixelLandGroundSprite,
+  getPixelMiniTreeSprite,
   getPixelTreeClusterSprite,
   getPixelVacantPropSprite,
   type PixelLandKind,
@@ -148,10 +149,10 @@ function renderSpriteComposite(entry: ViewerEntry, opts: RenderOpts): HTMLCanvas
           mainCanvas = getPixelStreetlightSprite(lampMode, lod);
           break;
         case 'prop_tree':
-          mainCanvas = getPixelTreeClusterSprite({ variant, lod, hasBench: false });
+          mainCanvas = getPixelMiniTreeSprite({ variant, lod, cityBiome });
           break;
         case 'prop_bench':
-          mainCanvas = getPixelTreeClusterSprite({ variant, lod, hasBench: true });
+          mainCanvas = getPixelTreeClusterSprite({ variant, lod, hasBench: true, cityBiome });
           break;
         case 'prop_shipping_container':
           mainCanvas = getPixelContainerSprite(variant, lod);
@@ -220,12 +221,12 @@ function renderSpriteComposite(entry: ViewerEntry, opts: RenderOpts): HTMLCanvas
     } else if (shape === 'court') {
       mainCanvas = getPixelCourtSprite(variant, lod);
     } else if (shape === 'hill') {
-      mainCanvas = getPixelHillSprite({ variant, lod });
+      mainCanvas = getPixelHillSprite({ variant, lod, cityBiome });
     } else if (shape === 'park') {
       mainCanvas =
         key === 'env_park_lot'
           ? getPixelVacantPropSprite({ variant, lod })
-          : getPixelTreeClusterSprite({ variant, lod, hasBench: true });
+          : getPixelTreeClusterSprite({ variant, lod, hasBench: true, cityBiome });
       needsGroundUnderlay = true;
     } else {
       const res = getPixelBuildingSprite({
@@ -571,6 +572,7 @@ export const AssetViewerPanel: React.FC<AssetViewerPanelProps> = ({ state, onSta
               className="h-7 border border-[#262632] bg-[#111115] px-1.5 text-[10px] text-[#ecebe4]"
             >
               <option value="temperate">Temperate</option>
+              <option value="forest">Forest</option>
               <option value="desert">Desert</option>
               <option value="coastal">Coastal</option>
               <option value="mixed">Mixed</option>
@@ -613,12 +615,20 @@ export const AssetViewerPanel: React.FC<AssetViewerPanelProps> = ({ state, onSta
 
           <div className="flex items-center gap-1">
             <span className="text-[#9896a3]">Var</span>
+            <button
+              type="button"
+              onClick={() => setVariant((v) => (v + 15) & 15)}
+              title="Previous variant (0–15)"
+              className="h-7 w-6 shrink-0 border border-[#262632] bg-[#111115] text-[10px] font-semibold text-[#9896a3] hover:text-[#ecebe4]"
+            >
+              ‹
+            </button>
             {[0, 1, 2, 3].map((v) => (
               <button
                 key={v}
                 type="button"
                 onClick={() => setVariant(v)}
-                className={`h-7 w-7 shrink-0 border text-[10px] tabular-nums font-semibold ${
+                className={`h-7 w-6 shrink-0 border text-[10px] tabular-nums font-semibold ${
                   variant === v
                     ? 'border-[#d6a754] bg-[#211a10] text-[#ecebe4]'
                     : 'border-[#262632] bg-[#111115] text-[#9896a3] hover:text-[#ecebe4]'
@@ -627,6 +637,17 @@ export const AssetViewerPanel: React.FC<AssetViewerPanelProps> = ({ state, onSta
                 {v}
               </button>
             ))}
+            <button
+              type="button"
+              onClick={() => setVariant((v) => (v + 1) & 15)}
+              title="Next variant (0–15)"
+              className="h-7 w-6 shrink-0 border border-[#262632] bg-[#111115] text-[10px] font-semibold text-[#9896a3] hover:text-[#ecebe4]"
+            >
+              ›
+            </button>
+            <span className="min-w-[34px] text-center text-[10px] tabular-nums text-[#d6a754]">
+              v{variant}/15
+            </span>
           </div>
 
           <button

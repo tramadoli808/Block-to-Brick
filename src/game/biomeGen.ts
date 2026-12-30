@@ -286,6 +286,10 @@ function applyRuralStructure(tile: Tile, key: string): void {
   tile.label = spec.label;
   tile.poiType = null;
   tile.landmark = null;
+  tile.lotId = undefined;
+  tile.lotWidth = 1;
+  tile.lotHeight = 1;
+  tile.isLotAnchor = true;
   tile.isIndoor = spec.isIndoor;
   tile.price = spec.price;
   tile.rent = spec.rent;
@@ -330,6 +334,10 @@ function applyOpenTerrainTile(
   tile.zoneType = zone;
   tile.poiType = null;
   tile.landmark = null;
+  tile.lotId = undefined;
+  tile.lotWidth = 1;
+  tile.lotHeight = 1;
+  tile.isLotAnchor = true;
   tile.isIndoor = false;
   tile.price = 0;
   tile.rent = 0;
@@ -545,15 +553,9 @@ export function applyBiomeAndSettlementShaping(
         continue;
       }
 
-      // Outer town ring: thin spare side streets so countryside breathes (keep rail crossings intact)
-      if (t.isRoad && !isProtectedPoi && !t.rail) {
-        if (hVal < 0.72) {
-          t.isRoad = false;
-          t.roadType = null;
-          t.isWalkable = true;
-          const oz = chooseOutskirtZone(biome, t.col, t.row, citySeed, nearWater);
-          applyOpenTerrainTile(t, oz, nVal, hVal);
-        }
+      // Preserve planned connected outer-town highway/road spurs cleanly without chopping them into stubs
+      if (t.isRoad) {
+        t.heatLevel = Math.max(2, Math.round(t.heatLevel * 0.55));
         continue;
       }
 
@@ -619,6 +621,27 @@ export function applyBiomeAndSettlementShaping(
           applyOpenTerrainTile(t, oz, nVal, hVal);
           if (t.rail) t.label = 'Rail Corridor';
         }
+      }
+    }
+  }
+
+  // Reconcile any multi-tile lots that lost a tile to rural/open terrain shaping
+  const lots = new Map<string, Tile[]>();
+  for (const t of tiles) {
+    if (!t.lotId) continue;
+    const arr = lots.get(t.lotId);
+    if (arr) arr.push(t);
+    else lots.set(t.lotId, [t]);
+  }
+  for (const members of lots.values()) {
+    const anchor = members.find((m) => m.isLotAnchor);
+    const expected = anchor ? (anchor.lotWidth ?? 1) * (anchor.lotHeight ?? 1) : 1;
+    if (!anchor || expected <= 1 || members.length !== expected) {
+      for (const m of members) {
+        m.lotId = undefined;
+        m.lotWidth = 1;
+        m.lotHeight = 1;
+        m.isLotAnchor = true;
       }
     }
   }
