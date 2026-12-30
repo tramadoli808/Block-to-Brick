@@ -170,6 +170,13 @@ export function loadSavedGameWithFactory(
       settings: {
         ...defaultSettings(),
         ...(parsed.settings ?? {}),
+        ambientTraffic: (() => {
+          const raw = (parsed.settings as { ambientTraffic?: unknown } | undefined)?.ambientTraffic;
+          if (raw === 'off' || raw === 'light' || raw === 'normal' || raw === 'busy') return raw;
+          if (raw === 'low') return 'light';
+          if (raw === 'on') return 'normal';
+          return 'normal';
+        })(),
         radio: {
           ...defaultSettings().radio!,
           ...(parsed.settings?.radio ?? {}),

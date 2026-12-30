@@ -569,24 +569,36 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   </div>
 
-                  <div className="space-y-1.5">
-                    <span className="text-[11px] text-[#9896a3]">Ambient traffic &amp; streetlamps</span>
-                    <div className="grid grid-cols-2 gap-1">
-                      <button
-                        type="button"
-                        onClick={() => onUpdateSettings({ ambientTraffic: 'on' })}
-                        className={btnCls(s.ambientTraffic === 'on')}
-                      >
-                        On
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onUpdateSettings({ ambientTraffic: 'low' })}
-                        className={btnCls(s.ambientTraffic === 'low')}
-                      >
-                        Low
-                      </button>
+                  <div className="space-y-1.5 sm:col-span-2">
+                    <span className="text-[11px] text-[#9896a3]">Traffic density</span>
+                    <div className="grid grid-cols-2 gap-1 sm:grid-cols-4">
+                      {(
+                        [
+                          { id: 'off', label: 'Off' },
+                          { id: 'light', label: 'Light' },
+                          { id: 'normal', label: 'Normal' },
+                          { id: 'busy', label: 'Busy' },
+                        ] as const
+                      ).map((tier) => (
+                        <button
+                          key={tier.id}
+                          type="button"
+                          onClick={() => onUpdateSettings({ ambientTraffic: tier.id })}
+                          className={`${btnCls(s.ambientTraffic === tier.id)} whitespace-nowrap shrink-0`}
+                        >
+                          {tier.label}
+                        </button>
+                      ))}
                     </div>
+                    <p className="text-[10px] text-[#7f7d8a]">
+                      {s.ambientTraffic === 'off'
+                        ? 'Empty roads and minimal idle redraws for battery savings.'
+                        : s.ambientTraffic === 'light'
+                          ? 'Sparse local cruising, quiet sidewalks, and active streetlamps.'
+                          : s.ambientTraffic === 'normal'
+                            ? 'Steady arterial flow, turning queues, timed lights, trains, and walkers.'
+                            : 'Rush-hour avenues with fuller bus/truck traffic, longer rail queues, and busy sidewalks.'}
+                    </p>
                   </div>
 
                   {onReplayTutorial && state.player.hasStarted && !state.player.dead && (

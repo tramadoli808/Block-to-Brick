@@ -396,7 +396,7 @@ export function defaultSettings(): GameSettings {
     autoFollowCamera: true,
     eventPopupMode: 'full',
     alertPopupMode: 'important',
-    ambientTraffic: 'on',
+    ambientTraffic: 'normal',
     confirmDangerous: true,
     fontStyle: 'pixel_mono',
     uiDensity: 'comfortable',

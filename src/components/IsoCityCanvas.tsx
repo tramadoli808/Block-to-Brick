@@ -89,6 +89,14 @@ import {
   computeTerritoryOverlay,
   type TerritoryOverlayData,
 } from '../game/territoryOverlay';
+import {
+  buildTrafficGraph,
+  createTrafficSimState,
+  drawTrafficSignals,
+  drawTrafficVehiclesAndPeds,
+  stepTrafficSim,
+  type TrainBlockWindow,
+} from '../game/trafficSim';
 import { clamp } from '../game/utils';
 import type {
   CityCrisisKind,
@@ -103,21 +111,6 @@ import type {
   RoadRecord,
   Tile,
 } from '../game/types';
-
-interface RoadRun {
-  axis: 'col' | 'row';
-  fixed: number;
-  start: number;
-  end: number;
-}
-
-interface AmbientCar {
-  runIndex: number;
-  pos: number;
-  dir: 1 | -1;
-  speed: number;
-  color: string;
-}
 
 interface IsoCityCanvasProps {
   tiles: Tile[];
@@ -150,42 +143,7 @@ interface IsoCityCanvasProps {
   showcaseMode?: boolean;
 }
 
-const CAR_PALETTE = ['#d8d4c8', '#c8963e', '#4a7ba7', '#b23a3a', '#7c5cbf', '#8c94a0'];
 
-function buildRoadRuns(tiles: Tile[], gridSize: number): RoadRun[] {
-  const runs: RoadRun[] = [];
-  // Row runs (constant row, varying col)
-  for (let r = 0; r < gridSize; r++) {
-    let start = -1;
-    for (let c = 0; c <= gridSize; c++) {
-      const t = c < gridSize ? getTile(tiles, c, r, gridSize) : undefined;
-      const drivable = Boolean(
-        t && (t.roadType === 'arterial' || t.roadType === 'street' || t.roadType === 'bridge')
-      );
-      if (drivable && start === -1) start = c;
-      else if (!drivable && start !== -1) {
-        if (c - start >= 4) runs.push({ axis: 'row', fixed: r, start, end: c - 1 });
-        start = -1;
-      }
-    }
-  }
-  // Col runs (constant col, varying row)
-  for (let c = 0; c < gridSize; c++) {
-    let start = -1;
-    for (let r = 0; r <= gridSize; r++) {
-      const t = r < gridSize ? getTile(tiles, c, r, gridSize) : undefined;
-      const drivable = Boolean(
-        t && (t.roadType === 'arterial' || t.roadType === 'street' || t.roadType === 'bridge')
-      );
-      if (drivable && start === -1) start = r;
-      else if (!drivable && start !== -1) {
-        if (r - start >= 4) runs.push({ axis: 'col', fixed: c, start, end: r - 1 });
-        start = -1;
-      }
-    }
-  }
-  return runs;
-}
 
 interface IsoStaticCache {
   key: string;
@@ -264,10 +222,13 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
     [tiles.length]
   );
 
-  const roadRuns = useMemo(() => buildRoadRuns(tiles, gridSize), [tiles, gridSize]);
   const railWaypoints = useMemo(
     () => buildNormalizedWaypoints(railLine, gridSize, tiles),
     [railLine, gridSize, tiles]
+  );
+  const trafficGraph = useMemo(
+    () => buildTrafficGraph(tiles, gridSize, railWaypoints),
+    [tiles, gridSize, railWaypoints]
   );
 
   const gangMap = useMemo(() => {
@@ -415,31 +376,8 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
     }
   }, []);
 
-  const carsRef = useRef<AmbientCar[]>([]);
-
-  // Rebuild ambient traffic whenever road layout changes
-  useEffect(() => {
-    if (roadRuns.length === 0) {
-      carsRef.current = [];
-      return;
-    }
-    const desiredCount = clamp(Math.round(roadRuns.length * 1.15), 8, 16);
-    const nextCars: AmbientCar[] = [];
-    for (let i = 0; i < desiredCount; i++) {
-      const runIndex = Math.floor((i * roadRuns.length) / desiredCount) % roadRuns.length;
-      const run = roadRuns[runIndex];
-      const span = Math.max(1, run.end - run.start);
-      const frac = ((i * 0.37) % 0.85) + 0.08;
-      nextCars.push({
-        runIndex,
-        pos: run.start + span * frac,
-        dir: i % 2 === 0 ? 1 : -1,
-        speed: 0.0011 + (i % 4) * 0.00025,
-        color: CAR_PALETTE[i % CAR_PALETTE.length],
-      });
-    }
-    carsRef.current = nextCars;
-  }, [roadRuns]);
+  const trafficSimRef = useRef(createTrafficSimState());
+  const trainBlockRef = useRef<TrainBlockWindow>({ active: false, minS: 0, maxS: 0 });
 
   const getTileGeom = useCallback(() => {
     const z = camRef.current.zoom;
@@ -590,7 +528,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
         ? showcaseMode
           ? 32
           : 0
-        : settings.ambientTraffic === 'on'
+        : settings.ambientTraffic !== 'off'
           ? 32
           : 80;
       if (minInterval > 0 && now - lastDrawAt < minInterval) {
@@ -1126,7 +1064,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
           // Streetlamp soft night glow (suppressed completely during Blackout / Solar EMP crisis)
           if (
             !isGridOut &&
-            settings.ambientTraffic === 'on' &&
+            settings.ambientTraffic !== 'off' &&
             timeOfDay !== 'day' &&
             tile.roadType === 'arterial' &&
             (tile.col + tile.row) % 3 === 0
@@ -2484,29 +2422,49 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
           ctx.fill();
         }
 
-        if (settings.ambientTraffic === 'on' && roadRuns.length > 0) {
-          const cars = carsRef.current;
-          for (let ci = 0; ci < cars.length; ci++) {
-            if ((crisisKind === 'crackdown' || crisisKind === 'armageddon') && ci % 2 === 1) continue;
-            const car = cars[ci];
-            const run = roadRuns[car.runIndex];
-            if (!run) continue;
-            car.pos += car.dir * car.speed * dt;
-            if (car.pos > run.end + 0.15) car.pos = run.start - 0.1;
-            if (car.pos < run.start - 0.15) car.pos = run.end + 0.1;
-            const col = run.axis === 'col' ? run.fixed + (car.dir === 1 ? 0.14 : -0.14) : car.pos;
-            const row = run.axis === 'row' ? run.fixed + (car.dir === 1 ? -0.14 : 0.14) : car.pos;
-            const cx = (col - row) * halfW + camX;
-            const cy = (col + row) * halfH + camY + halfH;
-            if (cx < -30 || cx > viewW + 30 || cy < -30 || cy > viewH + 30) continue;
-            ctx.fillStyle = car.color;
-            ctx.fillRect(cx - 2.1 * zoom, cy - 1.4 * zoom, 4.2 * zoom, 2.8 * zoom);
-            ctx.fillStyle = isGridOut
-              ? 'rgba(255,244,200,0.85)'
-              : timeOfDay === 'day'
-                ? 'rgba(255,250,230,0.28)'
-                : 'rgba(255,244,200,0.58)';
-            ctx.fillRect(cx + car.dir * 2.3 * zoom, cy - 1 * zoom, 1.9 * zoom, 1.9 * zoom);
+        if (trafficGraph.nodes.length > 0) {
+          stepTrafficSim(trafficSimRef.current, trafficGraph, {
+            dtMs: dt,
+            nowMs: now,
+            setting: settings.ambientTraffic,
+            timeOfDay,
+            crisisKind,
+            isGridOut,
+            policeSweepActive,
+            prefersReducedMotion,
+            trainBlock: trainBlockRef.current,
+            citySeed,
+          });
+          if (settings.ambientTraffic !== 'off') {
+            drawTrafficSignals(
+              ctx,
+              trafficGraph,
+              camX,
+              camY,
+              halfW,
+              halfH,
+              zoom,
+              viewW,
+              viewH,
+              now,
+              isGridOut
+            );
+            drawTrafficVehiclesAndPeds(
+              ctx,
+              trafficSimRef.current,
+              trafficGraph,
+              camX,
+              camY,
+              halfW,
+              halfH,
+              zoom,
+              viewW,
+              viewH,
+              timeOfDay,
+              isGridOut,
+              now,
+              policeSweepActive
+            );
           }
         }
 
@@ -2549,7 +2507,12 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
           tsRef.curSpeed = Math.max(0.75, tsRef.maxSpeed * 0.65);
           tsRef.headPos = tsRef.dir === 1 ? 0.15 : Math.max(0.2, railWaypoints.length - 0.15);
         }
-        if (railLine && railWaypoints.length >= 2 && (settings.ambientTraffic !== 'low' || tsRef.forceRun) && !isGridOut) {
+        if (
+          railLine &&
+          railWaypoints.length >= 2 &&
+          (settings.ambientTraffic === 'normal' || settings.ambientTraffic === 'busy' || tsRef.forceRun) &&
+          !isGridOut
+        ) {
           const ts = tsRef;
           const M = railWaypoints.length;
           const isCommuter = railLine.kind === 'commuter';
@@ -2653,6 +2616,13 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
           if (ts.pauseTimer <= 0) {
             trainActiveNow = true;
             activeHeadS = ts.headPos;
+            const spanA = ts.headPos;
+            const spanB = ts.dir === 1 ? ts.headPos - tailOffset : ts.headPos + tailOffset;
+            trainBlockRef.current = {
+              active: true,
+              minS: Math.min(spanA, spanB),
+              maxS: Math.max(spanA, spanB),
+            };
             drawIso3DTrain(
               ctx,
               railWaypoints,
@@ -2671,7 +2641,11 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
               prefersReducedMotion,
               now
             );
+          } else {
+            trainBlockRef.current = { active: false, minS: 0, maxS: 0 };
           }
+        } else {
+          trainBlockRef.current = { active: false, minS: 0, maxS: 0 };
         }
 
         if (cache.crossingCoords.length > 0) {
@@ -3336,7 +3310,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
     tiles,
     gridSize,
     districts,
-    roadRuns,
+    trafficGraph,
     gangMap,
     memorialMap,
     memorialKey,

@@ -1127,13 +1127,14 @@ export interface CityCrisisState {
 }
 
 export type CrisisFrequencySetting = 'standard' | 'chaotic' | 'off';
+export type AmbientTrafficSetting = 'off' | 'light' | 'normal' | 'busy';
 
 export interface GameSettings {
   textSpeed: 'instant' | 'snappy' | 'typewriter';
   autoFollowCamera: boolean;
   eventPopupMode: 'full' | 'inline';
   alertPopupMode?: AlertPopupMode;
-  ambientTraffic: 'on' | 'low';
+  ambientTraffic: AmbientTrafficSetting;
   confirmDangerous: boolean;
   fontStyle: 'pixel_mono' | 'clean_mono';
   uiDensity: 'comfortable' | 'compact';
