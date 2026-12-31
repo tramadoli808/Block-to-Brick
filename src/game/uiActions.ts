@@ -7,6 +7,7 @@ import type { CreateNpcFn } from './gangOps';
 import { setPairTreaty } from './gangPolitics';
 import { recordPlayerCrime } from './prisonAndCourt';
 import { getActiveSectorKey, isRecordInActiveSector, isRegionActive } from './region';
+import { hasPermanentHome } from './lifeSim';
 import { getEffectivePropertyPrice } from './achievements';
 import {
   getCustomFacialLabel,
@@ -277,22 +278,24 @@ export function buyPropertyAction(
     isFront: false,
     acquiredTurn: next.turn,
   });
-  const wasUnhoused =
-    !next.player.homeTileId ||
-    next.player.housingStatus === 'street' ||
-    next.player.housingStatus === 'shelter' ||
-    next.player.housingStatus === 'car' ||
-    next.player.housingStatus === 'couch_surf' ||
-    next.player.housingStatus === 'motel';
+  const wasUnhoused = !hasPermanentHome(prev) || prev.player.housingStatus === 'motel';
   if (wasUnhoused) {
     next.tiles.forEach((x) => { x.isHome = x.id === tile.id; });
     next.player.homeTileId = tile.id;
     next.player.rentedTileId = null;
+    next.player.rentedSectorKey = null;
     next.player.housingStatus = 'owned';
     next.player.couchHostNpcId = null;
     next.player.evictionStrikes = 0;
     next.player.homelessMonths = 0;
     next.player.sectorHomes = { ...(next.player.sectorHomes ?? {}), [activeKey]: tile.id };
+    next.player.primaryHomeInfo = {
+      sectorKey: activeKey,
+      tileId: tile.id,
+      label: tile.label,
+      zone: tile.zone,
+      rent: tile.rent,
+    };
     next.player.stress = clamp(next.player.stress - 18, 0, 100);
   }
   next.banners.unshift({
@@ -377,15 +380,42 @@ export function upgradePropertyAction(
 export function moveHomeAction(prev: GameState, tile: Tile): GameState {
   if (prev.prison || tile.owner !== 'player' || prev.player.homeTileId === tile.id) return prev;
   const next = cloneGameState(prev, { tiles: true });
+  const activeKey = getActiveSectorKey(next);
+  const prevLeaseKey =
+    next.player.rentedSectorKey ??
+    (next.player.housingStatus === 'starter' || next.player.housingStatus === 'leased'
+      ? next.player.primaryHomeInfo?.sectorKey
+      : undefined);
+  const nextSectorHomes = { ...(next.player.sectorHomes ?? {}) };
+  if (prevLeaseKey && prevLeaseKey !== activeKey) {
+    const prevTileId = nextSectorHomes[prevLeaseKey];
+    const isOwnedPrev = Boolean(
+      prevTileId &&
+        next.properties.some((pr) => (pr.sectorKey ?? 'C') === prevLeaseKey && pr.tileId === prevTileId)
+    );
+    if (!isOwnedPrev) {
+      delete nextSectorHomes[prevLeaseKey];
+      const snap = next.region?.sectors[prevLeaseKey]?.snapshot;
+      if (snap) delete snap.homeTileId;
+    }
+  }
   next.tiles.forEach((t) => (t.isHome = t.id === tile.id));
   next.player.homeTileId = tile.id;
   next.player.rentedTileId = null;
+  next.player.rentedSectorKey = null;
   next.player.housingStatus = 'owned';
   next.player.couchHostNpcId = null;
   next.player.evictionStrikes = 0;
   next.player.homelessMonths = 0;
-  const activeKey = getActiveSectorKey(next);
-  next.player.sectorHomes = { ...(next.player.sectorHomes ?? {}), [activeKey]: tile.id };
+  nextSectorHomes[activeKey] = tile.id;
+  next.player.sectorHomes = nextSectorHomes;
+  next.player.primaryHomeInfo = {
+    sectorKey: activeKey,
+    tileId: tile.id,
+    label: tile.label,
+    zone: tile.zone,
+    rent: tile.rent,
+  };
   next.player.tileCol = tile.col;
   next.player.tileRow = tile.row;
   const perkAllowed = canUseTurnAction(next, 'tile:move_home', 1);

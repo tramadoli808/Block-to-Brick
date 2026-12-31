@@ -1,5 +1,11 @@
 import { pickCityBiome } from './biomeGen';
-import { getFallbackHomeTileId, generateProceduralCity, type GeneratedCity, type GeographyArchetype } from './cityGenerator';
+import {
+  getFallbackHomeTileId,
+  generateProceduralCity,
+  isValidResidentialHomeTile,
+  type GeneratedCity,
+  type GeographyArchetype,
+} from './cityGenerator';
 import { generateProceduralGangs } from './customPacks';
 import {
   FACIAL_HAIRS,
@@ -1907,6 +1913,34 @@ export function finalizeSectorArrival(
   const leaving = { ...region.sectors[fromKey] };
   const target = { ...region.sectors[targetKey] };
 
+  // Refresh primaryHomeInfo from the valid home we are leaving (and purge any bogus non-residential entry)
+  const leavingHomeTile = next.player.homeTileId
+    ? next.tiles.find((t) => t.id === next.player.homeTileId)
+    : undefined;
+  if (leavingHomeTile) {
+    const validLeavingHome =
+      leavingHomeTile.owner === 'player' ||
+      (next.player.rentedTileId === leavingHomeTile.id && isValidResidentialHomeTile(leavingHomeTile)) ||
+      (fromKey === 'C' && isValidResidentialHomeTile(leavingHomeTile));
+    if (validLeavingHome) {
+      next.player.primaryHomeInfo = {
+        sectorKey: fromKey,
+        tileId: leavingHomeTile.id,
+        label: leavingHomeTile.label,
+        zone: leavingHomeTile.zone,
+        rent: leavingHomeTile.rent,
+      };
+    } else {
+      leavingHomeTile.isHome = false;
+      next.player.homeTileId = '';
+      if (next.player.sectorHomes) {
+        const cleanedHomes = { ...next.player.sectorHomes };
+        delete cleanedHomes[fromKey];
+        next.player.sectorHomes = cleanedHomes;
+      }
+    }
+  }
+
   // Save full snapshot of the sector we are leaving
   const NLeave = next.city.gridSize || GRID_SIZE;
   leaving.snapshot = buildSectorSnapshot(next);
@@ -2041,36 +2075,79 @@ export function finalizeSectorArrival(
     next.npcs = [...seededNpcs, ...next.npcs];
   }
 
-  // Ensure sectorHomes respects homelessness: never conjure a free apartment when unhoused
-  const hasExplicitSectorHome = Boolean(
-    sectorHomeId && generated.tiles.some((t) => t.id === sectorHomeId)
-  );
-  const currentlyUnhoused =
-    !next.player.homeTileId ||
-    next.player.housingStatus === 'street' ||
-    next.player.housingStatus === 'shelter' ||
-    next.player.housingStatus === 'car' ||
-    next.player.housingStatus === 'couch_surf' ||
-    next.player.housingStatus === 'motel';
-  const targetHasOwnedProp = next.properties.some(
-    (pr) => (pr.sectorKey ?? 'C') === targetKey && generated.tiles.some((t) => t.id === pr.tileId)
-  );
-  const resolvedHome = hasExplicitSectorHome
-    ? sectorHomeId
-    : currentlyUnhoused && !targetHasOwnedProp
-      ? ''
-      : getFallbackHomeTileId({ ...next, tiles: generated.tiles });
-  next.player.homeTileId = resolvedHome;
-  next.player.sectorHomes = { ...(next.player.sectorHomes ?? {}), [targetKey]: resolvedHome };
-  generated.tiles.forEach((t) => {
-    t.isHome = Boolean(resolvedHome && t.id === resolvedHome);
-  });
-
+  // Sync target city geometry & POIs BEFORE resolving home so fallback lookup never sees stale POIs
   next.gangs = nextGangs;
   next.tiles = generated.tiles;
   next.districts = generated.districts;
   next.pois = generated.pois;
   next.roads = generated.roads;
+
+  // Option A multi-region housing:
+  // Only assign a HOME tile in targetKey if the player actually owns/leases there or has their origin home in 'C'.
+  // Never conjure a free fake HOME (or pick an outskirt dirt strip) when visiting a region with no residence.
+  const currentlyUnhoused =
+    next.player.housingStatus === 'street' ||
+    next.player.housingStatus === 'shelter' ||
+    next.player.housingStatus === 'car' ||
+    next.player.housingStatus === 'couch_surf' ||
+    next.player.housingStatus === 'motel';
+  const candidateTile = sectorHomeId ? generated.tiles.find((t) => t.id === sectorHomeId) : undefined;
+  const candidateIsOwned = Boolean(
+    candidateTile &&
+      (candidateTile.owner === 'player' ||
+        next.properties.some((pr) => (pr.sectorKey ?? 'C') === targetKey && pr.tileId === candidateTile.id))
+  );
+  const activeLeaseMatchesTarget = Boolean(
+    candidateTile &&
+      next.player.rentedTileId === candidateTile.id &&
+      (!next.player.rentedSectorKey || next.player.rentedSectorKey === targetKey) &&
+      isValidResidentialHomeTile(candidateTile)
+  );
+  const originStarterMatchesTarget = Boolean(
+    candidateTile &&
+      targetKey === 'C' &&
+      !currentlyUnhoused &&
+      next.player.housingStatus !== 'owned' &&
+      (!next.player.rentedTileId || next.player.rentedSectorKey === 'C') &&
+      isValidResidentialHomeTile(candidateTile)
+  );
+
+  let resolvedHome = '';
+  if (candidateIsOwned || activeLeaseMatchesTarget || originStarterMatchesTarget) {
+    resolvedHome = candidateTile!.id;
+  } else if (
+    targetKey === 'C' &&
+    !currentlyUnhoused &&
+    next.player.housingStatus === 'starter' &&
+    !next.player.rentedTileId
+  ) {
+    resolvedHome = getFallbackHomeTileId(next);
+  }
+
+  next.player.homeTileId = resolvedHome;
+  const updatedSectorHomes: Partial<Record<RegionSectorKey, string>> = { ...(next.player.sectorHomes ?? {}) };
+  if (resolvedHome) {
+    updatedSectorHomes[targetKey] = resolvedHome;
+    const resolvedTile = generated.tiles.find((t) => t.id === resolvedHome);
+    if (resolvedTile) {
+      next.player.primaryHomeInfo = {
+        sectorKey: targetKey,
+        tileId: resolvedTile.id,
+        label: resolvedTile.label,
+        zone: resolvedTile.zone,
+        rent: resolvedTile.rent,
+      };
+    }
+  } else {
+    delete updatedSectorHomes[targetKey];
+    if (target.snapshot) {
+      delete target.snapshot.homeTileId;
+    }
+  }
+  next.player.sectorHomes = updatedSectorHomes;
+  generated.tiles.forEach((t) => {
+    t.isHome = Boolean(resolvedHome && t.id === resolvedHome);
+  });
   next.pendingAmbush = null;
   next.pendingEncounter = null;
   next.pendingCheckpoint = null;

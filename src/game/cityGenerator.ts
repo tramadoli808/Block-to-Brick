@@ -311,21 +311,59 @@ export function getTurfValueScore(tile: Tile): number {
   return clamp(Math.round(score), 5, 100);
 }
 
+const NON_RESIDENTIAL_HOME_ASSET_KEYS = new Set<string>([
+  'env_dirt_track',
+  'env_park_lot',
+  'env_park_trees',
+  'env_park_pond',
+  'env_greenbelt_hill',
+  'env_meadow_field',
+  'env_desert_sand',
+  'env_desert_mesa',
+  'env_desert_cactus',
+  'env_desert_solar',
+  'env_pine_woods',
+  'env_rock_outcrop',
+  'env_dune_grass',
+  'env_beach_boardwalk',
+  'env_beach_sand',
+  'env_water_tower',
+  'env_power_substation',
+  'env_pump_house',
+  'env_water_river',
+  'env_water_lake',
+  'env_dock_pier',
+]);
+
+const OPEN_TERRAIN_ZONES = new Set<ZoneType>(['park', 'desert', 'woods', 'beach', 'meadow']);
+
+export function isValidResidentialHomeTile(tile: Tile | undefined | null): boolean {
+  if (!tile) return false;
+  if (!tile.isWalkable || tile.isRoad || tile.isWater || tile.rail || tile.railStopFacing) return false;
+  if (NON_RESIDENTIAL_HOME_ASSET_KEYS.has(tile.assetKey)) return false;
+  const z = tile.zoneType ?? tile.zone;
+  if (OPEN_TERRAIN_ZONES.has(z) && tile.poiType !== 'home' && tile.landmark !== 'home' && tile.owner !== 'player') {
+    return false;
+  }
+  return true;
+}
+
 export function getFallbackHomeTileId(state: GameState): string {
   const homePoi = state.pois?.find((p) => p.poiType === 'home');
   if (homePoi) {
     const t = getTile(state, homePoi.col, homePoi.row);
-    if (t && t.isWalkable && !t.isRoad && !t.isWater && !t.rail) return homePoi.tileId;
+    if (isValidResidentialHomeTile(t)) return homePoi.tileId;
   }
   const homeLandmark = state.tiles.find(
-    (t) => (t.landmark === 'home' || t.poiType === 'home') && t.isWalkable && !t.isRoad && !t.isWater && !t.rail
+    (t) => (t.landmark === 'home' || t.poiType === 'home') && isValidResidentialHomeTile(t)
   );
   if (homeLandmark) return homeLandmark.id;
   const residential = state.tiles.find(
-    (t) => t.isWalkable && !t.isRoad && !t.isWater && !t.rail && (t.zoneType === 'projects' || t.zoneType === 'hood')
+    (t) => isValidResidentialHomeTile(t) && (t.zoneType === 'projects' || t.zoneType === 'hood')
   );
   return (
     residential?.id ??
+    state.tiles.find((t) => isValidResidentialHomeTile(t))?.id ??
     state.tiles.find((t) => t.isWalkable && !t.isRoad && !t.isWater && !t.rail)?.id ??
     state.tiles.find((t) => t.isWalkable && !t.isWater)?.id ??
     '1,1'

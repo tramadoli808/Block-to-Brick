@@ -265,6 +265,8 @@ export function loadSavedGameWithFactory(
         debtMonths: parsed.player.debtMonths ?? 0,
         evictionStrikes: parsed.player.evictionStrikes ?? 0,
         rentedTileId: parsed.player.rentedTileId ?? null,
+        rentedSectorKey: parsed.player.rentedSectorKey ?? null,
+        primaryHomeInfo: parsed.player.primaryHomeInfo ?? null,
         housingStatus: parsed.player.housingStatus,
         homelessMonths: parsed.player.homelessMonths ?? 0,
         couchHostNpcId: parsed.player.couchHostNpcId ?? null,

@@ -1102,6 +1102,14 @@ export interface PlayerState {
   debtMonths?: number;
   evictionStrikes?: number;
   rentedTileId?: string | null;
+  rentedSectorKey?: RegionSectorKey | null;
+  primaryHomeInfo?: {
+    sectorKey: RegionSectorKey;
+    tileId: string;
+    label: string;
+    zone: ZoneType;
+    rent: number;
+  } | null;
   housingStatus?: 'owned' | 'leased' | 'starter' | 'couch_surf' | 'car' | 'motel' | 'shelter' | 'street';
   homelessMonths?: number;
   couchHostNpcId?: string | null;
