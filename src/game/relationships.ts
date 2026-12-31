@@ -6,6 +6,7 @@ import {
 } from './data';
 import { createInjury, getPerceptionBonus, introduceThroughNpc } from './bodyAndEncounters';
 import { buildContextualQuote, generateWorldRumor } from './dialogue';
+import { getFocusFightDmgMult } from './focusSlots';
 import {
   assignStreetNickname,
   formatPersonName,
@@ -640,7 +641,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
     if (rng() < blowChance) {
       handledByGrudge = true;
       category = 'conflict';
-      const dmg = (npc.grudge === 'blood' ? 18 : 12) + Math.floor(rng() * 10);
+      const dmg = Math.max(1, Math.round(((npc.grudge === 'blood' ? 18 : 12) + Math.floor(rng() * 10)) * getFocusFightDmgMult(next)));
       p.hp = clamp(p.hp - dmg, 0, p.maxHp);
       p.bruises = Math.min(3, p.bruises + 2);
       if (next.prison && rng() < 0.35) {
@@ -679,7 +680,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
         if (carry && carry.maxAmmo > 0 && carry.ammo > 0) carry.ammo -= 1;
         if (carry) damageCarryWeapon(next, 6, rng);
         if (rng() < playerOffense) {
-          const dmg = 10 + Math.floor(rng() * 10);
+          const dmg = Math.max(1, Math.round((10 + Math.floor(rng() * 10)) * getFocusFightDmgMult(next)));
           p.hp = clamp(p.hp - dmg, 0, p.maxHp);
           p.clout += 10;
           p.heat = clamp(p.heat + 14, 0, 100);
@@ -691,7 +692,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
           quote = 'Don’t ever step within arms reach again!';
           deltas.push({ label: `-${dmg} hp`, tone: 'neg' }, { label: '+10 clout', tone: 'gold' }, { label: '+14 heat', tone: 'heat' });
         } else {
-          const dmg = 20 + Math.floor(rng() * 16);
+          const dmg = Math.max(1, Math.round((20 + Math.floor(rng() * 16)) * getFocusFightDmgMult(next)));
           const stolen = Math.min(p.cash, 25 + Math.floor(rng() * 55));
           p.cash -= stolen;
           p.hp = clamp(p.hp - dmg, 0, p.maxHp);
@@ -738,7 +739,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       const roll = rng() + (action === 'gift' ? 0.14 : 0) + (p.clout >= 50 ? 0.06 : 0) - (npcStressedHard ? 0.1 : 0);
       if (roll < 0.38) {
         category = 'conflict';
-        const dmg = 12 + Math.floor(rng() * 14);
+        const dmg = Math.max(1, Math.round((12 + Math.floor(rng() * 14)) * getFocusFightDmgMult(next)));
         p.hp = clamp(p.hp - dmg, 0, p.maxHp);
         p.bruises = Math.min(3, p.bruises + 1);
         p.heat = clamp(p.heat + 10, 0, 100);
@@ -826,10 +827,10 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
         p.stress = clamp(p.stress - 8, 0, 100);
         deltas.push({ label: `+${8 + comfortBonus} bond`, tone: 'pos' }, { label: '-8 stress', tone: 'pos' });
       } else {
-        title = `Checked In With ${npc.name}`;
+        title = `Talked With ${npc.name}`;
         body = npcWasLowMood
           ? `Checked on ${npc.name} outside ${spot} while ${pr.subj} got things off ${pr.poss} chest: "${rum}"`
-          : `Leaned against the rail outside ${spot} while ${pr.subj} passed word: "${rum}"`;
+          : `You and ${npc.name} talked outside ${spot} and caught up on the word: "${rum}"`;
         deltas.push({ label: `+${8 + comfortBonus} bond`, tone: 'pos' }, { label: npcWasLowMood ? 'comforted' : 'rumor learned', tone: 'blue' });
       }
       break;
@@ -842,13 +843,13 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       const liftBonus = npcWasLowMood ? 5 : 0;
       npc.bond = clamp(npc.bond + 12 + liftBonus, -100, 100);
       shiftNpcStats(npc, { stress: -11, mood: 14 });
-      title = npc.age < 6 ? `Quality Time With ${npc.name}` : `Hung Out at ${spot}`;
+      title = npc.age < 6 ? `Spent Time With ${npc.name}` : `Hung Out With ${npc.name}`;
       body =
         npc.age < 6
           ? `Read stories, fed snacks, and watched ${npc.name} crash out early.`
           : npc.group === 'family'
-            ? `Brought groceries up to the apartment and sat across the kitchen table while the game played muted.`
-            : `Met ${npc.name} behind ${spot} and split a warm box of wings watching taillights pass.`;
+            ? `Brought groceries up to the apartment and hung out across the kitchen table while the game played muted.`
+            : `You hung out with ${npc.name} behind ${spot} and split a warm box of wings watching taillights pass.`;
       deltas.push({ label: `+${12 + liftBonus} bond`, tone: 'pos' }, { label: '-14 stress', tone: 'pos' });
       if (liftBonus > 0) deltas.push({ label: 'cheered up', tone: 'blue' });
       if (cost > 0) deltas.push({ label: `-$${cost}`, tone: 'neg' });
@@ -901,10 +902,10 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
         title = `Bought Toys & Supplies for ${npc.name}`;
         body = `Picked up fresh clothes, snacks, and a new toy from the strip.`;
       } else {
-        title = `Gifted ${npc.name}`;
+        title = `Gave ${npc.name} a Gift`;
         body = npcWasLowMood
-          ? `Dropped off a clean gift bag outside ${spot}—genuinely lifted ${npc.name}'s spirits.`
-          : `Dropped off a clean gift bag outside ${spot}.`;
+          ? `You gave ${npc.name} a $35 gift outside ${spot} — it genuinely lifted ${pr.poss} spirits.`
+          : `You gave ${npc.name} a $35 gift bag outside ${spot}.`;
       }
       deltas.push({ label: '-$35', tone: 'neg' }, { label: `+${22 + liftBonus} bond`, tone: 'pos' });
       if (liftBonus > 0) deltas.push({ label: 'lifted spirits', tone: 'blue' });
@@ -977,10 +978,10 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
     case 'ask_cash':
       if ((npcGrieving || (npc.stress ?? 0) >= 82) && rng() < 0.7) {
         shiftNpcStats(npc, { stress: 5, mood: -4 });
-        title = `${npc.name} Passed`;
+        title = `${npc.name} Refused to Lend Cash`;
         body = npcGrieving
-          ? `${npc.name} is still dealing with recent loss and isn't in a place to front cash right now.`
-          : `${npc.name} has too much pressure on ${pr.poss} plate right now to float cash.`;
+          ? `${npc.name} is still dealing with recent loss and isn't in a place to give cash right now.`
+          : `${npc.name} has too much pressure on ${pr.poss} plate right now to give cash.`;
         break;
       }
       if (isJailed && next.prison) {
@@ -989,11 +990,11 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
           next.prison.commissaryBalance += give;
           npc.bond = clamp(npc.bond - 6, -100, 100);
           shiftNpcStats(npc, { stress: 6, mood: -4 });
-          title = `${npc.name} Loaded $${give} Commissary`;
-          body = `Dropped money onto your County books for ramen, soap, and sick call.`;
+          title = `${npc.name} Sent $${give} Commissary`;
+          body = `Dropped $${give} onto your County books for ramen, soap, and sick call.`;
           deltas.push({ label: `+$${give} comm`, tone: 'pos' }, { label: '-6 bond', tone: 'neutral' });
         } else {
-          title = `${npc.name} Passed`;
+          title = `${npc.name} Refused to Lend Cash`;
           body = `Said ${pr.subj} is tight on cash right now.`;
         }
       } else if (npc.bond >= (remoteCityName ? 20 : 28) && !npcJailed && npc.age >= 18) {
@@ -1006,13 +1007,13 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
         p.peakCash = Math.max(p.peakCash, p.cash + p.bank);
         npc.bond = clamp(npc.bond - 8, -100, 100);
         shiftNpcStats(npc, { stress: 7, mood: -5 });
-        title = remoteCityName ? `${npc.name} Wired $${give}` : `${npc.name} Fronted $${give}`;
+        title = remoteCityName ? `${npc.name} Wired You $${give}` : `${npc.name} Gave You $${give}`;
         body = remoteCityName
-          ? `Sent $${give} to your checking account from ${remoteCityName}.`
-          : `Slid folded bills cleanly into your hand outside ${spot}.`;
+          ? `${npc.name} sent $${give} to your checking account from ${remoteCityName}.`
+          : `${npc.name} handed you $${give} in folded bills outside ${spot}.`;
         deltas.push({ label: remoteCityName ? `+$${give} bank` : `+$${give}`, tone: 'pos' }, { label: '-8 bond', tone: 'neutral' });
       } else {
-        title = `${npc.name} Passed`;
+        title = `${npc.name} Refused to Lend Cash`;
         body = `Said ${pr.subj} is tight on bills too.`;
       }
       break;
@@ -1021,24 +1022,27 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       p.hp = clamp(p.hp + 14, 0, p.maxHp);
       p.heat = clamp(p.heat - 10, 0, 100);
       p.stress = clamp(p.stress - 12, 0, 100);
-      title = `Crashed at ${npc.name}'s`;
-      body = `Slept off the grid near ${spot}.`;
+      title = `Crashed on ${npc.name}'s Couch`;
+      body = `Slept off the grid at ${npc.name}'s place near ${spot}.`;
       deltas.push({ label: '+14 hp', tone: 'pos' }, { label: '-10 heat', tone: 'pos' });
       break;
     case 'job_plug':
       if (npc.bond < 20) return prev;
       const offer = JOBS.filter((j) => j.cloutReq <= p.clout + 18 && p.heat <= j.maxHeat + 10).pop() ?? JOBS[0];
       p.jobId = offer.id;
-      title = `Vouched Into ${offer.title}`;
-      body = `${npc.name} called their lead outside ${spot}.`;
+      p.jobTenureMonths = 0;
+      p.jobSectorKey = getActiveSectorKey(prev);
+      p.jobAwayMonths = 0;
+      title = `Got a Job Through ${npc.name}`;
+      body = `${npc.name} vouched you in as a ${offer.title} outside ${spot}.`;
       deltas.push({ label: offer.title, tone: 'blue' });
       break;
     case 'borrow_car':
       if (npc.bond < 25) return prev;
       p.hasCar = true;
       p.carLoanNpcId = npc.id;
-      title = `Borrowed ${npc.name}'s Whip`;
-      body = `Keys tossed across the table at ${spot}.`;
+      title = `Borrowed ${npc.name}'s Car`;
+      body = `${npc.name} tossed you the keys across the table at ${spot}.`;
       deltas.push({ label: '+car (1 mo)', tone: 'blue' });
       break;
     case 'lay_low':
@@ -1152,11 +1156,11 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
         p.cheatingCount = (p.cheatingCount ?? 0) + 1;
         deltas.push({ label: 'cheated', tone: 'heat' });
       }
-      title = isJailed && npcJailed ? `Night Close With ${npc.name}` : `Night With ${npc.name}`;
+      title = isJailed && npcJailed ? `Hooked Up With ${npc.name}` : `Had Sex With ${npc.name}`;
       body =
         isJailed && npcJailed
-          ? 'Ducked into the laundry room blind spot after evening count.'
-          : `Locked the door early while city hummed below.`;
+          ? `You and ${npc.name} ducked into the laundry room blind spot after evening count.`
+          : `You and ${npc.name} locked the door early and spent an intimate night together.`;
       deltas.push({ label: '-24 stress', tone: 'pos' });
       const wasAffair = Boolean(committed && committed.id !== npc.id);
       // Conception is strictly man + woman and stays hidden until discovery month (no spoiler delta).
@@ -1252,7 +1256,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
       npc.bond = clamp(npc.bond - 22, -100, 100);
       upgradeGrudge(npc, 18);
       shiftNpcStats(npc, { stress: 14, mood: -16 });
-      title = remoteCityName ? `Heated Call With ${npc.name}` : `Heated Words With ${npc.name}`;
+      title = remoteCityName ? `Argued With ${npc.name} (Phone)` : `Argued With ${npc.name}`;
       body = remoteCityName
         ? `Arguments snapped back and forth over the phone across ${remoteCityName}.`
         : `Voices echoed hard across ${spot}.`;

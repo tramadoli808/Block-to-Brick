@@ -905,6 +905,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   </div>
 
+                  <div className="space-y-1.5 sm:col-span-2">
+                    <span className="text-[11px] text-[#9896a3]">
+                      People interaction popups (show outcome &amp; quote card)
+                    </span>
+                    <div className="grid grid-cols-2 gap-1 sm:w-60">
+                      <button
+                        type="button"
+                        onClick={() => onUpdateSettings({ interactionPopups: true })}
+                        className={btnCls((s.interactionPopups ?? true) === true)}
+                      >
+                        Popups on
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateSettings({ interactionPopups: false })}
+                        className={btnCls((s.interactionPopups ?? true) === false)}
+                      >
+                        Feed only
+                      </button>
+                    </div>
+                  </div>
+
                   <div className="space-y-1.5">
                     <span className="text-[11px] text-[#9896a3]">
                       City crises (Blackouts, Crackdowns, Riots, Armageddon)

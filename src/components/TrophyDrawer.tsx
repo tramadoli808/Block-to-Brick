@@ -1,21 +1,31 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Anchor,
+  Baby,
   Briefcase,
   Building2,
+  Car,
+  ChefHat,
   Clock,
   Compass,
   Crosshair,
   Crown,
   Diamond,
+  Disc3,
+  Dumbbell,
   Flame,
   Globe,
+  GraduationCap,
   Heart,
   Home,
   KeyRound,
   Lock,
   Megaphone,
+  Music,
   Play,
   ShieldCheck,
+  Star,
+  Swords,
   Trophy,
   Users,
   Utensils,
@@ -44,6 +54,7 @@ interface TrophyDrawerProps {
 const CATEGORY_TABS: Array<{ id: AchievementCategory | 'all'; label: string }> = [
   { id: 'all', label: 'All' },
   { id: 'first', label: 'First Steps' },
+  { id: 'career', label: 'Career' },
   { id: 'survival', label: 'Survival' },
   { id: 'hustle', label: 'Hustle' },
   { id: 'crew', label: 'Crew' },
@@ -63,6 +74,7 @@ const renderAchievementIcon = (icon: AchievementIconId, unlocked: boolean) => {
     case 'briefcase':
       return <Briefcase className={cls} />;
     case 'heart':
+    case 'ring':
       return <Heart className={cls} />;
     case 'crown':
       return <Crown className={cls} />;
@@ -91,9 +103,30 @@ const renderAchievementIcon = (icon: AchievementIconId, unlocked: boolean) => {
     case 'globe':
       return <Globe className={cls} />;
     case 'torch':
+    case 'flame':
       return <Flame className={cls} />;
     case 'lineage':
       return <Trophy className={cls} />;
+    case 'dumbbell':
+      return <Dumbbell className={cls} />;
+    case 'disc':
+      return <Disc3 className={cls} />;
+    case 'chef':
+      return <ChefHat className={cls} />;
+    case 'gloves':
+      return <Swords className={cls} />;
+    case 'car':
+      return <Car className={cls} />;
+    case 'boat':
+      return <Anchor className={cls} />;
+    case 'graduation':
+      return <GraduationCap className={cls} />;
+    case 'baby':
+      return <Baby className={cls} />;
+    case 'music':
+      return <Music className={cls} />;
+    case 'star':
+      return <Star className={cls} />;
     default:
       return <Trophy className={cls} />;
   }

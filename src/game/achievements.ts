@@ -1,9 +1,10 @@
+import { JOBS } from './data';
 import { clamp } from './utils';
-import type { GameState, PlayerState } from './types';
+import type { GameState, JobDef, PlayerState } from './types';
 
 export const LIFETIME_PROFILE_KEY = 'block_to_brick_lifetime_v1';
 
-export type AchievementCategory = 'first' | 'survival' | 'hustle' | 'crew' | 'legacy';
+export type AchievementCategory = 'first' | 'career' | 'survival' | 'hustle' | 'crew' | 'legacy';
 
 export type AchievementIconId =
   | 'porch'
@@ -27,7 +28,19 @@ export type AchievementIconId =
   | 'compass'
   | 'globe'
   | 'torch'
-  | 'lineage';
+  | 'lineage'
+  | 'dumbbell'
+  | 'disc'
+  | 'chef'
+  | 'gloves'
+  | 'car'
+  | 'boat'
+  | 'graduation'
+  | 'ring'
+  | 'baby'
+  | 'music'
+  | 'star'
+  | 'flame';
 
 export type PerkKind =
   | 'startCash'
@@ -65,6 +78,12 @@ export interface LifetimeStats {
   maxKills: number;
   highestBond: number;
   leadsClaimed: number;
+  jobsHeldIds?: string[];
+  maxJobTier?: number;
+  maxJobTenure?: number;
+  masteredHabitsTotal?: number;
+  marriagesCount?: number;
+  kidsHad?: number;
 }
 
 export interface UnlockedAchievementRecord {
@@ -140,6 +159,12 @@ export function defaultLifetimeStats(): LifetimeStats {
     maxKills: 0,
     highestBond: 0,
     leadsClaimed: 0,
+    jobsHeldIds: [],
+    maxJobTier: 0,
+    maxJobTenure: 0,
+    masteredHabitsTotal: 0,
+    marriagesCount: 0,
+    kidsHad: 0,
   };
 }
 
@@ -190,6 +215,15 @@ export function loadLifetimeProfile(): LifetimeProfile {
         }
       }
     }
+    const rawJobsHeld = Array.isArray((rawStats as Partial<LifetimeStats>).jobsHeldIds)
+      ? Array.from(
+          new Set(
+            ((rawStats as Partial<LifetimeStats>).jobsHeldIds ?? []).filter(
+              (k): k is string => typeof k === 'string' && k.length > 0
+            )
+          )
+        )
+      : [];
     return {
       version: 1,
       tutorialStatus,
@@ -199,6 +233,7 @@ export function loadLifetimeProfile(): LifetimeProfile {
         ...base.stats,
         ...rawStats,
         visitedSectorKeys,
+        jobsHeldIds: rawJobsHeld,
         regionsVisited: Math.max(
           Number((rawStats as Partial<LifetimeStats>).regionsVisited ?? 0),
           visitedSectorKeys.length
@@ -245,6 +280,26 @@ function liveVisitedSectorsCount(state: GameState | null, profile: LifetimeProfi
     }
   }
   return Math.max(profile.stats.regionsVisited, set.size);
+}
+
+function getActiveJobDef(state: GameState | null): JobDef | null {
+  const id = state?.player.jobId;
+  if (!id) return null;
+  return JOBS.find((j) => j.id === id) ?? null;
+}
+
+function countMasteredFocusHabits(state: GameState | null): number {
+  const progress = state?.player.focus?.progress;
+  if (!progress) return 0;
+  let count = 0;
+  for (const entry of Object.values(progress)) {
+    if (entry && entry.bestStreak >= 12) count += 1;
+  }
+  return count;
+}
+
+function hasHeldJob(state: GameState | null, profile: LifetimeProfile, jobId: string): boolean {
+  return state?.player.jobId === jobId || (profile.stats.jobsHeldIds ?? []).includes(jobId);
 }
 
 export const ACHIEVEMENT_CATALOG: AchievementDefinition[] = [
@@ -298,6 +353,148 @@ export const ACHIEVEMENT_CATALOG: AchievementDefinition[] = [
     progress: (s, profile) =>
       Math.max(profile.stats.totalCashEarned, livePeakCash(s, profile)),
   },
+  {
+    id: 'first_paycheck',
+    title: 'Clocked In',
+    description: 'Land your first legit job from the career lane.',
+    category: 'first',
+    icon: 'briefcase',
+    goal: 1,
+    perk: { kind: 'startCash', amount: 20, label: '+$20 start cash' },
+    progress: (s, profile) =>
+      Boolean(s?.player.jobId) || (profile.stats.jobsHeldIds?.length ?? 0) > 0 ? 1 : 0,
+  },
+  {
+    id: 'first_wheels',
+    title: 'Four Wheels',
+    description: 'Own or get keys to a whip in town.',
+    category: 'first',
+    icon: 'car',
+    goal: 1,
+    perk: { kind: 'startClout', amount: 1, label: '+1 start clout' },
+    progress: (s) => (s?.player.hasCar ? 1 : 0),
+  },
+
+  /* ---- CAREER & GRIND ---- */
+  {
+    id: 'interview_pass',
+    title: 'Passed the Desk',
+    description: 'Pass an interview for a Tier 2 or higher career role.',
+    category: 'career',
+    icon: 'briefcase',
+    goal: 1,
+    perk: { kind: 'startCash', amount: 30, label: '+$30 start cash' },
+    progress: (s, profile) => {
+      const liveTier = getActiveJobDef(s)?.tier ?? 0;
+      return Math.max(profile.stats.maxJobTier ?? 0, liveTier) >= 2 ? 1 : 0;
+    },
+  },
+  {
+    id: 'tenure_6m',
+    title: 'Probation Cleared',
+    description: 'Stay at one job for 6 months and earn your first tenure raise.',
+    category: 'career',
+    icon: 'clock',
+    goal: 6,
+    unit: 'm',
+    perk: { kind: 'startStressDelta', amount: -1, label: '-1 start stress' },
+    progress: (s, profile) => Math.max(profile.stats.maxJobTenure ?? 0, s?.player.jobTenureMonths ?? 0),
+  },
+  {
+    id: 'tenure_12m',
+    title: 'One-Year Badge',
+    description: 'Hit 12 months tenure at a single job (+12% raise).',
+    category: 'career',
+    icon: 'star',
+    goal: 12,
+    unit: 'm',
+    perk: { kind: 'startCash', amount: 45, label: '+$45 start cash' },
+    progress: (s, profile) => Math.max(profile.stats.maxJobTenure ?? 0, s?.player.jobTenureMonths ?? 0),
+  },
+  {
+    id: 'tenure_24m',
+    title: 'Company Pillar',
+    description: 'Hit 24 months tenure at a single job (+20% raise).',
+    category: 'career',
+    icon: 'crown',
+    goal: 24,
+    unit: 'm',
+    perk: { kind: 'startCash', amount: 65, label: '+$65 start cash' },
+    progress: (s, profile) => Math.max(profile.stats.maxJobTenure ?? 0, s?.player.jobTenureMonths ?? 0),
+  },
+  {
+    id: 'tier4_exec',
+    title: 'Corner Office',
+    description: 'Pass the 3-question interview for a Tier 4 executive or civic role.',
+    category: 'career',
+    icon: 'building',
+    goal: 1,
+    perk: { kind: 'startClout', amount: 2, label: '+2 start clout' },
+    progress: (s, profile) => {
+      const liveTier = getActiveJobDef(s)?.tier ?? 0;
+      return Math.max(profile.stats.maxJobTier ?? 0, liveTier) >= 4 ? 1 : 0;
+    },
+  },
+  {
+    id: 'club_dj',
+    title: 'Booth Legend',
+    description: 'Work a gig as a Club DJ.',
+    category: 'career',
+    icon: 'disc',
+    goal: 1,
+    perk: { kind: 'startClout', amount: 1, label: '+1 start clout' },
+    progress: (s, profile) => (hasHeldJob(s, profile, 'dj') ? 1 : 0),
+  },
+  {
+    id: 'pro_boxer',
+    title: 'Contender',
+    description: 'Earn your spot as a Pro Boxer.',
+    category: 'career',
+    icon: 'gloves',
+    goal: 1,
+    perk: { kind: 'startHp', amount: 4, label: '+4 start max HP' },
+    progress: (s, profile) => (hasHeldJob(s, profile, 'boxer') ? 1 : 0),
+  },
+  {
+    id: 'head_chef',
+    title: 'Yes, Chef',
+    description: 'Run the pass as a Head Chef.',
+    category: 'career',
+    icon: 'chef',
+    goal: 1,
+    perk: { kind: 'foodDiscountPct', amount: 3, label: '-3% food costs' },
+    progress: (s, profile) => (hasHeldJob(s, profile, 'head_chef') ? 1 : 0),
+  },
+  {
+    id: 'degree_holder',
+    title: 'Framed Diploma',
+    description: 'Complete College or Law School.',
+    category: 'career',
+    icon: 'graduation',
+    goal: 1,
+    perk: { kind: 'startCash', amount: 40, label: '+$40 start cash' },
+    progress: (s) => (s?.player.education === 'college' || s?.player.education === 'law' ? 1 : 0),
+  },
+  {
+    id: 'habit_master',
+    title: 'Locked In',
+    description: 'Master any monthly focus habit with a 12-month streak.',
+    category: 'career',
+    icon: 'flame',
+    goal: 1,
+    perk: { kind: 'startStressDelta', amount: -1, label: '-1 start stress' },
+    progress: (s, profile) => Math.max(profile.stats.masteredHabitsTotal ?? 0, countMasteredFocusHabits(s)),
+  },
+  {
+    id: 'full_focus',
+    title: 'All Four Burners',
+    description: 'Fill all 4 monthly focus slots at once.',
+    category: 'career',
+    icon: 'mind',
+    goal: 4,
+    perk: { kind: 'startClout', amount: 1, label: '+1 start clout' },
+    progress: (s) => (s?.player.focus?.slots ?? []).filter(Boolean).length,
+  },
 
   /* ---- SURVIVAL & GRIT ---- */
   {
@@ -307,6 +504,17 @@ export const ACHIEVEMENT_CATALOG: AchievementDefinition[] = [
     category: 'survival',
     icon: 'clock',
     goal: 12,
+    unit: 'm',
+    perk: { kind: 'startFood', amount: 4, label: '+4 start food' },
+    progress: (s) => (s && s.player.hasStarted ? Math.max(0, s.turn - 1) : 0),
+  },
+  {
+    id: 'two_years',
+    title: 'Two Winters Deep',
+    description: 'Survive 24 full turns in a single run.',
+    category: 'survival',
+    icon: 'calendar',
+    goal: 24,
     unit: 'm',
     perk: { kind: 'startFood', amount: 4, label: '+4 start food' },
     progress: (s) => (s && s.player.hasStarted ? Math.max(0, s.turn - 1) : 0),
@@ -332,6 +540,16 @@ export const ACHIEVEMENT_CATALOG: AchievementDefinition[] = [
     progress: (s) => s?.player.ageYears ?? 18,
   },
   {
+    id: 'senior_60',
+    title: 'OG Status',
+    description: 'Reach age 60 and stay standing.',
+    category: 'survival',
+    icon: 'star',
+    goal: 60,
+    perk: { kind: 'startStressDelta', amount: -2, label: '-2 start stress' },
+    progress: (s) => s?.player.ageYears ?? 18,
+  },
+  {
     id: 'iron_mind',
     title: 'Cool Under Pressure',
     description: 'Reach month 6+ with Stress at or below 20.',
@@ -341,6 +559,26 @@ export const ACHIEVEMENT_CATALOG: AchievementDefinition[] = [
     perk: { kind: 'startStressDelta', amount: -2, label: '-2 start stress' },
     progress: (s) =>
       s && s.player.hasStarted && !s.player.dead && s.turn >= 6 && s.player.stress <= 20 ? 1 : 0,
+  },
+  {
+    id: 'gym_rat',
+    title: 'Heavy Iron',
+    description: 'Complete 10 gym workouts or heavy bag sessions.',
+    category: 'survival',
+    icon: 'dumbbell',
+    goal: 10,
+    perk: { kind: 'startHp', amount: 4, label: '+4 start max HP' },
+    progress: (_s, profile) => profile.stats.workoutsCompleted,
+  },
+  {
+    id: 'meal_prepper',
+    title: 'Kitchen Regular',
+    description: 'Eat 15 hot plates, protein shakes, or meal preps.',
+    category: 'survival',
+    icon: 'meal',
+    goal: 15,
+    perk: { kind: 'foodDiscountPct', amount: 4, label: '-4% food costs' },
+    progress: (_s, profile) => profile.stats.mealsEaten,
   },
   {
     id: 'clean_sheets',
@@ -355,6 +593,16 @@ export const ACHIEVEMENT_CATALOG: AchievementDefinition[] = [
       (s && s.player.hasStarted && !s.prison && (s.player.arrests ?? 0) > 0 && s.turn > 1)
         ? 1
         : 0,
+  },
+  {
+    id: 'repeat_offender',
+    title: 'Revolving Door',
+    description: 'Survive 2 separate prison stints across your career.',
+    category: 'survival',
+    icon: 'bars',
+    goal: 2,
+    perk: { kind: 'startHeatDelta', amount: -2, label: '-2 start heat' },
+    progress: (_s, profile) => profile.stats.prisonStints,
   },
 
   /* ---- HUSTLE & BRICK ---- */
@@ -381,6 +629,28 @@ export const ACHIEVEMENT_CATALOG: AchievementDefinition[] = [
     progress: (s, profile) => livePeakCash(s, profile),
   },
   {
+    id: 'fifty_band',
+    title: 'Fifty-Band Heavy',
+    description: 'Reach $50,000 peak cash + bank in one run.',
+    category: 'hustle',
+    icon: 'vault',
+    goal: 50000,
+    unit: '$',
+    perk: { kind: 'propertyDiscountPct', amount: 3, label: '-3% deed prices' },
+    progress: (s, profile) => livePeakCash(s, profile),
+  },
+  {
+    id: 'six_figures',
+    title: 'Six-Figure Brick',
+    description: 'Reach $100,000 peak cash + bank in one run.',
+    category: 'hustle',
+    icon: 'diamond',
+    goal: 100000,
+    unit: '$',
+    perk: { kind: 'startCash', amount: 100, label: '+$100 start cash' },
+    progress: (s, profile) => livePeakCash(s, profile),
+  },
+  {
     id: 'deed_holder',
     title: 'Deed Holder',
     description: 'Sign keys to your first property.',
@@ -402,6 +672,16 @@ export const ACHIEVEMENT_CATALOG: AchievementDefinition[] = [
     progress: (s, profile) => Math.max(profile.stats.maxPropertiesHeld, s?.properties.length ?? 0),
   },
   {
+    id: 'five_deeds',
+    title: 'Monopoly Move',
+    description: 'Own 5 properties at once.',
+    category: 'hustle',
+    icon: 'building',
+    goal: 5,
+    perk: { kind: 'propertyDiscountPct', amount: 3, label: '-3% deed prices' },
+    progress: (s, profile) => Math.max(profile.stats.maxPropertiesHeld, s?.properties.length ?? 0),
+  },
+  {
     id: 'heavy_motion',
     title: 'Chasing Leads',
     description: 'Complete 3 monthly city or border leads.',
@@ -413,6 +693,39 @@ export const ACHIEVEMENT_CATALOG: AchievementDefinition[] = [
       const activeClaimed = (s?.monthlyLeads ?? []).filter((l) => l.claimed).length;
       return Math.max(profile.stats.leadsClaimed, activeClaimed);
     },
+  },
+  {
+    id: 'lead_hunter',
+    title: 'Streets Talk',
+    description: 'Complete 10 monthly city or border leads.',
+    category: 'hustle',
+    icon: 'compass',
+    goal: 10,
+    perk: { kind: 'startClout', amount: 2, label: '+2 start clout' },
+    progress: (s, profile) => {
+      const activeClaimed = (s?.monthlyLeads ?? []).filter((l) => l.claimed).length;
+      return Math.max(profile.stats.leadsClaimed, activeClaimed);
+    },
+  },
+  {
+    id: 'racket_runner',
+    title: 'Envelope Season',
+    description: 'Control 2 protection rackets at once.',
+    category: 'hustle',
+    icon: 'cash',
+    goal: 2,
+    perk: { kind: 'startHeatDelta', amount: -1, label: '-1 start heat' },
+    progress: (s) => (s?.rackets ?? []).length,
+  },
+  {
+    id: 'signed_artist',
+    title: 'Label Deal',
+    description: 'Lock in a city-exclusive label distribution deal.',
+    category: 'hustle',
+    icon: 'music',
+    goal: 1,
+    perk: { kind: 'startClout', amount: 2, label: '+2 start clout' },
+    progress: (s) => (s?.player.labelDealActive ? 1 : 0),
   },
 
   /* ---- STREETS & CREW ---- */
@@ -428,6 +741,16 @@ export const ACHIEVEMENT_CATALOG: AchievementDefinition[] = [
       profile.stats.gangJoinedCount > 0 || (s && s.player.hasStarted && Boolean(s.player.gangId)) ? 1 : 0,
   },
   {
+    id: 'shot_caller',
+    title: 'Shot Caller',
+    description: 'Climb to the top crew rank (Rank 5).',
+    category: 'crew',
+    icon: 'crown',
+    goal: 5,
+    perk: { kind: 'startClout', amount: 3, label: '+3 start clout' },
+    progress: (s) => (s?.player.gangId ? s.player.streetRankIndex : 0),
+  },
+  {
     id: 'day_one_bond',
     title: 'Day One Loyalty',
     description: 'Build 75+ bond with someone in town.',
@@ -438,6 +761,41 @@ export const ACHIEVEMENT_CATALOG: AchievementDefinition[] = [
     progress: (s, profile) => liveHighestBond(s, profile),
   },
   {
+    id: 'ride_or_die',
+    title: 'Ride or Die',
+    description: 'Hit a max 100 bond with someone in town.',
+    category: 'crew',
+    icon: 'heart',
+    goal: 100,
+    perk: { kind: 'startStressDelta', amount: -2, label: '-2 start stress' },
+    progress: (s, profile) => liveHighestBond(s, profile),
+  },
+  {
+    id: 'put_a_ring',
+    title: 'Locked Down',
+    description: 'Tie the knot and get married.',
+    category: 'crew',
+    icon: 'ring',
+    goal: 1,
+    perk: { kind: 'startStressDelta', amount: -1, label: '-1 start stress' },
+    progress: (s, profile) =>
+      (profile.stats.marriagesCount ?? 0) > 0 ||
+      Boolean(s?.npcs.some((n) => n.alive && (n.married || n.partnerStatus === 'married')))
+        ? 1
+        : 0,
+  },
+  {
+    id: 'family_man',
+    title: 'Next Generation',
+    description: 'Welcome a child into your city timeline.',
+    category: 'crew',
+    icon: 'baby',
+    goal: 1,
+    perk: { kind: 'startFood', amount: 4, label: '+4 start food' },
+    progress: (s, profile) =>
+      (profile.stats.kidsHad ?? 0) > 0 || Boolean(s?.npcs.some((n) => n.isChild)) ? 1 : 0,
+  },
+  {
     id: 'rising_name',
     title: 'Word Around Town',
     description: 'Reach 80 Clout.',
@@ -445,6 +803,16 @@ export const ACHIEVEMENT_CATALOG: AchievementDefinition[] = [
     icon: 'megaphone',
     goal: 80,
     perk: { kind: 'startClout', amount: 3, label: '+3 start clout' },
+    progress: (s, profile) => Math.max(profile.stats.maxClout, s?.player.clout ?? 0),
+  },
+  {
+    id: 'heavy_name',
+    title: 'Household Name',
+    description: 'Reach 200 Clout across the city.',
+    category: 'crew',
+    icon: 'star',
+    goal: 200,
+    perk: { kind: 'startClout', amount: 4, label: '+4 start clout' },
     progress: (s, profile) => Math.max(profile.stats.maxClout, s?.player.clout ?? 0),
   },
   {
@@ -475,12 +843,58 @@ export const ACHIEVEMENT_CATALOG: AchievementDefinition[] = [
     },
   },
   {
+    id: 'on_tour',
+    title: 'Working the Road',
+    description: 'Hold a Portable job while visiting another region.',
+    category: 'legacy',
+    icon: 'disc',
+    goal: 1,
+    perk: { kind: 'crossingDiscountPct', amount: 5, label: '-5% crossing fares' },
+    progress: (s) => {
+      if (!s?.settings?.enabledPlugins?.neighbor_region || !s.region) return 0;
+      const job = getActiveJobDef(s);
+      if (!job || (job.workMode ?? 'local') !== 'portable') return 0;
+      const anchor = s.player.jobSectorKey ?? s.region.activeSectorKey;
+      return s.region.activeSectorKey !== anchor ? 1 : 0;
+    },
+  },
+  {
+    id: 'captain',
+    title: 'Own Vessel',
+    description: 'Purchase a boat for sea crossings.',
+    category: 'legacy',
+    icon: 'boat',
+    goal: 1,
+    perk: { kind: 'crossingDiscountPct', amount: 5, label: '-5% crossing fares' },
+    progress: (s) => ((s?.player.boats?.length ?? 0) > 0 ? 1 : 0),
+  },
+  {
     id: 'well_traveled',
     title: 'Regional Mover',
     description: 'Set foot in 3 different map sectors.',
     category: 'legacy',
     icon: 'globe',
     goal: 3,
+    perk: { kind: 'crossingDiscountPct', amount: 5, label: '-5% crossing fares' },
+    progress: (s, profile) => liveVisitedSectorsCount(s, profile),
+  },
+  {
+    id: 'six_sectors',
+    title: 'Coast to Coast',
+    description: 'Set foot in 6 different map sectors.',
+    category: 'legacy',
+    icon: 'globe',
+    goal: 6,
+    perk: { kind: 'crossingDiscountPct', amount: 5, label: '-5% crossing fares' },
+    progress: (s, profile) => liveVisitedSectorsCount(s, profile),
+  },
+  {
+    id: 'all_sectors',
+    title: 'Master of the Map',
+    description: 'Visit all 9 sectors on the regional map.',
+    category: 'legacy',
+    icon: 'crown',
+    goal: 9,
     perk: { kind: 'crossingDiscountPct', amount: 5, label: '-5% crossing fares' },
     progress: (s, profile) => liveVisitedSectorsCount(s, profile),
   },
@@ -503,6 +917,16 @@ export const ACHIEVEMENT_CATALOG: AchievementDefinition[] = [
     icon: 'lineage',
     goal: 3,
     perk: { kind: 'startCash', amount: 75, label: '+$75 start cash' },
+    progress: (s, profile) => Math.max(profile.stats.maxGeneration, s?.player.timelineGen ?? 1),
+  },
+  {
+    id: 'gen_five',
+    title: 'Dynasty Era',
+    description: 'Reach Generation 5 in a single city timeline.',
+    category: 'legacy',
+    icon: 'lineage',
+    goal: 5,
+    perk: { kind: 'startCash', amount: 100, label: '+$100 start cash' },
     progress: (s, profile) => Math.max(profile.stats.maxGeneration, s?.player.timelineGen ?? 1),
   },
 ];
@@ -748,6 +1172,22 @@ export function syncStatsFromStateTransition(
   }
   s.visitedSectorKeys = Array.from(visitedSet);
   s.regionsVisited = Math.max(s.regionsVisited, s.visitedSectorKeys.length);
+
+  const jobsSet = new Set(s.jobsHeldIds ?? []);
+  const activeJob = getActiveJobDef(next);
+  if (activeJob) {
+    jobsSet.add(activeJob.id);
+    s.maxJobTier = Math.max(s.maxJobTier ?? 0, activeJob.tier ?? 1);
+  }
+  s.jobsHeldIds = Array.from(jobsSet);
+  s.maxJobTenure = Math.max(s.maxJobTenure ?? 0, next.player.jobTenureMonths ?? 0);
+  s.masteredHabitsTotal = Math.max(s.masteredHabitsTotal ?? 0, countMasteredFocusHabits(next));
+  if (next.npcs.some((n) => n.alive && (n.married || n.partnerStatus === 'married'))) {
+    s.marriagesCount = Math.max(s.marriagesCount ?? 0, 1);
+  }
+  if (next.npcs.some((n) => n.isChild)) {
+    s.kidsHad = Math.max(s.kidsHad ?? 0, 1);
+  }
 
   return {
     ...profile,

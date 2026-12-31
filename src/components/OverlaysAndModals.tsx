@@ -4,7 +4,7 @@ import { PixelPortrait } from './PixelPortrait';
 import { TypewriterText } from './TypewriterText';
 import { getKarmaPrice } from '../game/engine';
 import { formatDate } from '../game/utils';
-import type { GangId, GameState, MilestoneBanner, RelationshipActionId, StatDelta } from '../game/types';
+import type { FeedCategory, GangId, GameState, MilestoneBanner, Npc, RelationshipActionId, StatDelta } from '../game/types';
 
 const ALERT_TONE_STYLE: Record<MilestoneBanner['tone'], { border: string; accent: string; dot: string; bg: string }> = {
   brick: { border: 'border-[#b23a3a]', accent: 'text-[#e08282]', dot: 'bg-[#d96363]', bg: 'bg-[#1a1113]' },
@@ -43,11 +43,26 @@ export interface ConfirmDefectGangState {
   setRelationLabel?: string;
 }
 
+export interface NpcOutcomePopup {
+  id: string;
+  npcId?: string;
+  speakerName: string;
+  title: string;
+  location: string;
+  body: string;
+  quote?: string;
+  category: FeedCategory;
+  deltas: StatDelta[];
+  /** Optional NPC snapshot if newly created (e.g., intro) */
+  npcSnapshot?: Npc;
+}
+
 interface OverlaysAndModalsProps {
   state: GameState;
   headingFont: string;
   confirmDanger: ConfirmDangerState | null;
   confirmDefectGang: ConfirmDefectGangState | null;
+  npcOutcome?: NpcOutcomePopup | null;
   onResolveTrial: (choice: 'private_lawyer' | 'public_defender' | 'bail' | 'plead_guilty') => void;
   onResolveEventChoice: (choiceId: string) => void;
   onResolveEncounter: (choiceId: string) => void;
@@ -57,6 +72,7 @@ interface OverlaysAndModalsProps {
   onCancelDefectGang: () => void;
   onDismissAlert: () => void;
   onDismissAllAlerts: () => void;
+  onDismissNpcOutcome?: () => void;
 }
 
 export const OverlaysAndModals: React.FC<OverlaysAndModalsProps> = ({
@@ -64,6 +80,7 @@ export const OverlaysAndModals: React.FC<OverlaysAndModalsProps> = ({
   headingFont,
   confirmDanger,
   confirmDefectGang,
+  npcOutcome,
   onResolveTrial,
   onResolveEventChoice,
   onResolveEncounter,
@@ -73,6 +90,7 @@ export const OverlaysAndModals: React.FC<OverlaysAndModalsProps> = ({
   onCancelDefectGang,
   onDismissAlert,
   onDismissAllAlerts,
+  onDismissNpcOutcome,
 }) => {
   const alertQueue = state.pendingAlerts ?? [];
   const activeAlert = alertQueue[0] ?? null;
@@ -87,6 +105,18 @@ export const OverlaysAndModals: React.FC<OverlaysAndModalsProps> = ({
   const showAlertModal = Boolean(
     activeAlert &&
       (state.settings.alertPopupMode ?? 'important') !== 'off' &&
+      !state.player.dead &&
+      !state.pendingTrial &&
+      !state.pendingAmbush &&
+      !state.pendingEncounter &&
+      !showEventModal &&
+      !confirmDanger &&
+      !confirmDefectGang &&
+      !npcOutcome
+  );
+  const showNpcOutcome = Boolean(
+    npcOutcome &&
+      onDismissNpcOutcome &&
       !state.player.dead &&
       !state.pendingTrial &&
       !state.pendingAmbush &&
@@ -510,6 +540,113 @@ export const OverlaysAndModals: React.FC<OverlaysAndModalsProps> = ({
                   {alertQueue.length > 1 ? 'Next' : 'Got It'}
                 </button>
               </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {showNpcOutcome && npcOutcome && onDismissNpcOutcome && (() => {
+        const speaker =
+          npcOutcome.npcSnapshot ??
+          (npcOutcome.npcId ? state.npcs.find((n) => n.id === npcOutcome.npcId) : undefined);
+        const isConflict = npcOutcome.category === 'conflict';
+        const isLaw = npcOutcome.category === 'law';
+        const borderCls = isConflict
+          ? 'border-[#b23a3a]'
+          : isLaw
+            ? 'border-[#4a7ba7]'
+            : 'border-[#c8963e]';
+        const accentCls = isConflict
+          ? 'text-[#e08282]'
+          : isLaw
+            ? 'text-[#6fa2d4]'
+            : 'text-[#d6a754]';
+        const quoteBorderCls = isConflict
+          ? 'border-[#b23a3a]/70'
+          : isLaw
+            ? 'border-[#4a7ba7]/70'
+            : 'border-[#d6a754]/70';
+        return (
+          <div
+            className="safe-modal fixed inset-0 z-[55] flex flex-col overflow-y-auto bg-black/70 backdrop-blur-[2px]"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) onDismissNpcOutcome();
+            }}
+          >
+            <div className={`mx-auto my-auto w-full max-w-sm shrink-0 space-y-3 border ${borderCls} bg-[#111115] p-4 shadow-2xl`}>
+              <div className="flex items-start justify-between gap-2.5">
+                <div className="flex min-w-0 items-center gap-3">
+                  {speaker && (
+                    <div className="shrink-0 border border-[#262632] bg-[#0a0a0c] p-0.5">
+                      <PixelPortrait
+                        skinTone={speaker.skinTone}
+                        gender={speaker.gender}
+                        hairStyle={speaker.hairStyle}
+                        hairColor={speaker.hairColor}
+                        facialHair={speaker.facialHair}
+                        earrings={speaker.earrings}
+                        goldChain={speaker.goldChain}
+                        bandanaColor={speaker.gangId ? state.gangs.find((g) => g.id === speaker.gangId)?.color ?? null : null}
+                        shirtColor={speaker.shirtColor}
+                        outfitStyle={speaker.outfitStyle}
+                        gangAccessory={speaker.gangAccessory}
+                        traits={speaker.traits}
+                        grudge={speaker.grudge}
+                        stress={speaker.stress}
+                        npcMood={speaker.mood}
+                        lowHp={speaker.hp <= 30}
+                        size={52}
+                        seed={speaker.id}
+                      />
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <div className={`text-[10px] font-semibold uppercase tracking-wider ${accentCls}`}>
+                      {npcOutcome.speakerName} · {npcOutcome.location}
+                    </div>
+                    <h3 className={`${headingFont} mt-0.5 text-lg leading-snug text-[#ecebe4]`}>
+                      {npcOutcome.title}
+                    </h3>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={onDismissNpcOutcome}
+                  aria-label="Close"
+                  className="flex h-7 w-7 shrink-0 items-center justify-center border border-[#262632] bg-[#0a0a0c] text-[#9896a3] hover:text-[#ecebe4]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              <p className="text-xs leading-relaxed text-[#d8d4c8]">{npcOutcome.body}</p>
+
+              {npcOutcome.quote && npcOutcome.quote.trim() && (
+                <div className={`border-l-2 ${quoteBorderCls} bg-[#18181f] px-3 py-2 text-[11px] italic text-[#ecebe4]`}>
+                  “{npcOutcome.quote}”
+                </div>
+              )}
+
+              {npcOutcome.deltas.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {npcOutcome.deltas.map((d, idx) => (
+                    <span
+                      key={`${npcOutcome.id}_d_${idx}`}
+                      className={`border px-2 py-0.5 text-[10px] font-semibold tabular-nums ${deltaToneClass(d.tone)}`}
+                    >
+                      {d.label}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={onDismissNpcOutcome}
+                className={`h-10 w-full border ${borderCls} bg-[#18181f] text-xs font-semibold text-[#ecebe4] hover:bg-[#23232e]`}
+              >
+                OK
+              </button>
             </div>
           </div>
         );

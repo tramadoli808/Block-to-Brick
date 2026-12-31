@@ -46,7 +46,8 @@ import { GangCustomizerPanel } from './components/GangCustomizerPanel';
 import { IsoCityCanvas } from './components/IsoCityCanvas';
 import { IsoPrisonCanvas } from './components/IsoPrisonCanvas';
 import { PixelStatIcon, getDynamicStatColors } from './components/PixelStatIcons';
-import { OverlaysAndModals, type ConfirmDefectGangState } from './components/OverlaysAndModals';
+import { InterviewModal } from './components/InterviewModal';
+import { OverlaysAndModals, type ConfirmDefectGangState, type NpcOutcomePopup } from './components/OverlaysAndModals';
 import { PixelPortrait, resolvePortraitTraits } from './components/PixelPortrait';
 import { PrisonConsole } from './components/PrisonConsole';
 import { PWAInstallButton, OfflineIndicator } from './components/PWAControls';
@@ -313,12 +314,25 @@ import {
   signCityLabelDeal,
   washAtFrontProperty,
 } from './game/presenceAndLeads';
+import { setPlayerFocusSlot } from './game/focusSlots';
+import {
+  type InterviewSession,
+  answerInterviewQuestion,
+  getJobCooldownMonths,
+  getJobRegionStatus,
+  getJobTenureBonus,
+  getJobTier,
+  getJobWorkMode,
+  quitCurrentJob,
+  startJobInterview,
+} from './game/interviews';
 import { canUseTurnAction, getTurnActionCount, recordTurnAction } from './game/utils';
 import type {
   BrowStyle,
   CityCrisisKind,
   DrugTierId,
   EducationLevel,
+  FocusHabitId,
   RegionCommodityId,
   RegionCrossingMethod,
   RegionSeaAction,
@@ -492,6 +506,9 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [confirmDanger, setConfirmDanger] = useState<{ npcId: string; action: RelationshipActionId; label: string } | null>(null);
   const [confirmDefectGang, setConfirmDefectGang] = useState<ConfirmDefectGangState | null>(null);
+  const [npcOutcome, setNpcOutcome] = useState<NpcOutcomePopup | null>(null);
+  const [interviewSession, setInterviewSession] = useState<InterviewSession | null>(null);
+  const [jobFilter, setJobFilter] = useState<'all' | 'eligible' | 'locked'>('all');
   const [wager, setWager] = useState<number>(25);
   const [actionCategory, setActionCategory] = useState<'all' | 'pulse' | 'hustles' | 'underworld' | 'crisis'>('all');
   const [studioFormat, setStudioFormat] = useState<MusicReleaseFormat>('single');
@@ -611,6 +628,18 @@ export default function App() {
     const t = window.setTimeout(() => setToast(null), 2400);
     return () => window.clearTimeout(t);
   }, [toast]);
+
+  // Dismiss NPC outcome card on Escape or Enter
+  useEffect(() => {
+    if (!npcOutcome) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' || e.key === 'Enter') {
+        setNpcOutcome(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [npcOutcome]);
 
   // Auto-dismiss milestone banners slowly
   useEffect(() => {
@@ -1304,6 +1333,12 @@ export default function App() {
     playSfx(res.ok ? 'milestone' : 'click', state.settings.muted);
   };
 
+  const handleSetFocusSlot = (slotIndex: number, habitId: FocusHabitId | null) => {
+    setState((prev) => setPlayerFocusSlot(prev, slotIndex, habitId));
+    playSfx(habitId ? 'milestone' : 'click', state.settings.muted);
+    setToast(habitId ? 'Focus slot updated.' : 'Focus slot cleared (streak decays slowly).');
+  };
+
   const handleLaunderCash = (amount: number, atLaundromatTile = false) => {
     const res = launderCash(state, amount, atLaundromatTile);
     setState(res.state);
@@ -1654,6 +1689,41 @@ export default function App() {
     playSfx(res.ok ? 'milestone' : 'click', state.settings.muted);
   };
 
+  const pickNpcActionSfx = (action: RelationshipActionId, category: string): Parameters<typeof playSfx>[0] => {
+    if (category === 'conflict' || action === 'kill' || action === 'beat_up' || action === 'rob' || action === 'tax_npc' || action === 'contract_hit' || action === 'set_up') {
+      return 'hit';
+    }
+    if (action === 'snitch' || action === 'divorce' || category === 'law') return 'gavel';
+    if (action === 'gift' || action === 'wire_cash' || action === 'ask_cash' || action === 'hush_money' || action === 'post_bail') return 'coin';
+    if (action === 'hang_out' || action === 'date' || action === 'make_love' || action === 'propose' || action === 'marry' || action === 'promote' || action === 'recruit' || action === 'job_plug' || action === 'breakout_npc') {
+      return 'milestone';
+    }
+    return 'click';
+  };
+
+  const presentNpcOutcome = (prev: GameState, updated: GameState, action: RelationshipActionId) => {
+    if (updated === prev) return;
+    const entry = updated.feed[0];
+    if (!entry || entry.id === prev.feed[0]?.id) {
+      playSfx('click', updated.settings.muted);
+      return;
+    }
+    playSfx(pickNpcActionSfx(action, entry.category), updated.settings.muted);
+    if ((updated.settings.interactionPopups ?? true) && !updated.player.dead) {
+      setNpcOutcome({
+        id: entry.id,
+        npcId: entry.speakerId,
+        speakerName: entry.speakerName ?? 'Contact',
+        title: entry.title,
+        location: entry.location,
+        body: entry.body,
+        quote: entry.quote,
+        category: entry.category,
+        deltas: entry.deltas ?? [],
+      });
+    }
+  };
+
   const handleNpcActionClick = (npc: Npc, action: RelationshipActionId) => {
     const rule = getRelationshipActionRule(state, npc, action);
     if (!rule.visible || !rule.enabled) {
@@ -1663,8 +1733,22 @@ export default function App() {
     if (action === 'intro' && npc.grudge !== 'beef' && npc.grudge !== 'blood') {
       const res = introduceThroughNpc(state, npc.id, createNpc);
       setState(res.state);
-      setToast(res.msg);
       playSfx(res.ok ? 'milestone' : 'click', state.settings.muted);
+      if (res.ok && res.npc && (res.state.settings.interactionPopups ?? true)) {
+        setNpcOutcome({
+          id: `intro_${res.npc.id}_${Date.now()}`,
+          npcId: res.npc.id,
+          npcSnapshot: res.npc,
+          speakerName: res.npc.name,
+          title: `Met ${res.npc.name}`,
+          location: res.state.city.name,
+          body: res.msg,
+          category: 'social',
+          deltas: [{ label: res.npc.role, tone: 'blue' }, { label: `+${res.npc.bond} bond`, tone: 'pos' }],
+        });
+      } else {
+        setToast(res.msg);
+      }
       return;
     }
     const meta = RELATIONSHIP_ACTIONS.find((a) => a.id === action);
@@ -1675,7 +1759,7 @@ export default function App() {
     }
     const updated = executeRelationshipAction(state, npc.id, action);
     setState(updated);
-    playSfx(action === 'kill' || action === 'beat_up' || action === 'rob' ? 'hit' : 'click', state.settings.muted);
+    presentNpcOutcome(state, updated, action);
   };
 
   const handlePrisonAction = (action: PrisonActionId) => {
@@ -2046,6 +2130,8 @@ export default function App() {
   const backStateRef = useRef({
     confirmDanger,
     confirmDefectGang,
+    interviewSession,
+    npcOutcome,
     tutorialOpen,
     settingsOpen,
     remindersOpen,
@@ -2071,6 +2157,8 @@ export default function App() {
   backStateRef.current = {
     confirmDanger,
     confirmDefectGang,
+    interviewSession,
+    npcOutcome,
     tutorialOpen,
     settingsOpen,
     remindersOpen,
@@ -2115,6 +2203,16 @@ export default function App() {
       }
       if (s.confirmDefectGang) {
         setConfirmDefectGang(null);
+        pushGuard();
+        return;
+      }
+      if (s.interviewSession) {
+        setInterviewSession(null);
+        pushGuard();
+        return;
+      }
+      if (s.npcOutcome) {
+        setNpcOutcome(null);
         pushGuard();
         return;
       }
@@ -6526,44 +6624,152 @@ export default function App() {
                           </div>
                         </section>
 
-                        <section className="border border-[#262632] bg-[#111115] p-4">
-                          <h3 className="flex items-center gap-1.5 text-xs font-semibold text-[#ecebe4]">
-                            <Briefcase className="h-4 w-4 text-[#4fb477]" /> Legit Career Lane
-                          </h3>
-                          <div className="mt-2 grid max-h-60 grid-cols-1 gap-1.5 overflow-y-auto pr-1">
-                            {JOBS.map((j) => {
+                        <section className="border border-[#262632] bg-[#111115] p-4 space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <h3 className="flex items-center gap-1.5 text-xs font-semibold text-[#ecebe4]">
+                              <Briefcase className="h-4 w-4 text-[#4fb477]" /> Legit Career Lane ({JOBS.length})
+                            </h3>
+                            {state.player.jobId && (() => {
+                              const tenureM = state.player.jobTenureMonths ?? 0;
+                              const tenureInfo = getJobTenureBonus(tenureM);
+                              const activeJob = JOBS.find((x) => x.id === state.player.jobId);
+                              const regStatus = getJobRegionStatus(state, activeJob);
+                              return (
+                                <div className="flex flex-wrap items-center gap-2 text-[10px]">
+                                  {regionEnabled && activeJob && (
+                                    regStatus.paused ? (
+                                      <span className="border border-[#d6a754]/60 bg-[#211a0f] px-1.5 py-0.5 font-semibold text-[#e6be72] tabular-nums">
+                                        On Pause · {regStatus.awayMonths}/{regStatus.graceMonths}m · {regStatus.sectorName}
+                                      </span>
+                                    ) : regStatus.mode === 'portable' ? (
+                                      <span className="border border-[#4a90b8]/60 bg-[#101c24] px-1.5 py-0.5 font-semibold text-[#7ec4ea]">
+                                        Portable
+                                      </span>
+                                    ) : regStatus.sectorName ? (
+                                      <span className="border border-[#2e313d] bg-[#141419] px-1.5 py-0.5 text-[#9896a3]">
+                                        Home: {regStatus.sectorName}
+                                      </span>
+                                    ) : null
+                                  )}
+                                  <span className="text-[#4fb477] tabular-nums">
+                                    {tenureM}m tenure{tenureInfo.label ? ` (${tenureInfo.label})` : ''}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setState((prev) => quitCurrentJob(prev));
+                                      setToast('Quit your job.');
+                                      playSfx('click', state.settings.muted);
+                                    }}
+                                    className="border border-[#b23a3a]/60 bg-[#221213] px-2 py-0.5 text-[10px] font-semibold text-[#e08282] hover:border-[#d96363]"
+                                  >
+                                    Quit Job
+                                  </button>
+                                </div>
+                              );
+                            })()}
+                          </div>
+
+                          <div className="grid grid-cols-3 gap-1">
+                            {(['all', 'eligible', 'locked'] as const).map((f) => (
+                              <button
+                                key={f}
+                                type="button"
+                                onClick={() => setJobFilter(f)}
+                                className={`h-7 border text-[10px] font-semibold capitalize ${
+                                  jobFilter === f
+                                    ? 'border-[#d6a754] bg-[#1a160f] text-[#ecebe4]'
+                                    : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
+                                }`}
+                              >
+                                {f}
+                              </button>
+                            ))}
+                          </div>
+
+                          <div className="grid max-h-72 grid-cols-1 gap-1.5 overflow-y-auto pr-1">
+                            {JOBS.filter((j) => {
+                              if (jobFilter === 'all') return true;
+                              const ok = checkJobEligibility(state, j).ok && getJobCooldownMonths(state, j.id) === 0;
+                              return jobFilter === 'eligible' ? ok || state.player.jobId === j.id : !ok && state.player.jobId !== j.id;
+                            }).map((j) => {
                               const active = state.player.jobId === j.id;
                               const check = checkJobEligibility(state, j);
-                              const qualified = check.ok;
+                              const cooldown = getJobCooldownMonths(state, j.id);
+                              const tier = getJobTier(j);
+                              const workMode = getJobWorkMode(j);
+                              const rowRegStatus = active ? getJobRegionStatus(state, j) : null;
+                              const qualified = check.ok && cooldown === 0;
+                              const statusNote = active
+                                ? rowRegStatus?.paused
+                                  ? `On Pause ${rowRegStatus.awayMonths}/${rowRegStatus.graceMonths}m · T${tier}`
+                                  : `Active · T${tier}`
+                                : cooldown > 0
+                                  ? `Retry in ${cooldown}m`
+                                  : qualified
+                                    ? tier === 1
+                                      ? `T1 · Instant hire`
+                                      : `T${tier} · Interview`
+                                    : check.reason;
                               return (
                                 <button
                                   key={j.id}
                                   type="button"
                                   onClick={() => {
                                     if (active) return;
-                                    if (!qualified) return setToast(check.reason ?? 'Not qualified yet.');
-                                    playSfx('milestone', state.settings.muted);
-                                    setState((prev) => ({
-                                      ...prev,
-                                      player: { ...prev.player, jobId: j.id },
-                                      banners: [{ id: uid('bn'), title: 'Hired', detail: `${j.title} (+$${j.pay}/mo)`, tone: 'blue' }, ...prev.banners],
-                                    }));
+                                    if (cooldown > 0) return setToast(`Re-apply in ${cooldown} month${cooldown === 1 ? '' : 's'}.`);
+                                    if (!check.ok) return setToast(check.reason ?? 'Not qualified yet.');
+                                    if (tier === 1) {
+                                      playSfx('milestone', state.settings.muted);
+                                      setState((prev) => ({
+                                        ...prev,
+                                        player: {
+                                          ...prev.player,
+                                          jobId: j.id,
+                                          jobTenureMonths: 0,
+                                          jobSectorKey: getActiveSectorKey(prev),
+                                          jobAwayMonths: 0,
+                                        },
+                                        banners: [{ id: uid('bn'), title: 'Hired', detail: `${j.title} (+$${j.pay}/mo)`, tone: 'blue' }, ...prev.banners],
+                                      }));
+                                      setToast(`Hired as ${j.title}!`);
+                                    } else {
+                                      playSfx('click', state.settings.muted);
+                                      setInterviewSession(startJobInterview(state, j));
+                                    }
                                   }}
                                   className={`flex items-center justify-between gap-2 border px-2.5 py-2 text-left text-[11px] ${
                                     active
-                                      ? 'border-[#4fb477] bg-[#132118] text-[#ecebe4]'
+                                      ? rowRegStatus?.paused
+                                        ? 'border-[#d6a754]/70 bg-[#1c170f] text-[#ecebe4]'
+                                        : 'border-[#4fb477] bg-[#132118] text-[#ecebe4]'
                                       : qualified
-                                        ? 'border-[#262632] bg-[#0a0a0c] text-[#d8d4c8] hover:border-[#d8d4c8]'
+                                        ? 'border-[#262632] bg-[#0a0a0c] text-[#d8d4c8] hover:border-[#d6a754]'
                                         : 'border-[#262632] bg-[#0a0a0c] text-[#6c6a76]'
                                   }`}
                                 >
-                                  <span className="min-w-0 truncate">
-                                    {j.title}{' '}
-                                    <span className="text-[10px] text-[#6c6a76]">
-                                      · {qualified ? `clout ${j.cloutReq}` : check.reason}
+                                  <span className="min-w-0">
+                                    <span className="flex items-center gap-1.5 truncate font-medium">
+                                      <span className="truncate">{j.title}</span>
+                                      {regionEnabled && (
+                                        <span
+                                          className={`shrink-0 px-1 py-px text-[9px] font-semibold uppercase tracking-wide ${
+                                            workMode === 'portable'
+                                              ? 'border border-[#4a90b8]/50 bg-[#101c24] text-[#7ec4ea]'
+                                              : 'border border-[#2e313d] bg-[#15151b] text-[#8d8b98]'
+                                          }`}
+                                        >
+                                          {workMode === 'portable' ? 'Portable' : 'Local'}
+                                        </span>
+                                      )}
+                                    </span>
+                                    <span className={`block truncate text-[10px] ${active && rowRegStatus?.paused ? 'text-[#e6be72]' : cooldown > 0 ? 'text-[#e08282]' : qualified && tier > 1 ? 'text-[#d6a754]' : 'text-[#6c6a76]'}`}>
+                                      {statusNote} · {j.vibe}
                                     </span>
                                   </span>
-                                  <span className="shrink-0 text-[#4fb477] tabular-nums">+${j.pay}/mo</span>
+                                  <span className={`shrink-0 tabular-nums ${active && rowRegStatus?.paused ? 'text-[#e6be72]' : 'text-[#4fb477]'}`}>
+                                    {active && rowRegStatus?.paused ? 'PAUSED' : `+$${j.pay}/mo`}
+                                  </span>
                                 </button>
                               );
                             })}
@@ -6609,6 +6815,7 @@ export default function App() {
                         onExpunge={handleExpunge}
                         onQuashWarrant={handleQuashWarrant}
                         onSetHousing={handleSetHousing}
+                        onSetFocusSlot={handleSetFocusSlot}
                       />
                       <section className="border border-[#262632] bg-[#111115] p-3">
                         <div className="mb-2 flex items-center justify-between text-[11px]">
@@ -7631,6 +7838,7 @@ export default function App() {
         headingFont={headingFont}
         confirmDanger={confirmDanger}
         confirmDefectGang={confirmDefectGang}
+        npcOutcome={npcOutcome}
         onResolveTrial={(choice) => {
           setState((prev) => resolveCourtTrial(prev, choice));
           playSfx(choice === 'bail' ? 'coin' : choice === 'plead_guilty' ? 'prison' : 'gavel', state.settings.muted);
@@ -7640,8 +7848,8 @@ export default function App() {
         onConfirmDanger={(target) => {
           const updated = executeRelationshipAction(state, target.npcId, target.action);
           setState(updated);
-          playSfx('hit', state.settings.muted);
           setConfirmDanger(null);
+          presentNpcOutcome(state, updated, target.action);
         }}
         onCancelDanger={() => setConfirmDanger(null)}
         onConfirmDefectGang={(target) => {
@@ -7667,6 +7875,29 @@ export default function App() {
             ...prev,
             pendingAlerts: [],
           }));
+          playSfx('click', state.settings.muted);
+        }}
+        onDismissNpcOutcome={() => {
+          setNpcOutcome(null);
+          playSfx('click', state.settings.muted);
+        }}
+      />
+
+      <InterviewModal
+        session={interviewSession}
+        state={state}
+        headingFont={headingFont}
+        onAnswer={(optionId) => {
+          if (!interviewSession) return;
+          const res = answerInterviewQuestion(state, interviewSession, optionId);
+          setState(res.state);
+          setInterviewSession(res.session);
+          if (res.session.outcome === 'hired') playSfx('milestone', state.settings.muted);
+          else if (res.session.outcome === 'rejected') playSfx('hit', state.settings.muted);
+          else playSfx('click', state.settings.muted);
+        }}
+        onClose={() => {
+          setInterviewSession(null);
           playSfx('click', state.settings.muted);
         }}
       />

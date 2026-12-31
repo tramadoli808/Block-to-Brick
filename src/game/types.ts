@@ -219,6 +219,35 @@ export type RelationshipActionId =
 
 export type EducationLevel = 'none' | 'ged' | 'trade' | 'college' | 'law';
 export type SkillKey = 'tech' | 'business' | 'music' | 'law' | 'street';
+export type FocusHabitId =
+  | 'street_smarts'
+  | 'tech_grind'
+  | 'business_study'
+  | 'studio_sessions'
+  | 'law_reading'
+  | 'conditioning'
+  | 'mind_rest'
+  | 'side_hustle'
+  | 'networking'
+  | 'heist_prep';
+
+export interface FocusHabitProgress {
+  /** Consecutive active streak months; decays by -1/mo when unslotted. */
+  streak: number;
+  /** Lifetime total months trained in this habit. */
+  totalMonths: number;
+  /** Highest streak ever reached in this habit. */
+  bestStreak: number;
+}
+
+export interface PlayerFocusState {
+  /** Up to 4 unique active habit slots. */
+  slots: Array<FocusHabitId | null>;
+  /** Persistent streak & lifetime counters per habit. */
+  progress: Partial<Record<FocusHabitId, FocusHabitProgress>>;
+  /** Total habit-months completed across all habits (for legacy stats). */
+  totalGrindMonths: number;
+}
 export type HealthConditionId =
   | 'cold'
   | 'flu'
@@ -975,6 +1004,10 @@ export interface AlertPopupItem {
   bundledItems?: AlertPopupBundleRow[];
 }
 
+export type JobTier = 1 | 2 | 3 | 4;
+export type JobWorkMode = 'local' | 'portable';
+export type InterviewFamily = 'general' | 'trade' | 'tech' | 'business' | 'music' | 'law' | 'combat' | 'kitchen';
+
 export interface JobDef {
   id: string;
   title: string;
@@ -988,6 +1021,9 @@ export interface JobDef {
   reqEdu?: EducationLevel;
   reqSkill?: { key: SkillKey; min: number };
   cleanRecord?: boolean;
+  tier?: JobTier;
+  interviewFamily?: InterviewFamily;
+  workMode?: JobWorkMode;
 }
 
 export interface PlayerState {
@@ -1088,6 +1124,16 @@ export interface PlayerState {
   /** City-exclusive label distribution deal paying monthly royalties. */
   labelDealActive?: boolean;
   labelDealAdvanceTurn?: number;
+  /** Up to 4 automatic monthly focus / grind slots (working-memory cap). */
+  focus?: PlayerFocusState;
+  /** Per-job turn number when the player can re-apply after failing an interview. */
+  jobInterviews?: Record<string, number>;
+  /** Consecutive months worked at the current job (drives automatic tenure raises). */
+  jobTenureMonths?: number;
+  /** Region sector where a local job is anchored (null/undefined lazily binds to active sector). */
+  jobSectorKey?: RegionSectorKey | null;
+  /** Consecutive months spent outside jobSectorKey while holding a local job (3m safe pause). */
+  jobAwayMonths?: number;
 }
 
 export type RadioStationId = 'street' | 'night' | 'county' | 'custom';
@@ -1137,6 +1183,7 @@ export interface GameSettings {
   alertPopupMode?: AlertPopupMode;
   ambientTraffic: AmbientTrafficSetting;
   confirmDangerous: boolean;
+  interactionPopups?: boolean;
   fontStyle: 'pixel_mono' | 'clean_mono';
   uiDensity: 'comfortable' | 'compact';
   colorBlindPatterns: boolean;

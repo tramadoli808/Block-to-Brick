@@ -1,6 +1,14 @@
-import React from 'react';
-import { BookOpen, GraduationCap, Landmark, Receipt, ShieldCheck } from 'lucide-react';
+import React, { useState } from 'react';
+import { BookOpen, Flame, GraduationCap, Landmark, Plus, Receipt, ShieldCheck, Star, X } from 'lucide-react';
 import { EDUCATION_PROGRAMS, SKILL_META } from '../game/data';
+import {
+  FOCUS_HABITS,
+  FOCUS_HABIT_MAP,
+  MAX_FOCUS_SLOTS,
+  ensureFocusState,
+  getFocusLoadLabel,
+  getFocusTier,
+} from '../game/focusSlots';
 import {
   MOTEL_MONTHLY_COST,
   computeMonthlyBills,
@@ -13,7 +21,7 @@ import {
   meetsEducation,
   resolveHousingStatus,
 } from '../game/lifeSim';
-import type { EducationLevel, GameState, SkillKey } from '../game/types';
+import type { EducationLevel, FocusHabitId, GameState, SkillKey } from '../game/types';
 import { canUseTurnAction, getTurnActionCount } from '../game/utils';
 
 interface SelfLifeTabProps {
@@ -24,6 +32,7 @@ interface SelfLifeTabProps {
   onExpunge: () => void;
   onQuashWarrant: () => void;
   onSetHousing?: (mode: 'street' | 'shelter' | 'car' | 'motel' | 'couch_surf', hostNpcId?: string) => void;
+  onSetFocusSlot?: (slotIndex: number, habitId: FocusHabitId | null) => void;
 }
 
 export const SelfLifeTab: React.FC<SelfLifeTabProps> = ({
@@ -34,8 +43,14 @@ export const SelfLifeTab: React.FC<SelfLifeTabProps> = ({
   onExpunge,
   onQuashWarrant,
   onSetHousing,
+  onSetFocusSlot,
 }) => {
+  const [editingSlot, setEditingSlot] = useState<number | null>(null);
   const p = state.player;
+  const focus = ensureFocusState(state);
+  const activeCount = focus.slots.filter(Boolean).length;
+  const hasRestSlot = focus.slots.includes('mind_rest');
+  const loadInfo = getFocusLoadLabel(activeCount, hasRestSlot);
   const bills = computeMonthlyBills(state);
   const housingStatus = resolveHousingStatus(state);
   const housingLabel = getHousingLabel(state);
@@ -60,6 +75,168 @@ export const SelfLifeTab: React.FC<SelfLifeTabProps> = ({
 
   return (
     <div className="space-y-4">
+      {/* 4-Slot Monthly Focus / Grind Routines */}
+      {onSetFocusSlot && (
+        <section className="border border-[#262632] bg-[#111115] p-4 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="flex items-center gap-1.5 text-xs font-semibold text-[#ecebe4]">
+              <Flame className="h-4 w-4 text-[#d6a754]" /> Monthly Focus ({activeCount}/{MAX_FOCUS_SLOTS})
+            </h3>
+            <span
+              className={`text-[10px] font-semibold tabular-nums ${
+                loadInfo.overloaded ? 'text-[#e08282]' : activeCount === MAX_FOCUS_SLOTS ? 'text-[#4fb477]' : 'text-[#9896a3]'
+              }`}
+            >
+              {loadInfo.label}
+              {focus.totalGrindMonths > 0 ? ` · ${focus.totalGrindMonths}m logged` : ''}
+            </span>
+          </div>
+          <p className="text-[10px] text-[#8c8a96]">
+            Runs automatically every month. Streaks hit <span className="text-[#6fa2d4]">1.25× (3m)</span>,{' '}
+            <span className="text-[#4fb477]">1.5× &amp; half cost (6m)</span>, and{' '}
+            <span className="text-[#d6a754]">Mastered perks (12m)</span>. Unslotted habits decay slowly (-1m/mo).
+          </p>
+
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {focus.slots.map((habitId, idx) => {
+              const meta = habitId ? FOCUS_HABIT_MAP[habitId] : null;
+              const prog = habitId ? focus.progress[habitId] : null;
+              const streak = prog?.streak ?? 0;
+              const tier = getFocusTier(streak);
+              const pausedInJail = Boolean(meta && state.prison && !meta.jailCompatible);
+              return (
+                <button
+                  key={`focus_slot_${idx}`}
+                  type="button"
+                  onClick={() => setEditingSlot(editingSlot === idx ? null : idx)}
+                  className={`flex min-h-[60px] flex-col items-start justify-center border p-2.5 text-left transition-colors ${
+                    editingSlot === idx
+                      ? 'border-[#d6a754] bg-[#1a160f]'
+                      : meta
+                        ? 'border-[#262632] bg-[#0a0a0c] hover:border-[#4b4a5e]'
+                        : 'border-dashed border-[#2c2c3a] bg-[#0a0a0c] hover:border-[#d6a754]/70'
+                  }`}
+                >
+                  {meta ? (
+                    <>
+                      <div className="flex w-full items-center justify-between gap-2">
+                        <span className="flex items-center gap-1.5 text-xs font-semibold text-[#ecebe4]">
+                          <span className="h-2 w-2 shrink-0" style={{ backgroundColor: meta.accent }} />
+                          {state.prison ? meta.prisonLabel : meta.label}
+                          {streak >= 12 && <Star className="h-3 w-3 text-[#d6a754]" />}
+                        </span>
+                        <span
+                          className={`text-[10px] font-semibold tabular-nums ${
+                            pausedInJail
+                              ? 'text-[#6fa2d4]'
+                              : tier.id === 'mastered'
+                                ? 'text-[#d6a754]'
+                                : tier.id === 'second_nature'
+                                  ? 'text-[#4fb477]'
+                                  : tier.id === 'locked'
+                                    ? 'text-[#6fa2d4]'
+                                    : 'text-[#9896a3]'
+                          }`}
+                        >
+                          {pausedInJail ? 'Paused (County)' : `${streak}m · ${tier.label}`}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 text-[10px] text-[#9896a3]">
+                        {meta.shortGain} · <span className="text-[#6c6a76]">{meta.shortCost}</span>
+                      </div>
+                    </>
+                  ) : (
+                    <span className="flex items-center gap-1.5 text-[11px] text-[#8c8a96]">
+                      <Plus className="h-3.5 w-3.5" /> Assign Slot {idx + 1}
+                      {idx === 3 && activeCount === 3 && !hasRestSlot && (
+                        <span className="text-[10px] text-[#e08282]">(+5 stress unless Mind &amp; Rest)</span>
+                      )}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {editingSlot !== null && (
+            <div className="space-y-2 border border-[#d6a754]/60 bg-[#0a0a0c] p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-[#ecebe4]">
+                  Choose Habit for Slot {editingSlot + 1}
+                </span>
+                <div className="flex items-center gap-2">
+                  {focus.slots[editingSlot] && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSetFocusSlot(editingSlot, null);
+                        setEditingSlot(null);
+                      }}
+                      className="text-[10px] font-semibold text-[#e08282] hover:underline"
+                    >
+                      Clear Slot
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setEditingSlot(null)}
+                    aria-label="Close habit picker"
+                    className="flex h-6 w-6 items-center justify-center border border-[#262632] text-[#9896a3] hover:text-[#ecebe4]"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                {FOCUS_HABITS.map((h) => {
+                  const prog = focus.progress[h.id];
+                  const streak = prog?.streak ?? 0;
+                  const alreadyInSlot = focus.slots.indexOf(h.id);
+                  const isCurrent = alreadyInSlot === editingSlot;
+                  return (
+                    <button
+                      key={h.id}
+                      type="button"
+                      onClick={() => {
+                        onSetFocusSlot(editingSlot, h.id);
+                        setEditingSlot(null);
+                      }}
+                      className={`flex flex-col items-start border p-2 text-left transition-colors ${
+                        isCurrent
+                          ? 'border-[#d6a754] bg-[#1a160f]'
+                          : 'border-[#262632] bg-[#111115] hover:border-[#4b4a5e]'
+                      }`}
+                    >
+                      <div className="flex w-full items-center justify-between gap-2">
+                        <span className="flex items-center gap-1.5 text-[11px] font-semibold text-[#ecebe4]">
+                          <span className="h-1.5 w-1.5 shrink-0" style={{ backgroundColor: h.accent }} />
+                          {state.prison && h.jailCompatible ? h.prisonLabel : h.label}
+                        </span>
+                        <span className="text-[9px] tabular-nums text-[#9896a3]">
+                          {isCurrent
+                            ? 'Active here'
+                            : alreadyInSlot >= 0
+                              ? `Move from #${alreadyInSlot + 1}`
+                              : streak > 0
+                                ? `${streak}m saved`
+                                : !h.jailCompatible
+                                  ? 'Outside only'
+                                  : 'New'}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 text-[10px] text-[#9896a3]">{h.shortGain}</div>
+                      <div className="text-[9px] text-[#6c6a76]">
+                        {h.shortCost} · <span className="text-[#d6a754]">12m: {h.perkLabel}</span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
       {/* Bills, Housing & Debt */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         <section className="border border-[#262632] bg-[#111115] p-4 space-y-2.5">

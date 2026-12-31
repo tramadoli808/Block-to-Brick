@@ -554,16 +554,40 @@ export const ZONE_LIVING_COST: Record<ZoneType, { rent: number; utils: number; p
 };
 
 export const JOBS: JobDef[] = [
-  { id: 'clerk', title: 'Corner Clerk', pay: 1450, cloutReq: 0, maxHeat: 90, suit: false, glasses: false, tileLandmark: 'corner', vibe: 'Night register shifts' },
-  { id: 'barber', title: 'Apprentice Barber', pay: 1950, cloutReq: 8, maxHeat: 75, suit: false, glasses: false, tileLandmark: 'barber', vibe: 'Steady fades & tips' },
-  { id: 'warehouse', title: 'Warehouse Hand', pay: 2300, cloutReq: 10, maxHeat: 70, suit: false, glasses: false, tileLandmark: 'warehouse', vibe: 'Early forklift runs' },
-  { id: 'mechanic', title: 'Auto Mechanic', pay: 2950, cloutReq: 15, maxHeat: 65, suit: false, glasses: false, tileLandmark: 'autoshop', vibe: 'Wrenches & clean bays', reqEdu: 'trade' },
-  { id: 'driver', title: 'Courier Driver', pay: 3100, cloutReq: 25, maxHeat: 60, suit: false, glasses: false, tileLandmark: 'diner', vibe: 'Routes across four zones' },
-  { id: 'producer', title: 'Studio Producer', pay: 4200, cloutReq: 45, maxHeat: 55, suit: false, glasses: true, tileLandmark: 'studio', vibe: 'Late beats & bookings', reqSkill: { key: 'music', min: 25 } },
-  { id: 'it', title: 'IT / Coding', pay: 5400, cloutReq: 55, maxHeat: 35, suit: true, glasses: true, tileLandmark: 'bank', vibe: 'Remote tickets & clean pay', reqEdu: 'college', reqSkill: { key: 'tech', min: 25 }, cleanRecord: true },
-  { id: 'realtor', title: 'Real Estate Agent', pay: 6800, cloutReq: 80, maxHeat: 30, suit: true, glasses: false, tileLandmark: 'mansion', vibe: 'Suburbs closings', reqEdu: 'college', reqSkill: { key: 'business', min: 25 }, cleanRecord: true },
-  { id: 'lawyer', title: 'Defense Lawyer', pay: 8900, cloutReq: 110, maxHeat: 25, suit: true, glasses: true, tileLandmark: 'courthouse', vibe: 'Downtown court dockets', reqEdu: 'law', cleanRecord: true },
-  { id: 'entrepreneur', title: 'Entrepreneur', pay: 11500, cloutReq: 160, maxHeat: 40, suit: true, glasses: false, tileLandmark: 'bank', vibe: 'Clean holding company', reqSkill: { key: 'business', min: 45 } },
+  // Tier 1 · Entry (instant hire — no interview required)
+  { id: 'dishwasher', title: 'Dishwasher', pay: 1350, cloutReq: 0, maxHeat: 95, suit: false, glasses: false, tileLandmark: 'diner', vibe: 'Hot steam & late closes', tier: 1, interviewFamily: 'kitchen', workMode: 'local' },
+  { id: 'clerk', title: 'Corner Clerk', pay: 1450, cloutReq: 0, maxHeat: 90, suit: false, glasses: false, tileLandmark: 'corner', vibe: 'Night register shifts', tier: 1, interviewFamily: 'general', workMode: 'local' },
+  { id: 'security', title: 'Security Watch', pay: 1650, cloutReq: 5, maxHeat: 80, suit: false, glasses: false, tileLandmark: 'strip_mall', vibe: 'Long lobby rounds', tier: 1, interviewFamily: 'combat', workMode: 'local' },
+  { id: 'barber', title: 'Apprentice Barber', pay: 1950, cloutReq: 8, maxHeat: 75, suit: false, glasses: false, tileLandmark: 'barber', vibe: 'Steady fades & tips', tier: 1, interviewFamily: 'general', workMode: 'local' },
+  { id: 'line_cook', title: 'Line Cook', pay: 2150, cloutReq: 10, maxHeat: 78, suit: false, glasses: false, tileLandmark: 'diner', vibe: 'Flat-top rush & ticket rail', tier: 1, interviewFamily: 'kitchen', workMode: 'local' },
+  { id: 'warehouse', title: 'Warehouse Hand', pay: 2300, cloutReq: 10, maxHeat: 70, suit: false, glasses: false, tileLandmark: 'warehouse', vibe: 'Early forklift runs', tier: 1, interviewFamily: 'trade', workMode: 'local' },
+
+  // Tier 2 · Trade, Kitchen, Ring & Nightlife (2-question interview)
+  { id: 'mechanic', title: 'Auto Mechanic', pay: 2950, cloutReq: 15, maxHeat: 65, suit: false, glasses: false, tileLandmark: 'autoshop', vibe: 'Wrenches & clean bays', reqEdu: 'trade', tier: 2, interviewFamily: 'trade', workMode: 'local' },
+  { id: 'driver', title: 'Courier Driver', pay: 3100, cloutReq: 25, maxHeat: 60, suit: false, glasses: false, tileLandmark: 'transit_hub', vibe: 'Routes across four zones', tier: 2, interviewFamily: 'trade', workMode: 'local' },
+  { id: 'bartender', title: 'Bartender', pay: 3200, cloutReq: 18, maxHeat: 65, suit: false, glasses: false, tileLandmark: 'bar', vibe: 'Late pours & loud tips', tier: 2, interviewFamily: 'general', workMode: 'local' },
+  { id: 'master_barber', title: 'Master Barber', pay: 3350, cloutReq: 22, maxHeat: 65, suit: false, glasses: false, tileLandmark: 'barber', vibe: 'Full chair & regulars', tier: 2, interviewFamily: 'general', workMode: 'local' },
+  { id: 'dj', title: 'Club DJ', pay: 3650, cloutReq: 28, maxHeat: 62, suit: false, glasses: false, tileLandmark: 'bar', vibe: 'Late decks & crowd control', reqSkill: { key: 'music', min: 15 }, tier: 2, interviewFamily: 'music', workMode: 'portable' },
+  { id: 'dock_foreman', title: 'Dock Foreman', pay: 3750, cloutReq: 28, maxHeat: 58, suit: false, glasses: false, tileLandmark: 'dock', vibe: 'Container manifests & grit', tier: 2, interviewFamily: 'trade', workMode: 'local' },
+  { id: 'emt', title: 'EMT / Medic', pay: 3900, cloutReq: 20, maxHeat: 45, suit: false, glasses: false, tileLandmark: 'clinic', vibe: 'Sirens & emergency runs', reqEdu: 'trade', cleanRecord: true, tier: 2, interviewFamily: 'general', workMode: 'local' },
+  { id: 'boxer', title: 'Pro Boxer', pay: 4400, cloutReq: 35, maxHeat: 68, suit: false, glasses: false, tileLandmark: 'gym', vibe: 'Fight purses & sparring camps', reqSkill: { key: 'street', min: 20 }, tier: 2, interviewFamily: 'combat', workMode: 'portable' },
+
+  // Tier 3 · Skilled, Creative & Culinary (2-question interview)
+  { id: 'producer', title: 'Studio Producer', pay: 4200, cloutReq: 45, maxHeat: 55, suit: false, glasses: true, tileLandmark: 'studio', vibe: 'Late beats & bookings', reqSkill: { key: 'music', min: 25 }, tier: 3, interviewFamily: 'music', workMode: 'portable' },
+  { id: 'head_chef', title: 'Head Chef', pay: 4750, cloutReq: 40, maxHeat: 52, suit: false, glasses: false, tileLandmark: 'diner', vibe: 'Runs the pass & menu', reqEdu: 'trade', reqSkill: { key: 'business', min: 18 }, tier: 3, interviewFamily: 'kitchen', workMode: 'local' },
+  { id: 'club_promoter', title: 'Club Promoter', pay: 4600, cloutReq: 50, maxHeat: 52, suit: true, glasses: false, tileLandmark: 'bar', vibe: 'VIP tables & flyers', reqSkill: { key: 'music', min: 20 }, tier: 3, interviewFamily: 'music', workMode: 'portable' },
+  { id: 'paralegal', title: 'Paralegal', pay: 4850, cloutReq: 45, maxHeat: 35, suit: true, glasses: true, tileLandmark: 'courthouse', vibe: 'Case files & motions', reqEdu: 'college', reqSkill: { key: 'law', min: 20 }, cleanRecord: true, tier: 3, interviewFamily: 'law', workMode: 'local' },
+  { id: 'it', title: 'IT / Coding', pay: 5400, cloutReq: 55, maxHeat: 35, suit: true, glasses: true, tileLandmark: 'bank', vibe: 'Remote tickets & clean pay', reqEdu: 'college', reqSkill: { key: 'tech', min: 25 }, cleanRecord: true, tier: 3, interviewFamily: 'tech', workMode: 'portable' },
+  { id: 'accountant', title: 'Accountant', pay: 5900, cloutReq: 60, maxHeat: 30, suit: true, glasses: true, tileLandmark: 'bank', vibe: 'Clean ledgers & audits', reqEdu: 'college', reqSkill: { key: 'business', min: 30 }, cleanRecord: true, tier: 3, interviewFamily: 'business', workMode: 'portable' },
+  { id: 'cyber_analyst', title: 'Cyber Analyst', pay: 6200, cloutReq: 65, maxHeat: 28, suit: true, glasses: true, tileLandmark: 'bank', vibe: 'Incident logs & firewalls', reqEdu: 'college', reqSkill: { key: 'tech', min: 40 }, cleanRecord: true, tier: 3, interviewFamily: 'tech', workMode: 'portable' },
+
+  // Tier 4 · Executive, Civic & Championship (3-question interview)
+  { id: 'realtor', title: 'Real Estate Agent', pay: 6800, cloutReq: 80, maxHeat: 30, suit: true, glasses: false, tileLandmark: 'mansion', vibe: 'Suburbs closings', reqEdu: 'college', reqSkill: { key: 'business', min: 25 }, cleanRecord: true, tier: 4, interviewFamily: 'business', workMode: 'local' },
+  { id: 'city_inspector', title: 'City Inspector', pay: 7600, cloutReq: 85, maxHeat: 25, suit: true, glasses: true, tileLandmark: 'courthouse', vibe: 'Permits & code sign-offs', reqEdu: 'college', reqSkill: { key: 'law', min: 35 }, cleanRecord: true, tier: 4, interviewFamily: 'law', workMode: 'local' },
+  { id: 'music_exec', title: 'Music Executive', pay: 8200, cloutReq: 95, maxHeat: 38, suit: true, glasses: false, tileLandmark: 'studio', vibe: 'Distribution & artist deals', reqSkill: { key: 'music', min: 45 }, tier: 4, interviewFamily: 'music', workMode: 'portable' },
+  { id: 'lawyer', title: 'Defense Lawyer', pay: 8900, cloutReq: 110, maxHeat: 25, suit: true, glasses: true, tileLandmark: 'courthouse', vibe: 'Downtown court dockets', reqEdu: 'law', cleanRecord: true, tier: 4, interviewFamily: 'law', workMode: 'local' },
+  { id: 'hospital_admin', title: 'Hospital Admin', pay: 9400, cloutReq: 120, maxHeat: 25, suit: true, glasses: true, tileLandmark: 'clinic', vibe: 'Budgets & department heads', reqEdu: 'college', reqSkill: { key: 'business', min: 40 }, cleanRecord: true, tier: 4, interviewFamily: 'business', workMode: 'local' },
+  { id: 'entrepreneur', title: 'Entrepreneur', pay: 11500, cloutReq: 160, maxHeat: 40, suit: true, glasses: false, tileLandmark: 'bank', vibe: 'Clean holding company', reqSkill: { key: 'business', min: 45 }, tier: 4, interviewFamily: 'business', workMode: 'portable' },
 ];
 
 export const DEFAULT_GANGS: Array<{

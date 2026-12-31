@@ -2,6 +2,7 @@ import React from 'react';
 import { RotateCcw } from 'lucide-react';
 import { PixelPortrait } from './PixelPortrait';
 import { formatPersonName } from '../game/engine';
+import { getTopMasteredHabit } from '../game/focusSlots';
 import { getEligibleHeirs } from '../game/lineage';
 import type { GameState, Gang } from '../game/types';
 
@@ -76,6 +77,20 @@ export const DeathScreen: React.FC<DeathScreenProps> = ({
             <div className="text-[10px] text-[#9896a3]">Kills</div>
             <div className="font-semibold text-[#d96363]">{state.player.kills}</div>
           </div>
+          {(state.player.focus?.totalGrindMonths ?? 0) > 0 && (() => {
+            const top = getTopMasteredHabit(state);
+            return (
+              <>
+                <div className="col-span-3 border-t border-[#262632] bg-[#0a0a0c] px-2.5 py-2 flex items-center justify-between text-[11px]">
+                  <span className="text-[#9896a3]">Monthly Focus Logged</span>
+                  <span className="font-semibold text-[#d6a754]">
+                    {state.player.focus?.totalGrindMonths ?? 0}m
+                    {top ? ` · Best: ${top.meta.label} (${top.progress.bestStreak}m)` : ''}
+                  </span>
+                </div>
+              </>
+            );
+          })()}
         </div>
 
         {candidates.length > 0 && (

@@ -4,6 +4,7 @@ import { getPoiTile } from './cityGenerator';
 import { JOBS, PRISON_JOBS, STREET_RANKS, WORLD_NEWS_POOL } from './data';
 import { getGangTreatyStatus, rollAutoProgressionEvent } from './worldDrama';
 import { tickWeaponCoolingAndStashes } from './economy';
+import { getJobTenureBonus, getJobWorkMode, JOB_AWAY_GRACE_MONTHS } from './interviews';
 import {
   attachCellmateToPrison,
   buildTrialFromCrimes,
@@ -19,6 +20,8 @@ import type { GamePlugin, GameState, PendingAmbush, PendingEvent, PluginContext,
 
 import {
   ensureRegionState,
+  getActiveSectorKey,
+  getSectorDisplayName,
   isRecordInActiveSector,
   isRegionActive,
   REGION_PLUGIN_ID,
@@ -156,8 +159,20 @@ export const economyPlugin: GamePlugin = {
     if (p.jobId && !jailed) {
       const job = JOBS.find((j) => j.id === p.jobId);
       if (job) {
+        const regionOn = isRegionActive(state);
+        const activeSectorKey = getActiveSectorKey(state);
+        if (regionOn && !p.jobSectorKey) {
+          p.jobSectorKey = activeSectorKey;
+        }
+        const jobSectorKey = p.jobSectorKey ?? activeSectorKey;
+        const jobSectorName = getSectorDisplayName(state, jobSectorKey);
+        const isLocalAway = regionOn && getJobWorkMode(job) === 'local' && activeSectorKey !== jobSectorKey;
+
         if (p.heat > job.maxHeat + 18 || p.wantedFugitive) {
           p.jobId = null;
+          p.jobTenureMonths = 0;
+          p.jobSectorKey = null;
+          p.jobAwayMonths = 0;
           addFeed({
             category: 'law',
             location: job.title,
@@ -166,11 +181,71 @@ export const economyPlugin: GamePlugin = {
             deltas: [{ label: 'fired', tone: 'neg' }],
           });
           addBanner({ title: 'Job Lost', detail: `${job.title} dropped you over heat.`, tone: 'brick' });
+        } else if (isLocalAway) {
+          const away = (p.jobAwayMonths ?? 0) + 1;
+          if (away > JOB_AWAY_GRACE_MONTHS) {
+            p.jobId = null;
+            p.jobTenureMonths = 0;
+            p.jobSectorKey = null;
+            p.jobAwayMonths = 0;
+            addFeed({
+              category: 'life',
+              location: jobSectorName,
+              title: `Replaced at ${job.title}`,
+              body: `${job.title} filled your spot while you were away from ${jobSectorName} for over ${JOB_AWAY_GRACE_MONTHS} months.`,
+              deltas: [{ label: 'job lost', tone: 'neg' }],
+            });
+            addBanner({ title: 'Spot Filled', detail: `${job.title} let you go (${jobSectorName}).`, tone: 'brick' });
+          } else {
+            p.jobAwayMonths = away;
+            const remaining = JOB_AWAY_GRACE_MONTHS - away;
+            addFeed({
+              category: 'life',
+              location: jobSectorName,
+              title: `On Pause: ${job.title}`,
+              body:
+                remaining === 0
+                  ? `Final month of unpaid leave from ${job.title} in ${jobSectorName} (${away}/${JOB_AWAY_GRACE_MONTHS}m). Head back next month to keep your spot.`
+                  : `Unpaid leave from ${job.title} in ${jobSectorName} (${away}/${JOB_AWAY_GRACE_MONTHS}m). Tenure and payroll are frozen until you return.`,
+              deltas: [{ label: `paused ${away}/${JOB_AWAY_GRACE_MONTHS}m`, tone: 'neutral' }],
+            });
+            if (remaining === 0) {
+              addBanner({
+                title: 'Job Warning',
+                detail: `${job.title} holding your spot — 1 month left (${jobSectorName}).`,
+                tone: 'gold',
+              });
+            }
+          }
         } else {
+          if ((p.jobAwayMonths ?? 0) > 0) {
+            const wasAway = p.jobAwayMonths ?? 0;
+            p.jobAwayMonths = 0;
+            addFeed({
+              category: 'life',
+              location: jobSectorName,
+              title: `Back on Shift: ${job.title}`,
+              body: `Clocked back in at ${job.title} in ${jobSectorName} after ${wasAway} month${wasAway === 1 ? '' : 's'} away.`,
+              deltas: [{ label: 'resumed', tone: 'pos' }],
+            });
+          }
+          const prevTenure = p.jobTenureMonths ?? 0;
+          const nextTenure = prevTenure + 1;
+          p.jobTenureMonths = nextTenure;
+          const tenureInfo = getJobTenureBonus(nextTenure);
+          if (nextTenure === 6 || nextTenure === 12 || nextTenure === 24) {
+            addBanner({ title: 'Pay Raise!', detail: `${job.title} · +${tenureInfo.pct}% (${nextTenure}m tenure)`, tone: 'emerald' });
+            addFeed({
+              category: 'money',
+              location: job.title,
+              title: `Tenure Raise at ${job.title}`,
+              body: `Hit ${nextTenure} months on the roster — payroll bumped you to +${tenureInfo.pct}%.`,
+              deltas: [{ label: `+${tenureInfo.pct}% pay`, tone: 'pos' }],
+            });
+          }
           const crisisJobMod = crisis?.kind === 'blackout' ? 0.65 : crisis?.kind === 'armageddon' ? 0.72 : 1;
-          jobPay = Math.round(
-            job.pay * (state.city.activeModifier === 'studio_boom' && job.id === 'producer' ? 1.25 : 1) * crisisJobMod
-          );
+          const boomMod = state.city.activeModifier === 'studio_boom' && (job.id === 'producer' || job.id === 'dj') ? 1.25 : 1;
+          jobPay = Math.round(job.pay * boomMod * crisisJobMod * tenureInfo.mult);
           jobName = job.title;
           p.bank += jobPay;
           p.stress = clamp(p.stress + 4, 0, 100);

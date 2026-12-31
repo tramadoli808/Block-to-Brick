@@ -31,6 +31,12 @@ import {
   hydrateTemplatesToGangs,
   loadCustomPacks,
 } from './customPacks';
+import {
+  applyMonthlyFocusSlots,
+  getFocusHeistBonus,
+  getFocusStudioMult,
+  getFocusTechBonus,
+} from './focusSlots';
 import { ensureGangRoster } from './gangOps';
 import {
   generateProceduralCity,
@@ -398,6 +404,7 @@ export function defaultSettings(): GameSettings {
     alertPopupMode: 'important',
     ambientTraffic: 'normal',
     confirmDangerous: true,
+    interactionPopups: true,
     fontStyle: 'pixel_mono',
     uiDensity: 'comfortable',
     colorBlindPatterns: false,
@@ -1455,7 +1462,7 @@ export function executeLifeActivity(prev: GameState, act: LifeActivityId): GameS
     }
     case 'mixtape': {
       category = 'money';
-      const sales = Math.round((45 + Math.floor(rng() * 90) + (p.skills?.music ?? 0) * 1.4) * studioMod);
+      const sales = Math.round((45 + Math.floor(rng() * 90) + (p.skills?.music ?? 0) * 1.4) * studioMod * getFocusStudioMult(next));
       p.cash += sales;
       p.clout += 9;
       title = 'Sold Mixtape Copies';
@@ -1522,7 +1529,7 @@ export function executeLifeActivity(prev: GameState, act: LifeActivityId): GameS
       p.karma = clamp(k - 10, -100, 100);
       recordPlayerCrime(p, 'burglary');
       if (rng() < 0.46 + wepBonus + streetBonus + techBonus * 0.75) {
-        const haul = 220 + Math.floor(rng() * 280);
+        const haul = Math.round((220 + Math.floor(rng() * 280)) * getFocusHeistBonus(next));
         p.cash += haul;
         p.heat = clamp(p.heat + 22, 0, 100);
         p.clout += 14;
@@ -1542,7 +1549,7 @@ export function executeLifeActivity(prev: GameState, act: LifeActivityId): GameS
       p.karma = clamp(k - 12, -100, 100);
       recordPlayerCrime(p, 'gta');
       if (rng() < 0.4 + (p.hasCar ? 0.1 : 0) + streetBonus + techBonus) {
-        const haul = 340 + Math.floor(rng() * 380);
+        const haul = Math.round((340 + Math.floor(rng() * 380)) * getFocusHeistBonus(next));
         p.cash += haul;
         p.heat = clamp(p.heat + 26, 0, 100);
         p.clout += 16;
@@ -1679,7 +1686,7 @@ export function executeLifeActivity(prev: GameState, act: LifeActivityId): GameS
       recordPlayerCrime(p, 'fraud');
       if (!p.skills) p.skills = defaultSkills();
       if (rng() < 0.56 + techBonus) {
-        const take = 80 + Math.round((p.skills.tech ?? 8) * 2.4 + rng() * 65);
+        const take = Math.round((80 + (p.skills.tech ?? 8) * 2.4 + rng() * 65) * getFocusTechBonus(next));
         p.cash += take;
         p.heat = clamp(p.heat + 12, 0, 100);
         p.skills.tech = clamp((p.skills.tech ?? 8) + 3, 0, 100);
@@ -2561,6 +2568,9 @@ export function advanceTurnState(prev: GameState): GameState {
     }
   }
 
+  if (!next.player.dead) {
+    applyMonthlyFocusSlots(next, rng, addFeed, addBanner);
+  }
   if (next.player.hp <= 0 && !next.player.dead) {
     next.player.dead = true;
     next.player.causeOfDeath = 'Worn down by the streets.';
