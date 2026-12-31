@@ -12,7 +12,6 @@ import {
   Dna,
   Dumbbell,
   Flame,
-  Footprints,
   Gavel,
   Heart,
   Landmark,
@@ -40,16 +39,19 @@ import { AchievementToastStack, type AchievementToastItem } from './components/A
 import { ArmorySubTab, AssetsSubTab } from './components/ArmoryAssetsSubTabs';
 import { CityTabPanel } from './components/CityTabPanel';
 import { BorderCheckpointSheet, RegionCrossingSheet } from './components/RegionOverlay';
+import { FeedTabPanel } from './components/FeedTabPanel';
 import { GangCustomizerPanel } from './components/GangCustomizerPanel';
 import { IsoCityCanvas } from './components/IsoCityCanvas';
 import { PixelStatIcon, getDynamicStatColors } from './components/PixelStatIcons';
 import { OverlaysAndModals, type ConfirmDefectGangState, type NpcOutcomePopup } from './components/OverlaysAndModals';
+import { PeopleTabPanel } from './components/PeopleTabPanel';
 import { PixelPortrait, resolvePortraitTraits } from './components/PixelPortrait';
 import { PWAInstallButton, OfflineIndicator } from './components/PWAControls';
-import { ensureTrackedNpcStats, getNpcStatusSummary, isTrackedNpc } from './game/npcStats';
 import { RadioMiniBar } from './components/RadioMiniBar';
+import { SelfBodyTab } from './components/SelfBodyTab';
 import { SelfGangTab } from './components/SelfGangTab';
 import { SelfLifeTab } from './components/SelfLifeTab';
+import { SelfProfileTab } from './components/SelfProfileTab';
 import type { SettingsModalTab } from './components/SettingsModal';
 import { SplashScreen } from './components/SplashScreen';
 import { SpotlightTutorial } from './components/SpotlightTutorial';
@@ -66,7 +68,6 @@ import { ambientAudio } from './game/ambientAudio';
 import { playSfx } from './game/audio';
 import { DEFAULT_RADIO_SETTINGS, radioEngine } from './game/radioEngine';
 import { applyCustomCityLabelsToState } from './game/cityGenerator';
-import { getNpcParentIds, playerEntityId, resolveEntityName } from './game/lineage';
 import {
   type CustomPacksBundle,
   buildPaletteFromColors,
@@ -92,12 +93,10 @@ import {
   DRUG_TIER_CATALOG,
   HAIR_COLORS,
   hairPoolForGender,
-  HERITAGE_META,
   INITIATION_LABELS,
   JOBS,
   MALE_HAIR_STYLES,
   MUSIC_RELEASE_CATALOG,
-  MUSCLE_META,
   ORIGINS,
   OUTFIT_COLORS,
   OUTFIT_STYLES,
@@ -112,16 +111,11 @@ import {
 import {
   bodyActionState,
   buyAndTakeSteroids,
-  computeBodyFrame,
-  computeStrength,
   createInjury,
   defaultBodyState,
-  frameLabel,
   generateStreetEncounter,
-  getGearRiskLevel,
   getPerceptionBonus,
   introduceThroughNpc,
-  MAX_GYM_SETS_PER_TURN,
   meetPersonAtVenue,
   resolveStreetEncounterState,
   STEROID_SOURCE_SPEC,
@@ -176,9 +170,6 @@ import {
   recordDeath,
   RELATIONSHIP_ACTIONS,
   reloadWeapon,
-  borrowWeaponFromNpc,
-  canShareWeaponWithNpc,
-  retrieveWeaponFromNpc,
   repairVehicle,
   repairWeapon,
   resolveCourtTrial,
@@ -228,7 +219,6 @@ import {
   type GangOpId,
 } from './game/gangOps';
 import {
-  checkJobEligibility,
   enrollProgram,
   expungeRecord,
   getResidentialLeaseQuote,
@@ -295,11 +285,7 @@ import {
   buyDrugWholesale,
   flipDrugStash,
   getDrugWholesalePrice,
-  getRehabCost,
-  getSpiralLabel,
-  getTotalStashUnits,
   recordMusicRelease,
-  resolveNpcSpiralAction,
   runStreetCypher,
   useFromDrugStash,
 } from './game/hoodCulture';
@@ -320,12 +306,6 @@ import { setPlayerFocusSlot } from './game/focusSlots';
 import {
   type InterviewSession,
   answerInterviewQuestion,
-  getJobCooldownMonths,
-  getJobRegionStatus,
-  getJobTenureBonus,
-  getJobTier,
-  getJobWorkMode,
-  quitCurrentJob,
   startJobInterview,
 } from './game/interviews';
 import { canUseTurnAction, getTurnActionCount, recordTurnAction } from './game/utils';
@@ -354,12 +334,12 @@ import type {
   HealthConditionId,
   HeritageMixEntry,
   IrisToneId,
+  JobDef,
   MonthlyLead,
   MouthExpression,
   MusicReleaseFormat,
   MuscleGroup,
   Npc,
-  NpcGroup,
   OriginType,
   OutfitStyle,
   PendingAmbush,
@@ -371,24 +351,10 @@ import type {
   Tile,
 } from './game/types';
 
-function deltaClass(tone: StatDelta['tone']): string {
-  switch (tone) {
-    case 'pos':
-      return 'text-[#4fb477]';
-    case 'neg':
-    case 'heat':
-      return 'text-[#d96363]';
-    case 'purple':
-      return 'text-[#a385e0]';
-    case 'gold':
-      return 'text-[#d6a754]';
-    case 'blue':
-      return 'text-[#6fa2d4]';
-    case 'bone':
-      return 'text-[#d8d4c8]';
-    default:
-      return 'text-[#9896a3]';
-  }
+function useStableCallback<Args extends unknown[], R>(fn: (...args: Args) => R): (...args: Args) => R {
+  const fnRef = useRef(fn);
+  fnRef.current = fn;
+  return useCallback((...args: Args) => fnRef.current(...args), []);
 }
 
 const Meter: React.FC<{
@@ -489,12 +455,6 @@ export default function App() {
   const [mobileTileExpanded, setMobileTileExpanded] = useState(false);
   const [mobileLandmarksOpen, setMobileLandmarksOpen] = useState(false);
   const [selectedNpcId, setSelectedNpcId] = useState<string | null>(null);
-  const [feedFilter, setFeedFilter] = useState<'all' | FeedCategory>('all');
-  const [feedScope, setFeedScope] = useState<'all' | 'city'>('all');
-  const [peopleFilter, setPeopleFilter] = useState<'all' | NpcGroup | 'prison'>('all');
-  const [peopleCloseness, setPeopleCloseness] = useState<'all' | 'close' | 'not_close'>('all');
-  const [peopleLocationFilter, setPeopleLocationFilter] = useState<'all' | 'here'>('all');
-  const [dossierMoveDest, setDossierMoveDest] = useState<RegionSectorKey>('E');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsModalTab>('general');
   const [remindersOpen, setRemindersOpen] = useState(false);
@@ -510,7 +470,6 @@ export default function App() {
   const [confirmDefectGang, setConfirmDefectGang] = useState<ConfirmDefectGangState | null>(null);
   const [npcOutcome, setNpcOutcome] = useState<NpcOutcomePopup | null>(null);
   const [interviewSession, setInterviewSession] = useState<InterviewSession | null>(null);
-  const [jobFilter, setJobFilter] = useState<'all' | 'eligible' | 'locked'>('all');
   const [wager, setWager] = useState<number>(25);
   const [actionCategory, setActionCategory] = useState<'all' | 'pulse' | 'hustles' | 'underworld' | 'crisis'>('all');
   const [studioFormat, setStudioFormat] = useState<MusicReleaseFormat>('single');
@@ -722,10 +681,6 @@ export default function App() {
   const selectedTile = useMemo(
     () => state.tiles.find((t) => t.id === selectedTileId) ?? null,
     [state.tiles, selectedTileId]
-  );
-  const selectedNpc = useMemo(
-    () => state.npcs.find((n) => n.id === selectedNpcId) ?? null,
-    [state.npcs, selectedNpcId]
   );
   const playerGang = useMemo(
     () => (state.player.gangId ? state.gangs.find((g) => g.id === state.player.gangId) ?? null : null),
@@ -2177,6 +2132,14 @@ export default function App() {
     setSelectedRegionKey(key);
     playSfx('click', stateRef.current.settings.muted);
   }, []);
+  const handleOpenRagFromFeed = useCallback(() => {
+    setRagOpen(true);
+    setRagSeenTurn(stateRef.current.turn);
+  }, []);
+  const handleOpenGangHq = useCallback(() => setSelfSubTab('gang'), []);
+  const handleStartJobInterview = useCallback((job: JobDef) => {
+    setInterviewSession(startJobInterview(stateRef.current, job));
+  }, []);
 
   const togglePlugin = (pluginId: string) => {
     setState((prev) => {
@@ -2559,6 +2522,28 @@ export default function App() {
       setSplashClosing(false);
     }, 180);
   };
+
+  const stablePlotLead = useStableCallback(handlePlotLead);
+  const stableResolveEventChoice = useStableCallback(resolveEventChoice);
+  const stableMeetAtTile = useStableCallback(handleMeetAtTile);
+  const stableTriggerEncounter = useStableCallback(handleTriggerEncounter);
+  const stableAttemptJoinGang = useStableCallback(handleAttemptJoinGang);
+  const stableOpenRegionSector = useStableCallback(handleOpenRegionSector);
+  const stableNpcActionClick = useStableCallback(handleNpcActionClick);
+  const stableMoveNpcToSector = useStableCallback(handleMoveNpcToSector);
+  const stableDnaTest = useStableCallback(handleDnaTest);
+  const stableBankTransfer = useStableCallback(handleBankTransfer);
+  const stableBodyAction = useStableCallback(handleBodyAction);
+  const stableLifeActivity = useStableCallback(handleLifeActivity);
+  const stableBarberCut = useStableCallback(handleBarberCut);
+  const stableDyeHair = useStableCallback(handleDyeHair);
+  const stableSetOutfit = useStableCallback(handleSetOutfit);
+  const stableSetShirtColor = useStableCallback(handleSetShirtColor);
+  const stableSetGangAccessory = useStableCallback(handleSetGangAccessory);
+  const stableToggleTattoo = useStableCallback(handleToggleTattoo);
+  const stableTrainMuscle = useStableCallback(handleTrainMuscle);
+  const stableSteroidDeal = useStableCallback(handleSteroidDeal);
+  const stableTreatCondition = useStableCallback(handleTreatCondition);
 
   /* ---------------- SPLASH SCREEN ---------------- */
 
@@ -3410,7 +3395,6 @@ export default function App() {
             setSelectedTileId(nextHome);
             if (homeTile) setFocusRequest({ col: homeTile.col, row: homeTile.row, nonce: Date.now() });
             setSelfSubTab('profile');
-            setFeedFilter('all');
             setShowTerritories(false);
             setActiveTab('map');
             playSfx('milestone', state.settings.muted);
@@ -3424,7 +3408,6 @@ export default function App() {
             setSelectedTileId(nextHome);
             if (homeTile) setFocusRequest({ col: homeTile.col, row: homeTile.row, nonce: Date.now() });
             setSelfSubTab('profile');
-            setFeedFilter('all');
             setActiveTab('map');
             playSfx('turn', state.settings.muted);
           }}
@@ -3434,37 +3417,9 @@ export default function App() {
     );
   }
 
-  /* ---------------- FILTERED LISTS ---------------- */
+  /* ---------------- ACTIVE SECTOR ---------------- */
 
   const activeSectorKey = getActiveSectorKey(state);
-  const filteredFeed = state.feed.filter(
-    (f) =>
-      (feedFilter === 'all' || f.category === feedFilter) &&
-      (!regionEnabled || feedScope === 'all' || !f.sectorKey || f.sectorKey === activeSectorKey)
-  );
-  const visibleNewsWire = regionEnabled
-    ? state.newsWire
-    : state.newsWire.filter((nw) => nw.scope !== 'regional');
-  const isCloseNpc = (n: Npc) =>
-    n.group === 'family' ||
-    n.group === 'partner' ||
-    n.group === 'crew' ||
-    Boolean(n.isChild) ||
-    Boolean(n.married) ||
-    Boolean(n.engaged) ||
-    n.role === 'Ex-Cellmate' ||
-    n.role === 'Ex-Inmate' ||
-    n.role === 'Cellmate' ||
-    (n.alive && n.bond >= 25);
-
-  const filteredNpcs = state.npcs.filter((n) => {
-    if (regionEnabled && peopleLocationFilter === 'here' && !isNpcInActiveSector(state, n)) return false;
-    if (peopleFilter === 'prison') return n.alive && n.inPrison;
-    if (peopleFilter !== 'all' && n.group !== peopleFilter) return false;
-    return true;
-  });
-  const closeNpcs = filteredNpcs.filter(isCloseNpc);
-  const notCloseNpcs = filteredNpcs.filter((n) => !isCloseNpc(n));
 
   const renderTileInspector = (floating: boolean) => {
     if (!selectedTile) return null;
@@ -5025,257 +4980,16 @@ export default function App() {
       <main className="relative min-h-0 flex-1 overflow-hidden">
         {/* ---------------- TAB: FEED / WORLD NEWS ---------------- */}
         {activeTab === 'feed' && (
-          <div className="touch-scroll h-full overflow-y-auto px-3 pt-3.5 pb-8 sm:px-5 sm:py-4">
-            <div className="mx-auto flex w-full max-w-4xl flex-col gap-4">
-              {/* Active Modifier Strip */}
-              {state.city.activeModifierLabel && (
-                <div className="flex items-center justify-between gap-2 border border-[#4a7ba7]/60 bg-[#121922] px-3 py-2 text-[11px]">
-                  <span className="flex items-center gap-1.5 text-[#ecebe4] truncate">
-                    <Newspaper className="h-3.5 w-3.5 shrink-0 text-[#6fa2d4]" />
-                    <span className="truncate">{state.city.activeModifierLabel}</span>
-                  </span>
-                  <span className="shrink-0 text-[10px] text-[#6fa2d4] tabular-nums">APY {state.city.bankApyPct}%/mo</span>
-                </div>
-              )}
-
-              {/* This Month's Leads */}
-              {!state.prison && (state.monthlyLeads ?? []).some((l) => !l.claimed) && (
-                <section className="border border-[#c8963e]/60 bg-[#16130f] p-2.5">
-                  <div className="mb-1.5 flex items-center justify-between text-[10px]">
-                    <span className="font-semibold tracking-wider text-[#d6a754] uppercase">
-                      ◆ This Month&apos;s Leads
-                    </span>
-                    <span className="text-[#9896a3] tabular-nums">
-                      {(state.monthlyLeads ?? []).filter((l) => !l.claimed).length} active
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
-                    {(state.monthlyLeads ?? [])
-                      .filter((l) => !l.claimed)
-                      .map((ld) => (
-                        <div
-                          key={ld.id}
-                          className="flex flex-col justify-between gap-1.5 border border-[#262632] bg-[#0a0a0c] p-2"
-                        >
-                          <div className="min-w-0">
-                            <div className="truncate text-[11px] font-semibold text-[#ecebe4]">{ld.title}</div>
-                            <div className="mt-0.5 line-clamp-2 text-[10px] leading-snug text-[#9896a3]">
-                              {ld.subtext}
-                            </div>
-                          </div>
-                          <div className="flex items-center justify-between gap-1.5 pt-0.5">
-                            <span className="text-[10px] font-medium text-[#d6a754] tabular-nums">{ld.rewardHint}</span>
-                            <button
-                              type="button"
-                              onClick={() => handlePlotLead(ld)}
-                              className="border border-[#c8963e] bg-[#211a10] px-2 py-0.5 text-[10px] font-semibold text-[#ecebe4] hover:border-[#ecebe4]"
-                            >
-                              Plot
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                  </div>
-                </section>
-              )}
-
-              {/* 2-way Segmented Sub-Tab */}
-              <div className="grid grid-cols-2 border border-[#262632] bg-[#0a0a0c]">
-                <button
-                  type="button"
-                  onClick={() => setFeedSubTab('life')}
-                  className={`h-9 text-xs font-medium ${feedSubTab === 'life' ? 'bg-[#18181f] text-[#ecebe4]' : 'text-[#9896a3]'}`}
-                >
-                  Life Feed ({state.feed.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setFeedSubTab('news')}
-                  className={`h-9 border-l border-[#262632] text-xs font-medium ${feedSubTab === 'news' ? 'bg-[#18181f] text-[#ecebe4]' : 'text-[#9896a3]'}`}
-                >
-                  World News ({visibleNewsWire.length})
-                </button>
-              </div>
-
-              {feedSubTab === 'life' ? (
-                <>
-                  {state.pendingEvent &&
-                    (!state.prison ||
-                      state.pendingEvent.templateId.startsWith('auto_prison_') ||
-                      state.pendingEvent.templateId.startsWith('auto_pregnancy_')) &&
-                    state.settings.eventPopupMode === 'inline' && (
-                    <section className="border border-[#d8d4c8] bg-[#111115] p-4">
-                      <div className="text-[10px] text-[#c8963e]">{state.pendingEvent.location}</div>
-                      <h2 className="mt-0.5 text-sm font-semibold text-[#ecebe4]">{state.pendingEvent.title}</h2>
-                      <p className="mt-1 text-xs text-[#9896a3]">{state.pendingEvent.body}</p>
-                      <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
-                        {state.pendingEvent.choices.map((c) => (
-                          <button
-                            key={c.id}
-                            type="button"
-                            onClick={() => resolveEventChoice(c.id)}
-                            className="flex min-h-[44px] flex-col items-start justify-center border border-[#262632] bg-[#18181f] px-3 py-1.5 text-left hover:border-[#d8d4c8]"
-                          >
-                            <span className="text-xs font-semibold text-[#ecebe4]">{c.label}</span>
-                            <span className="text-[10px] text-[#9896a3]">{c.preview}</span>
-                          </button>
-                        ))}
-                      </div>
-                    </section>
-                  )}
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#262632] pb-2">
-                    <h2 className="text-xs font-semibold text-[#ecebe4]">
-                      Timeline Feed · <span className="font-normal text-[#9896a3] tabular-nums">{filteredFeed.length} scenes</span>
-                    </h2>
-                    <div className="flex flex-wrap items-center gap-1">
-                      {regionEnabled && (
-                        <>
-                          {(['all', 'city'] as const).map((sc) => (
-                            <button
-                              key={sc}
-                              type="button"
-                              onClick={() => setFeedScope(sc)}
-                              className={`h-7 border px-2 text-[10px] font-semibold ${
-                                feedScope === sc
-                                  ? 'border-[#c8963e] bg-[#211a10] text-[#d6a754]'
-                                  : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
-                              }`}
-                            >
-                              {sc === 'all' ? 'All Cities' : state.city.name}
-                            </button>
-                          ))}
-                          <span className="mx-0.5 text-[#262632]">|</span>
-                        </>
-                      )}
-                      {(['all', 'social', 'money', 'conflict', 'gang', 'law', 'news'] as const).map((cat) => (
-                        <button
-                          key={cat}
-                          type="button"
-                          onClick={() => setFeedFilter(cat)}
-                          className={`h-7 border px-2 text-[10px] capitalize ${feedFilter === cat ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'}`}
-                        >
-                          {cat}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="flex flex-col divide-y divide-[#262632] border border-[#262632] bg-[#111115]">
-                    {filteredFeed.length === 0 ? (
-                      <p className="p-5 text-xs text-[#9896a3]">No matching entries yet. Hit + Next Turn to advance the city.</p>
-                    ) : (
-                      filteredFeed.map((e) => {
-                        const speaker = e.speakerId ? state.npcs.find((n) => n.id === e.speakerId) : undefined;
-                        return (
-                          <article key={e.id} className={compact ? 'p-2.5' : 'p-3.5'}>
-                            <div className="flex items-start gap-3">
-                              {speaker && (
-                                <PixelPortrait
-                                  skinTone={speaker.skinTone}
-                                  gender={speaker.gender}
-                                  hairStyle={speaker.hairStyle}
-                                  hairColor={speaker.hairColor}
-                                  facialHair={speaker.facialHair}
-                                  earrings={speaker.earrings}
-                                  goldChain={speaker.goldChain}
-                                  bandanaColor={speaker.gangId ? state.gangs.find((g) => g.id === speaker.gangId)?.color ?? null : null}
-                                  shirtColor={speaker.shirtColor}
-                                  outfitStyle={speaker.outfitStyle}
-                                  gangAccessory={speaker.gangAccessory}
-                                  scars={speaker.scars}
-                                  traits={speaker.traits}
-                                  grudge={speaker.grudge}
-                                  stress={speaker.stress}
-                                  npcMood={speaker.mood}
-                                  lowHp={speaker.hp <= 30}
-                                  dead={!speaker.alive}
-                                  inPrison={speaker.inPrison}
-                                  size={36}
-                                  seed={speaker.id}
-                                />
-                              )}
-                              <div className="min-w-0 flex-1">
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <span className="text-xs font-semibold text-[#ecebe4]">{e.title}</span>
-                                  <span className="text-[10px] text-[#6c6a76] tabular-nums">
-                                    {formatDate(e.month, e.year)}
-                                    {regionEnabled && e.sectorKey ? ` · ${getSectorDisplayName(state, e.sectorKey)}` : ''} · {e.location}
-                                  </span>
-                                </div>
-                                <p className="mt-1 text-xs leading-relaxed text-[#9896a3]">{e.body}</p>
-                                {e.quote && (
-                                  <p className="mt-1.5 text-xs italic text-[#d8d4c8]">
-                                    “{e.quote}”{e.speakerName ? <span className="not-italic text-[#6c6a76]"> — {e.speakerName}</span> : null}
-                                  </p>
-                                )}
-                                {e.deltas.length > 0 && (
-                                  <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] font-medium tabular-nums">
-                                    {e.deltas.map((d, i) => (
-                                      <span key={`${e.id}_${i}`} className={deltaClass(d.tone)}>
-                                        {d.label}
-                                      </span>
-                                    ))}
-                                  </div>
-                                )}
-                              </div>
-                            </div>
-                          </article>
-                        );
-                      })
-                    )}
-                  </div>
-                </>
-              ) : (
-                <div className="space-y-3">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRagOpen(true);
-                      setRagSeenTurn(state.turn);
-                      playSfx('click', state.settings.muted);
-                    }}
-                    className="flex w-full items-center justify-between border border-[#c8963e]/60 bg-[#1a150e] px-3.5 py-2.5 text-left hover:border-[#d6a754]"
-                  >
-                    <span className="flex items-center gap-2 text-xs font-semibold text-[#d6a754]">
-                      <Newspaper className="h-4 w-4" />
-                      Read Today&apos;s Front Page — The {state.city.name} Rag
-                    </span>
-                    <span className="text-[10px] text-[#9896a3] tabular-nums">
-                      Vol. {Math.max(1, state.timeline_year - 2005)} · #{state.turn + 1}
-                    </span>
-                  </button>
-                  <div className="flex flex-col divide-y divide-[#262632] border border-[#262632] bg-[#111115]">
-                    {visibleNewsWire.map((nw) => (
-                      <article key={nw.id} className="p-3.5">
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
-                          <span
-                            className={
-                              nw.scope === 'local'
-                                ? 'font-semibold text-[#d6a754] uppercase'
-                                : nw.scope === 'regional'
-                                  ? 'font-semibold text-[#4fb477] uppercase'
-                                  : 'font-semibold text-[#6fa2d4] uppercase'
-                            }
-                          >
-                            {nw.scope === 'local'
-                              ? `${state.city.name} Wire`
-                              : nw.scope === 'regional'
-                                ? `Regional Wire${nw.sectorKey ? ` · ${getSectorDisplayName(state, nw.sectorKey)}` : ''}`
-                                : 'World News'}
-                          </span>
-                          <span className="text-[#6c6a76] tabular-nums">{formatDate(nw.month, nw.year)}</span>
-                        </div>
-                        <h3 className="mt-1 text-sm font-semibold text-[#ecebe4]">{nw.headline}</h3>
-                        <p className="mt-1 text-xs leading-relaxed text-[#9896a3]">{nw.detail}</p>
-                        <div className="mt-2 text-[10px] font-medium text-[#4fb477]">Active effect: {nw.effectTag}</div>
-                      </article>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
+          <FeedTabPanel
+            state={state}
+            feedSubTab={feedSubTab}
+            onChangeFeedSubTab={setFeedSubTab}
+            regionEnabled={regionEnabled}
+            compact={compact}
+            onPlotLead={stablePlotLead}
+            onResolveEventChoice={stableResolveEventChoice}
+            onOpenRag={handleOpenRagFromFeed}
+          />
         )}
 
         {/* ---------------- TAB: MAP ---------------- */}
@@ -5575,710 +5289,21 @@ export default function App() {
 
         {/* ---------------- TAB: PEOPLE & SLIDE-UP DOSSIER DRAWER ---------------- */}
         {activeTab === 'people' && (
-          <div className="relative flex h-full flex-col overflow-hidden">
-            <div className="touch-scroll flex-1 overflow-y-auto px-3 pt-3.5 pb-8 sm:px-5 sm:py-4">
-              <div className="mx-auto flex w-full max-w-5xl flex-col gap-4 pb-6">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#262632] pb-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="text-xs font-semibold text-[#ecebe4]">
-                      People · <span className="font-normal text-[#9896a3] tabular-nums">{state.npcs.filter((n) => n.alive).length} alive</span>
-                    </h2>
-                    {!state.prison && (
-                      <>
-                        <button
-                          type="button"
-                          disabled={!canUseTurnAction(state, 'tile:meet', 1)}
-                          onClick={() => handleMeetAtTile(currentTile)}
-                          className="inline-flex h-7 items-center gap-1 border border-[#4fb477]/70 bg-[#132018] px-2 text-[10px] font-medium text-[#4fb477] hover:bg-[#1a2c21] disabled:opacity-40"
-                        >
-                          <UserPlus className="h-3 w-3" /> {canUseTurnAction(state, 'tile:meet', 1) ? 'Meet Local' : 'Meet Local (Done)'}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={!canUseTurnAction(state, 'encounter:walk', 1)}
-                          onClick={handleTriggerEncounter}
-                          className="inline-flex h-7 items-center gap-1 border border-[#c8963e]/70 bg-[#211a10] px-2 text-[10px] font-medium text-[#d6a754] hover:bg-[#2a2114] disabled:opacity-40"
-                        >
-                          <Footprints className="h-3 w-3" /> {canUseTurnAction(state, 'encounter:walk', 1) ? 'Walk Block' : 'Walk Block (Done)'}
-                        </button>
-                      </>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1">
-                    {regionEnabled && (
-                      <>
-                        {(['all', 'here'] as const).map((loc) => (
-                          <button
-                            key={loc}
-                            type="button"
-                            onClick={() => setPeopleLocationFilter(loc)}
-                            className={`h-7 border px-2 text-[10px] font-semibold ${
-                              peopleLocationFilter === loc
-                                ? 'border-[#c8963e] bg-[#211a10] text-[#d6a754]'
-                                : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
-                            }`}
-                          >
-                            {loc === 'all' ? 'All Cities' : state.city.name}
-                          </button>
-                        ))}
-                        <span className="mx-0.5 text-[#262632]">|</span>
-                      </>
-                    )}
-                    {(['all', 'family', 'homie', 'partner', 'crew', 'rival', 'prison'] as const).map((g) => (
-                      <button
-                        key={g}
-                        type="button"
-                        onClick={() => setPeopleFilter(g)}
-                        className={`h-7 border px-2 text-[10px] capitalize ${peopleFilter === g ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'}`}
-                      >
-                        {g === 'prison' ? 'In County' : g}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-1.5 border-b border-[#262632] pb-2">
-                  {([
-                    { id: 'all', label: `All (${filteredNpcs.length})` },
-                    { id: 'close', label: `Close (${closeNpcs.length})` },
-                    { id: 'not_close', label: `Not Close (${notCloseNpcs.length})` },
-                  ] as const).map((tab) => (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => setPeopleCloseness(tab.id)}
-                      className={`h-7 border px-2.5 text-[10px] font-semibold ${
-                        peopleCloseness === tab.id
-                          ? 'border-[#d6a754] bg-[#211a10] text-[#d6a754]'
-                          : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3] hover:text-[#ecebe4]'
-                      }`}
-                    >
-                      {tab.label}
-                    </button>
-                  ))}
-                </div>
-
-                {(() => {
-                  const renderNpcCard = (npc: Npc) => {
-                    const gColor = npc.gangId ? state.gangs.find((g) => g.id === npc.gangId)?.color ?? null : null;
-                    return (
-                      <button
-                        key={npc.id}
-                        type="button"
-                        onClick={() => {
-                          setSelectedNpcId(npc.id);
-                          playSfx('click', state.settings.muted);
-                        }}
-                        className={`flex items-center gap-3 border bg-[#111115] p-3 text-left transition-colors hover:bg-[#18181f] ${
-                          selectedNpcId === npc.id ? 'border-[#d8d4c8]' : 'border-[#262632]'
-                        }`}
-                      >
-                        <PixelPortrait
-                          skinTone={npc.skinTone}
-                          gender={npc.gender}
-                          hairStyle={npc.hairStyle}
-                          hairColor={npc.hairColor}
-                          facialHair={npc.facialHair}
-                          earrings={npc.earrings}
-                          goldChain={npc.goldChain}
-                          bandanaColor={gColor}
-                          shirtColor={npc.shirtColor}
-                          outfitStyle={npc.outfitStyle}
-                          gangAccessory={npc.gangAccessory}
-                          scars={npc.scars}
-                          bruises={npc.bruises}
-                          age={npc.age}
-                          inPrison={npc.inPrison}
-                          suit={npc.suit}
-                          glasses={npc.glasses}
-                          traits={npc.traits}
-                          grudge={npc.grudge}
-                          stress={npc.stress}
-                          npcMood={npc.mood}
-                          lowHp={npc.hp <= 30}
-                          dead={!npc.alive}
-                          size={48}
-                          seed={npc.id}
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center justify-between gap-1">
-                            <span className={`truncate text-xs font-semibold ${npc.alive ? 'text-[#ecebe4]' : 'text-[#6c6a76] line-through'}`}>
-                              {formatPersonName(npc)}
-                            </span>
-                            {npc.grudge !== 'none' && (
-                              <span className={`text-[9px] font-semibold uppercase ${npc.grudge === 'blood' ? 'text-[#d96363]' : 'text-[#c8963e]'}`}>
-                                {npc.grudge}
-                              </span>
-                            )}
-                          </div>
-                          <p className="truncate text-[10px] text-[#9896a3]">
-                            {npc.role} · {npc.inPrison ? `County ${npc.prisonMonths}m` : npc.alive ? `${npc.age}y · ${npc.gender}` : 'Dead'}
-                            {regionEnabled && npc.alive && !npc.inPrison ? (
-                              <span
-                                className={
-                                  npc.travelState?.kind === 'fleeing'
-                                    ? 'text-[#d96363]'
-                                    : isNpcInActiveSector(state, npc)
-                                      ? 'text-[#9896a3]'
-                                      : 'text-[#6fa2d4]'
-                                }
-                              >
-                                {' '}
-                                · {npc.travelState?.kind === 'fleeing' ? 'Fled → ' : 'In '}
-                                {getSectorDisplayName(state, getNpcSectorKey(npc))}
-                                {npc.travelState
-                                  ? ` (${Math.max(1, npc.travelState.returnTurn - state.turn)}m)`
-                                  : ''}
-                              </span>
-                            ) : null}
-                            {(() => {
-                              const myId = playerEntityId(state.player.timelineGen);
-                              const parNames = getNpcParentIds(npc)
-                                .filter((id) => id !== myId)
-                                .map((id) => resolveEntityName(state, id))
-                                .filter((x): x is string => Boolean(x));
-                              return parNames.length > 0 ? ` · of ${parNames[0].split(' ')[0]}` : '';
-                            })()}
-                          </p>
-                          <p className="mt-0.5 text-[10px] tabular-nums">
-                            <span className={npc.bond >= 0 ? 'text-[#4fb477]' : 'text-[#d96363]'}>Bond {npc.bond > 0 ? `+${npc.bond}` : npc.bond}</span>
-                            {npc.romance > 0 && <span className="ml-2 text-[#a385e0]">Rom {npc.romance}</span>}
-                            {npc.affairWithPlayer && <span className="ml-2 text-[#d96363]">Affair</span>}
-                            {npc.cheatedOnPlayer && <span className="ml-2 text-[#e08282]">Cheated</span>}
-                            {(npc.suspicion ?? 0) > 0 && <span className="ml-2 text-[#c8963e]">Susp {npc.suspicion}%</span>}
-                            {npc.spiral && <span className="ml-2 text-[#d96363]">{getSpiralLabel(npc)}</span>}
-                            {!npc.spiral && npc.lastPressedTurn !== undefined && state.turn - npc.lastPressedTurn <= 2 && (
-                              <span className="ml-2 text-[#d96363]">Pressed</span>
-                            )}
-                            {npc.lastLossTurn !== undefined && state.turn - npc.lastLossTurn <= 3 && (
-                              <span className="ml-2 text-[#d96363]">Grieving</span>
-                            )}
-                          </p>
-                          {npc.alive && isTrackedNpc(npc) && (() => {
-                            const nStats = ensureTrackedNpcStats(npc);
-                            const hpCol = nStats.hp < 35 ? '#e04848' : nStats.hp < 65 ? '#c8963e' : '#4fb477';
-                            const moodCol = nStats.mood <= 28 ? '#d96363' : nStats.mood >= 74 ? '#6fa2d4' : '#9896a3';
-                            return (
-                              <div className="mt-1.5 grid grid-cols-3 gap-1.5 text-[9px] tabular-nums">
-                                <div>
-                                  <div className="flex justify-between text-[#7c7a86]">
-                                    <span>HP</span>
-                                    <span style={{ color: hpCol }}>{nStats.hp}</span>
-                                  </div>
-                                  <div className="mt-0.5 h-1 w-full bg-[#0e0e13]">
-                                    <div className="h-full" style={{ width: `${nStats.hp}%`, backgroundColor: hpCol }} />
-                                  </div>
-                                </div>
-                                <div>
-                                  <div className="flex justify-between text-[#7c7a86]">
-                                    <span>STR</span>
-                                    <span className="text-[#f2f2f0]">{nStats.stress}</span>
-                                  </div>
-                                  <div className="mt-0.5 h-1 w-full bg-[#0e0e13]">
-                                    <div className="h-full bg-[#f2f2f0]" style={{ width: `${nStats.stress}%` }} />
-                                  </div>
-                                </div>
-                                <div>
-                                  <div className="flex justify-between text-[#7c7a86]">
-                                    <span>MOOD</span>
-                                    <span style={{ color: moodCol }}>{nStats.mood}</span>
-                                  </div>
-                                  <div className="mt-0.5 h-1 w-full bg-[#0e0e13]">
-                                    <div className="h-full" style={{ width: `${nStats.mood}%`, backgroundColor: moodCol }} />
-                                  </div>
-                                </div>
-                              </div>
-                            );
-                          })()}
-                        </div>
-                      </button>
-                    );
-                  };
-
-                  return (
-                    <div className="space-y-4">
-                      {(peopleCloseness === 'all' || peopleCloseness === 'close') && (
-                        <section className="space-y-2">
-                          <h3 className="text-[11px] font-semibold uppercase tracking-wide text-[#4fb477]">
-                            Close · {closeNpcs.length}
-                          </h3>
-                          {closeNpcs.length === 0 ? (
-                            <p className="text-[11px] text-[#6c6a76]">No close contacts matching this filter.</p>
-                          ) : (
-                            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-                              {closeNpcs.map(renderNpcCard)}
-                            </div>
-                          )}
-                        </section>
-                      )}
-                      {(peopleCloseness === 'all' || peopleCloseness === 'not_close') && (
-                        <section className="space-y-2">
-                          <h3 className="text-[11px] font-semibold uppercase tracking-wide text-[#9896a3]">
-                            Not Close · {notCloseNpcs.length}
-                          </h3>
-                          {notCloseNpcs.length === 0 ? (
-                            <p className="text-[11px] text-[#6c6a76]">No distant contacts or rivals matching this filter.</p>
-                          ) : (
-                            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-                              {notCloseNpcs.map(renderNpcCard)}
-                            </div>
-                          )}
-                        </section>
-                      )}
-                    </div>
-                  );
-                })()}
-              </div>
-            </div>
-
-            {selectedNpc && (() => {
-              const nPr = pronouns(selectedNpc.gender);
-              const nGang = selectedNpc.gangId ? state.gangs.find((g) => g.id === selectedNpc.gangId) : null;
-              return (
-                <div className="z-30 max-h-[65%] overflow-y-auto border-t border-[#d8d4c8] bg-[#111115] p-4 shadow-[0_-12px_40px_rgba(0,0,0,0.65)]">
-                  <div className="mx-auto max-w-5xl">
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="flex items-start gap-3">
-                        <PixelPortrait
-                          skinTone={selectedNpc.skinTone}
-                          gender={selectedNpc.gender}
-                          hairStyle={selectedNpc.hairStyle}
-                          hairColor={selectedNpc.hairColor}
-                          facialHair={selectedNpc.facialHair}
-                          earrings={selectedNpc.earrings}
-                          goldChain={selectedNpc.goldChain}
-                          bandanaColor={nGang?.color ?? null}
-                          shirtColor={selectedNpc.shirtColor}
-                          outfitStyle={selectedNpc.outfitStyle}
-                          gangAccessory={selectedNpc.gangAccessory}
-                          scars={selectedNpc.scars}
-                          bruises={selectedNpc.bruises}
-                          age={selectedNpc.age}
-                          inPrison={selectedNpc.inPrison}
-                          suit={selectedNpc.suit}
-                          glasses={selectedNpc.glasses}
-                          traits={selectedNpc.traits}
-                          grudge={selectedNpc.grudge}
-                          stress={selectedNpc.stress}
-                          npcMood={selectedNpc.mood}
-                          lowHp={selectedNpc.hp <= 30}
-                          dead={!selectedNpc.alive}
-                          size={64}
-                          seed={selectedNpc.id}
-                        />
-                        <div>
-                          <h3 className="text-sm font-semibold text-[#ecebe4]">{formatPersonName(selectedNpc)}</h3>
-                          <p className="text-[11px] text-[#9896a3]">
-                            {selectedNpc.role} · {selectedNpc.gender} ({nPr.subj}/{nPr.obj}) · {selectedNpc.traits.join(', ')} · age {selectedNpc.age}
-                            {regionEnabled && selectedNpc.alive && !selectedNpc.inPrison ? (
-                              <span
-                                className={
-                                  selectedNpc.travelState?.kind === 'fleeing'
-                                    ? 'text-[#d96363]'
-                                    : isNpcInActiveSector(state, selectedNpc)
-                                      ? 'text-[#c4c1b8]'
-                                      : 'text-[#6fa2d4]'
-                                }
-                              >
-                                {' '}
-                                · {selectedNpc.travelState?.kind === 'fleeing' ? 'Fled → ' : 'In '}
-                                {getSectorDisplayName(state, getNpcSectorKey(selectedNpc))}
-                                {selectedNpc.travelState
-                                  ? ` (${Math.max(1, selectedNpc.travelState.returnTurn - state.turn)}m${selectedNpc.travelState.reason ? ` · ${selectedNpc.travelState.reason}` : ''})`
-                                  : ''}
-                              </span>
-                            ) : null}
-                          </p>
-                          {(() => {
-                            const parentNames = getNpcParentIds(selectedNpc)
-                              .map((id) => resolveEntityName(state, id))
-                              .filter((x): x is string => Boolean(x));
-                            const npcKids = state.npcs.filter((x) =>
-                              getNpcParentIds(x).includes(selectedNpc.id)
-                            );
-                            if (parentNames.length === 0 && npcKids.length === 0) return null;
-                            return (
-                              <p className="mt-0.5 text-[10px] text-[#8c8a96]">
-                                {parentNames.length > 0 && `Parents: ${parentNames.join(' & ')}`}
-                                {parentNames.length > 0 && npcKids.length > 0 ? ' · ' : ''}
-                                {npcKids.length > 0 && `Kids: ${npcKids.map((k) => `${k.name.split(' ')[0]} (${k.age}y)`).join(', ')}`}
-                              </p>
-                            );
-                          })()}
-                          <p className="mt-0.5 text-[10px] text-[#6c6a76]">
-                            Grudge: {selectedNpc.grudge} ({selectedNpc.grudgeScore}/100) · HP {selectedNpc.hp}
-                            {selectedNpc.inPrison ? ` · County (${selectedNpc.prisonMonths}m left)` : ''}
-                            {(selectedNpc.suspicion ?? 0) > 0 ? ` · Suspicion ${selectedNpc.suspicion}%` : ''}
-                            {selectedNpc.affairWithPlayer ? ' · Side Affair' : ''}
-                            {selectedNpc.cheatedOnPlayer ? ' · Cheated' : ''}
-                            {selectedNpc.spiral && <span className="text-[#d96363]"> · {getSpiralLabel(selectedNpc)}</span>}
-                            {selectedNpc.lastPressedTurn !== undefined && state.turn - selectedNpc.lastPressedTurn <= 2 && (
-                              <span className="text-[#d96363]"> · Pressed by Opps</span>
-                            )}
-                            {selectedNpc.lastLossTurn !== undefined && state.turn - selectedNpc.lastLossTurn <= 3 && (
-                              <span className="text-[#d96363]"> · Grieving</span>
-                            )}
-                          </p>
-                          {selectedNpc.alive && selectedNpc.age >= 6 && selectedNpc.rumor && (
-                            <p className="mt-1 max-w-md border-l-2 border-[#d6a754]/50 pl-2 text-[10px] italic text-[#b5b3bf]">
-                              Heard: “{selectedNpc.rumor}”
-                            </p>
-                          )}
-                          {selectedNpc.alive && isTrackedNpc(selectedNpc) && (() => {
-                            const sStats = ensureTrackedNpcStats(selectedNpc);
-                            const sSummary = getNpcStatusSummary(selectedNpc, state.turn);
-                            const summaryColor =
-                              sSummary.tone === 'good'
-                                ? '#4fb477'
-                                : sSummary.tone === 'warn'
-                                  ? '#c8963e'
-                                  : sSummary.tone === 'bad'
-                                    ? '#d96363'
-                                    : '#9896a3';
-                            const hpCol = sStats.hp < 35 ? '#e04848' : sStats.hp < 65 ? '#c8963e' : '#4fb477';
-                            const moodCol = sStats.mood <= 28 ? '#d96363' : sStats.mood >= 74 ? '#6fa2d4' : '#9896a3';
-                            return (
-                              <div className="mt-2 space-y-1.5">
-                                <div className="text-[10px]">
-                                  <span className="text-[#6c6a76]">Condition: </span>
-                                  <span className="font-medium" style={{ color: summaryColor }}>{sSummary.label}</span>
-                                </div>
-                                <div className="grid max-w-sm grid-cols-3 gap-2.5 text-[10px] tabular-nums">
-                                  <div>
-                                    <div className="flex justify-between text-[#8c8a96]">
-                                      <span>Health</span>
-                                      <span style={{ color: hpCol }}>{sStats.hp}</span>
-                                    </div>
-                                    <div className="mt-0.5 h-1.5 w-full bg-[#0a0a0c]">
-                                      <div className="h-full" style={{ width: `${sStats.hp}%`, backgroundColor: hpCol }} />
-                                    </div>
-                                  </div>
-                                  <div>
-                                    <div className="flex justify-between text-[#8c8a96]">
-                                      <span>Stress</span>
-                                      <span className="text-[#f2f2f0]">{sStats.stress}</span>
-                                    </div>
-                                    <div className="mt-0.5 h-1.5 w-full bg-[#0a0a0c]">
-                                      <div className="h-full bg-[#f2f2f0]" style={{ width: `${sStats.stress}%` }} />
-                                    </div>
-                                  </div>
-                                  <div>
-                                    <div className="flex justify-between text-[#8c8a96]">
-                                      <span>Mood</span>
-                                      <span style={{ color: moodCol }}>{sStats.mood}</span>
-                                    </div>
-                                    <div className="mt-0.5 h-1.5 w-full bg-[#0a0a0c]">
-                                      <div className="h-full" style={{ width: `${sStats.mood}%`, backgroundColor: moodCol }} />
-                                    </div>
-                                  </div>
-                                </div>
-                              </div>
-                            );
-                          })()}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedNpcId(null)}
-                        aria-label="Close dossier"
-                        className="flex h-8 w-8 items-center justify-center border border-[#262632] bg-[#0a0a0c] text-[#9896a3] hover:text-[#ecebe4]"
-                      >
-                        <X className="h-4 w-4" />
-                      </button>
-                    </div>
-
-                    {nGang && selectedNpc.alive && state.player.gangId !== nGang.id && !state.prison && (() => {
-                      const curG = state.player.gangId ? state.gangs.find((g) => g.id === state.player.gangId) : undefined;
-                      const setRel = curG ? getSetTransferRelation(curG, nGang) : null;
-                      return (
-                        <button
-                          type="button"
-                          onClick={() => handleAttemptJoinGang(nGang.id)}
-                          className="mt-2.5 flex h-9 w-full items-center justify-center gap-2 border text-[11px] font-semibold text-[#ecebe4]"
-                          style={{
-                            borderColor: setRel?.isOnGoodTerms ? '#2e8b57' : nGang.color,
-                            backgroundColor: setRel?.isOnGoodTerms ? '#101c15' : '#16131f',
-                          }}
-                        >
-                          {setRel?.isOnGoodTerms
-                            ? `Transfer to ${nGang.name} (${setRel.relationLabel} · Safe)`
-                            : `Ask to Vouch / Join ${nGang.name} (${INITIATION_LABELS[nGang.initiationType].name})`}
-                        </button>
-                      );
-                    })()}
-
-                    {regionEnabled &&
-                      selectedNpc.alive &&
-                      !selectedNpc.inPrison &&
-                      !state.prison &&
-                      !isNpcInActiveSector(state, selectedNpc) && (
-                        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border border-[#4a7ba7]/50 bg-[#121821] px-2.5 py-1.5 text-[10px] text-[#9ec4e6]">
-                          <span className="min-w-0">
-                            {selectedNpc.travelState?.kind === 'fleeing' ? (
-                              <span className="font-semibold text-[#f0a3a3]">Fled to </span>
-                            ) : (
-                              'Currently in '
-                            )}
-                            {getSectorDisplayName(state, getNpcSectorKey(selectedNpc))}
-                            {selectedNpc.travelState
-                              ? ` (${selectedNpc.travelState.kind} · ${Math.max(1, selectedNpc.travelState.returnTurn - state.turn)}m${selectedNpc.travelState.reason ? ` · ${selectedNpc.travelState.reason}` : ''})`
-                              : ''}{' '}
-                            — remote calls &amp; wires active; curb actions require traveling there.
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => handleOpenRegionSector(getNpcSectorKey(selectedNpc))}
-                            className="shrink-0 border border-[#4a7ba7] bg-[#0e151d] px-2 py-1 text-[10px] font-medium text-[#dcebf9] hover:border-[#ecebe4] whitespace-nowrap"
-                          >
-                            View Sector
-                          </button>
-                        </div>
-                      )}
-
-                    {(state.prison || selectedNpc.inPrison || selectedNpc.age < 18) && (
-                      <div className="mt-2.5 border border-[#262632] bg-[#0a0a0c] px-2.5 py-1.5 text-[10px] text-[#9896a3]">
-                        {state.prison
-                          ? state.prison.solitaryMonths > 0
-                            ? 'Solitary lockdown — letters & status changes only.'
-                            : selectedNpc.inPrison
-                              ? 'In the same pod — talk, romance, fight, or tax commissary in person.'
-                              : 'Locked in County — phone calls, letters, and commissary requests only.'
-                          : selectedNpc.inPrison
-                            ? `${selectedNpc.name} is inside County — visits, mail, books, bail, and breakout options.`
-                            : selectedNpc.age < 6
-                              ? 'Young child — family care actions only.'
-                              : selectedNpc.age < 15
-                                ? 'Minor — limited age-appropriate actions only.'
-                                : 'Street teen (15–17) — gang & iron unlocked; adult romance locked.'}
-                      </div>
-                    )}
-
-                    <div className="mt-3 grid grid-cols-2 gap-1.5 sm:grid-cols-4 lg:grid-cols-6">
-                      {RELATIONSHIP_ACTIONS.map((a) => {
-                        const rule = getRelationshipActionRule(state, selectedNpc, a.id);
-                        if (!rule.visible) return null;
-                        return (
-                          <button
-                            key={a.id}
-                            type="button"
-                            disabled={!selectedNpc.alive || !rule.enabled}
-                            title={rule.reason}
-                            onClick={() => handleNpcActionClick(selectedNpc, a.id)}
-                            className={`h-9 border px-2 text-[10px] font-medium transition-colors whitespace-nowrap disabled:opacity-35 ${
-                              a.group === 'conflict'
-                                ? 'border-[#5a2828] bg-[#211313] text-[#e8b0b0] hover:border-[#b23a3a]'
-                                : a.group === 'romance'
-                                  ? 'border-[#4a376e] bg-[#191424] text-[#d5c6f2] hover:border-[#7c5cbf]'
-                                  : a.group === 'crew'
-                                    ? 'border-[#333344] bg-[#16161d] text-[#d8d4c8] hover:border-[#c8963e]'
-                                    : 'border-[#262632] bg-[#18181f] text-[#ecebe4] hover:border-[#d8d4c8]'
-                            }`}
-                          >
-                            {rule.label ?? a.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {/* Weapon Lending / Borrowing / Retrieval on Contact Profile */}
-                    {selectedNpc.alive && (() => {
-                      const heldFromPlayer = (selectedNpc.heldWeapons ?? []).filter((w) => w.ownerId === 'player');
-                      const hasOwnHeld = (selectedNpc.heldWeapons ?? []).some((w) => w.ownerId === selectedNpc.id);
-                      const alreadyHolding = state.player.weapons.some((w) => w.ownerId === selectedNpc.id);
-                      const knownUnarmed = selectedNpc.hasOwnWeapon === false && !hasOwnHeld;
-                      const shareCheck = canShareWeaponWithNpc(state, selectedNpc.id);
-                      const canAskCd = canUseTurnAction(state, `borrow:npc:${selectedNpc.id}`, 1);
-                      const canBorrow = shareCheck.ok && !alreadyHolding && !knownUnarmed && canAskCd;
-                      const sameSpot =
-                        Boolean(state.prison) === Boolean(selectedNpc.inPrison) &&
-                        isNpcInActiveSector(state, selectedNpc);
-                      if (!shareCheck.ok && heldFromPlayer.length === 0) return null;
-                      return (
-                        <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-[#262632] pt-2">
-                          <span className="text-[9px] uppercase tracking-wider text-[#6c6a76]">Iron:</span>
-                          {shareCheck.ok && (
-                            <button
-                              type="button"
-                              disabled={!canBorrow}
-                              onClick={() => {
-                                const r = borrowWeaponFromNpc(state, selectedNpc.id);
-                                setState(r.state);
-                                setToast(r.msg);
-                                playSfx(r.ok ? 'metal' : 'click', state.settings.muted);
-                              }}
-                              className="h-7 border border-[#4a7ba7]/70 bg-[#141d26] px-2 text-[10px] text-[#6fa2d4] disabled:opacity-40"
-                            >
-                              {alreadyHolding
-                                ? 'Holding Piece'
-                                : knownUnarmed
-                                  ? 'No Piece'
-                                  : canAskCd
-                                    ? 'Borrow Iron'
-                                    : 'Borrowed (Done)'}
-                            </button>
-                          )}
-                          {heldFromPlayer.map((hw) => (
-                            <button
-                              key={hw.id}
-                              type="button"
-                              disabled={!sameSpot}
-                              onClick={() => {
-                                const r = retrieveWeaponFromNpc(state, selectedNpc.id, hw.id);
-                                setState(r.state);
-                                setToast(r.msg);
-                                playSfx(r.ok ? 'metal' : 'click', state.settings.muted);
-                              }}
-                              className="h-7 border border-[#c8963e]/70 bg-[#211a10] px-2 text-[10px] text-[#d6a754] disabled:opacity-40"
-                            >
-                              Pick Up {hw.name}{hw.hot ? ` (${hw.coolMonthsLeft ?? 1}m)` : ' (Clean)'}
-                            </button>
-                          ))}
-                        </div>
-                      );
-                    })()}
-
-                    {/* City Mobility (Trips & Relocations when Neighboring Region is active) */}
-                    {regionEnabled &&
-                      state.region &&
-                      selectedNpc.alive &&
-                      !selectedNpc.inPrison &&
-                      !state.prison &&
-                      selectedNpc.age >= 16 &&
-                      !selectedNpc.isChild &&
-                      (() => {
-                        const npcKey = getNpcSectorKey(selectedNpc);
-                        const landOptions = REGION_SLOTS.map((sl) => state.region!.sectors[sl.key]).filter(
-                          (sec) => sec && !isWaterSector(sec) && sec.key !== npcKey
-                        );
-                        if (landOptions.length === 0) return null;
-                        const effectiveDest = landOptions.some((s) => s.key === dossierMoveDest)
-                          ? dossierMoveDest
-                          : landOptions[0].key;
-                        return (
-                          <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-[#262632] pt-2">
-                            <span className="text-[9px] uppercase tracking-wider text-[#6c6a76]">City Mobility:</span>
-                            <select
-                              value={effectiveDest}
-                              onChange={(e) => setDossierMoveDest(e.target.value as RegionSectorKey)}
-                              aria-label="Destination city"
-                              className="h-7 border border-[#262632] bg-[#0a0a0c] px-2 text-[10px] text-[#ecebe4]"
-                            >
-                              {landOptions.map((sec) => (
-                                <option key={sec.key} value={sec.key}>
-                                  {sec.name} ({sec.key})
-                                </option>
-                              ))}
-                            </select>
-                            <button
-                              type="button"
-                              onClick={() => handleMoveNpcToSector(selectedNpc.id, effectiveDest, false)}
-                              className="h-7 border border-[#4a7ba7]/70 bg-[#141d26] px-2 text-[10px] text-[#6fa2d4] hover:border-[#6fa2d4] whitespace-nowrap"
-                            >
-                              Send Visit (2m)
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleMoveNpcToSector(selectedNpc.id, effectiveDest, true)}
-                              className="h-7 border border-[#c8963e]/70 bg-[#211a10] px-2 text-[10px] text-[#d6a754] hover:border-[#d6a754] whitespace-nowrap"
-                            >
-                              Relocate Permanently
-                            </button>
-                          </div>
-                        );
-                      })()}
-
-                    {/* NPC Spiral Interventions & Post-Attack Clinic Care */}
-                    {selectedNpc.alive && !selectedNpc.inPrison && !state.prison && (selectedNpc.spiral || selectedNpc.hp < 85) && (() => {
-                      const sp = selectedNpc.spiral;
-                      const rehabCost = getRehabCost(state, selectedNpc);
-                      const clinicFee = getKarmaPrice(75, state.player.karma ?? 0, 'clean');
-                      const canTalk = canUseTurnAction(state, `npc:intervene:${selectedNpc.id}`, 1);
-                      const canClinic = canUseTurnAction(state, `npc:clinic:${selectedNpc.id}`, 1);
-                      return (
-                        <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-[#262632] pt-2">
-                          <span className="text-[9px] uppercase tracking-wider text-[#d96363]">Street Aid:</span>
-                          {sp && !sp.inRehab && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const r = resolveNpcSpiralAction(state, selectedNpc.id, 'rehab');
-                                  setState(r.state);
-                                  setToast(r.msg);
-                                  playSfx(r.ok ? 'coin' : 'click', state.settings.muted);
-                                }}
-                                className="h-7 border border-[#4fb477] bg-[#132018] px-2 text-[10px] text-[#4fb477]"
-                              >
-                                {sp.kind === 'debt' ? `Clear Debt ($${rehabCost})` : `Pay Rehab ($${rehabCost})`}
-                              </button>
-                              <button
-                                type="button"
-                                disabled={!canTalk}
-                                onClick={() => {
-                                  const r = resolveNpcSpiralAction(state, selectedNpc.id, 'intervene');
-                                  setState(r.state);
-                                  setToast(r.msg);
-                                  playSfx(r.ok ? 'click' : 'click', state.settings.muted);
-                                }}
-                                className="h-7 border border-[#6fa2d4] bg-[#141d26] px-2 text-[10px] text-[#6fa2d4] disabled:opacity-40"
-                              >
-                                {canTalk ? 'Stage Intervention' : 'Talked (Done)'}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const r = resolveNpcSpiralAction(state, selectedNpc.id, 'enable');
-                                  setState(r.state);
-                                  setToast(r.msg);
-                                  playSfx('click', state.settings.muted);
-                                }}
-                                className="h-7 border border-[#c8963e]/70 bg-[#211a10] px-2 text-[10px] text-[#d6a754]"
-                              >
-                                Enable / Spot ($65)
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const r = resolveNpcSpiralAction(state, selectedNpc.id, 'cut_off');
-                                  setState(r.state);
-                                  setToast(r.msg);
-                                  playSfx('click', state.settings.muted);
-                                }}
-                                className="h-7 border border-[#5a2828] bg-[#1f1313] px-2 text-[10px] text-[#e08282]"
-                              >
-                                Cut Off
-                              </button>
-                            </>
-                          )}
-                          {selectedNpc.hp < 85 && (
-                            <button
-                              type="button"
-                              disabled={!canClinic}
-                              onClick={() => {
-                                const r = resolveNpcSpiralAction(state, selectedNpc.id, 'clinic_care');
-                                setState(r.state);
-                                setToast(r.msg);
-                                playSfx(r.ok ? 'coin' : 'click', state.settings.muted);
-                              }}
-                              className="h-7 border border-[#4a7ba7] bg-[#141d26] px-2 text-[10px] text-[#ecebe4] disabled:opacity-40"
-                            >
-                              {canClinic ? `Cover Clinic ($${clinicFee})` : 'Clinic Covered (Done)'}
-                            </button>
-                          )}
-                        </div>
-                      );
-                    })()}
-
-                    {selectedNpc.history.length > 0 && (
-                      <div className="mt-3 border-t border-[#262632] pt-2 text-[10px] text-[#6c6a76]">
-                        Recent: {selectedNpc.history.slice(0, 2).map((h) => `${h.date} — ${h.note}`).join(' · ')}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              );
-            })()}
-          </div>
+          <PeopleTabPanel
+            state={state}
+            regionEnabled={regionEnabled}
+            selectedNpcId={selectedNpcId}
+            onSelectNpc={setSelectedNpcId}
+            currentTile={currentTile}
+            onMeetAtTile={stableMeetAtTile}
+            onTriggerEncounter={stableTriggerEncounter}
+            onAttemptJoinGang={stableAttemptJoinGang}
+            onOpenRegionSector={stableOpenRegionSector}
+            onNpcActionClick={stableNpcActionClick}
+            onMoveNpcToSector={stableMoveNpcToSector}
+            onSetState={setState}
+            onToast={setToast}
+          />
         )}
 
         {/* ---------------- TAB: SELF (PRISON CONSOLE OR 4 SUB-TABS) ---------------- */}
@@ -6323,575 +5348,28 @@ export default function App() {
 
                   {/* SUB-TAB 1: PROFILE, CREWS & INITIATION, BARBER, CAREERS */}
                   {selfSubTab === 'profile' && (
-                    <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                      <section className="flex flex-col gap-3 border border-[#262632] bg-[#111115] p-4">
-                        <div className="flex items-start gap-4">
-                          <PixelPortrait
-                            skinTone={state.player.skinTone}
-                            gender={state.player.gender}
-                            hairStyle={state.player.hairStyle}
-                            hairColor={state.player.hairColor}
-                            hairDyed={state.player.hairDyed}
-                            tattoo={state.player.tattoo}
-                            facialHair={state.player.facialHair}
-                            earrings={state.player.earrings}
-                            goldChain={state.player.goldChain}
-                            bandanaColor={playerGang?.color ?? null}
-                            shirtColor={state.player.shirtColor}
-                            outfitStyle={state.player.outfitStyle}
-                            gangAccessory={state.player.gangAccessory}
-                            scars={state.player.scars}
-                            bruises={state.player.bruises}
-                            age={state.player.ageYears}
-                            suit={Boolean(playerJob?.suit)}
-                            glasses={state.player.glasses || Boolean(playerJob?.glasses)}
-                            eyeColor={state.player.eyeColor}
-                            eyeExpr={state.player.eyeExpr}
-                            browStyle={state.player.browStyle}
-                            mouthExpr={state.player.mouthExpr}
-                            stress={state.player.stress}
-                            lowHp={state.player.hp <= Math.max(25, state.player.maxHp * 0.3)}
-                            size={92}
-                            seed={state.player.name}
-                          />
-                          <div className="min-w-0 flex-1">
-                            <h2 className="truncate text-lg font-semibold text-[#ecebe4]">{formatPersonName(state.player)}</h2>
-                            <p className="text-xs text-[#9896a3] capitalize">
-                              {state.player.gender} ({pronouns(state.player.gender).subj}/{pronouns(state.player.gender).obj}) · {state.player.origin} · {state.player.ageYears}y {state.player.ageMonths}m
-                            </p>
-                            <p className="mt-1 text-xs text-[#d8d4c8]">{displayRank}</p>
-                            {(() => {
-                              const b = state.player.body ?? defaultBodyState();
-                              const injs = state.player.injuries ?? [];
-                              const str = computeStrength(b, injs);
-                              const frm = frameLabel(computeBodyFrame(b));
-                              const perc = getPerceptionBonus(state.player);
-                              const k = state.player.karma ?? 0;
-                              return (
-                                <>
-                                  <p className="mt-1 text-[10px] text-[#9896a3] tabular-nums">
-                                    STR <span className="text-[#4fb477] font-semibold">{str}</span> ({frm}) · Karma{' '}
-                                    <span className={k >= 10 ? 'text-[#4fb477]' : k <= -10 ? 'text-[#d96363]' : 'text-[#d8d4c8]'}>
-                                      {k > 0 ? `+${k}` : k}
-                                    </span>
-                                    {injs.length > 0 && <span className="text-[#d96363]"> · {injs.length} inj</span>}
-                                  </p>
-                                  <p className="mt-0.5 text-[10px] text-[#6c6a76] tabular-nums">
-                                    Scars {state.player.scars} · Kills {state.player.kills} · Arrests {state.player.arrests}
-                                  </p>
-                                  {perc.reactionHint && (
-                                    <p className="mt-1 text-[10px] italic text-[#c8963e]">{perc.reactionHint}</p>
-                                  )}
-                                </>
-                              );
-                            })()}
-                          </div>
-                        </div>
-
-                        <div className="border-t border-[#262632] pt-3 text-xs">
-                          <div className="flex items-center justify-between">
-                            <span className="font-semibold text-[#d8d4c8]">Heritage / DNA</span>
-                            {!state.player.dnaTestDone && (
-                              <button
-                                type="button"
-                                onClick={handleDnaTest}
-                                className="h-7 border border-[#4a7ba7] bg-[#131e28] px-2 text-[10px] text-[#ecebe4]"
-                              >
-                                Clinic Test ($160)
-                              </button>
-                            )}
-                          </div>
-                          <p className="mt-1 text-[11px] text-[#9896a3]">
-                            {state.player.heritageRevealed
-                              ? state.player.heritage.map((h) => `${HERITAGE_META[h.code].label} ${h.pct}%`).join(' · ')
-                              : 'Hidden / Adopted record — pay for a DNA test at Mercy Clinic to unlock exact roots & possible bio-relatives.'}
-                          </p>
-                        </div>
-
-                        <div className="grid grid-cols-2 gap-1.5 border-t border-[#262632] pt-3 text-[11px]">
-                          {activeCrisisKind === 'solar_emp' && (
-                            <p className="col-span-2 text-[10px] text-[#9b7ce8]">
-                              Solar storm fried bank terminals — digital deposits &amp; withdrawals are offline until the storm passes.
-                            </p>
-                          )}
-                          <button
-                            type="button"
-                            disabled={activeCrisisKind === 'solar_emp'}
-                            onClick={() => handleBankTransfer('deposit', 100)}
-                            className="flex h-9 items-center justify-center gap-1 border border-[#4a7ba7] bg-[#131e28] text-[#ecebe4] disabled:opacity-40"
-                          >
-                            <Landmark className="h-3.5 w-3.5" /> Deposit $100
-                          </button>
-                          <button
-                            type="button"
-                            disabled={activeCrisisKind === 'solar_emp'}
-                            onClick={() => handleBankTransfer('withdraw', 100)}
-                            className="h-9 border border-[#262632] bg-[#18181f] text-[#ecebe4] disabled:opacity-40"
-                          >
-                            Withdraw $100
-                          </button>
-                          <button
-                            type="button"
-                            disabled={!canUseTurnAction(state, 'body:quick_meal', 2) || (state.player.food >= 100 && state.player.hp >= state.player.maxHp)}
-                            onClick={() => handleBodyAction('quick_meal')}
-                            className="h-9 border border-[#d8d4c8] bg-[#18181f] text-[#ecebe4] disabled:opacity-40"
-                          >
-                            {getTurnActionCount(state, 'body:quick_meal') >= 2
-                              ? 'Grab Food (2/2)'
-                              : `Grab Food ($${getMealActionCost(15)} · ${2 - getTurnActionCount(state, 'body:quick_meal')}/2)`}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={!canUseTurnAction(state, 'life:doctor', 1)}
-                            onClick={() => handleLifeActivity('doctor')}
-                            className="flex h-9 items-center justify-center gap-1 border border-[#262632] bg-[#18181f] text-[#ecebe4] disabled:opacity-40"
-                          >
-                            <Activity className="h-3.5 w-3.5" />
-                            {canUseTurnAction(state, 'life:doctor', 1)
-                              ? `Doctor ($${getKarmaPrice(65, state.player.karma ?? 0, 'clean')})`
-                              : 'Doctor (Done)'}
-                          </button>
-                        </div>
-
-                        {/* Crews & Gang HQ Link (Deduplicated) */}
-                        <div className="border-t border-[#262632] pt-3 space-y-2">
-                          <div className="flex items-center justify-between">
-                            <span className="text-[11px] font-semibold text-[#d8d4c8]">Street Crew Status</span>
-                            {playerGang && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setState((p) => stepDownFromGang(p));
-                                  playSfx('click', state.settings.muted);
-                                }}
-                                className="h-6 border border-[#5a2828] bg-[#1f1313] px-2 text-[10px] text-[#e08282]"
-                              >
-                                Step Down (-14 clout)
-                              </button>
-                            )}
-                          </div>
-                          {state.player.activeInitiation && (
-                            <div className="border border-[#c8963e]/60 bg-[#1a1610] px-2.5 py-1.5 text-[10px] text-[#d8d4c8]">
-                              Active lead: {state.player.activeInitiation.label}
-                            </div>
-                          )}
-                          <div className="flex items-center justify-between gap-2 border border-[#262632] bg-[#0a0a0c] p-2.5 text-xs">
-                            <div className="min-w-0">
-                              <div className="font-semibold text-[#ecebe4]">
-                                {playerGang ? `${playerGang.name} [${playerGang.tag}]` : 'Independent / No Flag'}
-                              </div>
-                              <div className="text-[10px] text-[#9896a3]">
-                                {playerGang
-                                  ? `${STREET_RANKS[state.player.streetRankIndex]?.title ?? 'Runner'} · Missions, roster & diplomacy`
-                                  : 'Browse all 6 crews, initiation paths & vouches'}
-                              </div>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => setSelfSubTab('gang')}
-                              className="h-8 shrink-0 border border-[#7c5cbf] bg-[#1e182b] px-2.5 text-[11px] font-semibold text-[#ecebe4] hover:bg-[#2a223b]"
-                            >
-                              Open Gang HQ
-                            </button>
-                          </div>
-                        </div>
-                      </section>
-
-                      <div className="flex flex-col gap-4">
-                        <section className="border border-[#262632] bg-[#111115] p-4">
-                          <div className="flex items-center justify-between">
-                            <h3 className="flex items-center gap-1.5 text-xs font-semibold text-[#ecebe4]">
-                              <Scissors className="h-4 w-4 text-[#a385e0]" /> Barber Chair ($25)
-                            </h3>
-                            <span className="text-[10px] text-[#6fa2d4] tabular-nums">Fresh {state.player.fresh}/100</span>
-                          </div>
-                          <div className="mt-2.5 space-y-2">
-                            {state.player.gender !== 'woman' && (
-                              <div>
-                                <div className="mb-1 text-[9px] uppercase tracking-wider text-[#6c6a76]">Masculine</div>
-                                <div className="grid grid-cols-5 gap-1">
-                                  {MALE_HAIR_STYLES.map((style) => (
-                                    <button
-                                      key={style}
-                                      type="button"
-                                      onClick={() => handleBarberCut(style)}
-                                      className={`h-7 border text-[10px] capitalize ${state.player.hairStyle === style ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'}`}
-                                    >
-                                      {style}
-                                    </button>
-                                  ))}
-                                </div>
-                              </div>
-                            )}
-                            <div>
-                              <div className="mb-1 text-[9px] uppercase tracking-wider text-[#6c6a76]">Unisex</div>
-                              <div className="grid grid-cols-3 gap-1 sm:grid-cols-6">
-                                {UNISEX_HAIR_STYLES.map((style) => (
-                                  <button
-                                    key={style}
-                                    type="button"
-                                    onClick={() => handleBarberCut(style)}
-                                    className={`h-7 border text-[10px] capitalize ${state.player.hairStyle === style ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'}`}
-                                  >
-                                    {style}
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
-                            {state.player.gender !== 'man' && (
-                              <div>
-                                <div className="mb-1 text-[9px] uppercase tracking-wider text-[#6c6a76]">Feminine</div>
-                                <div className="grid grid-cols-4 gap-1">
-                                  {FEMALE_HAIR_STYLES.map((style) => (
-                                    <button
-                                      key={style}
-                                      type="button"
-                                      onClick={() => handleBarberCut(style)}
-                                      className={`h-7 border text-[10px] capitalize ${state.player.hairStyle === style ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'}`}
-                                    >
-                                      {style}
-                                    </button>
-                                  ))}
-                                </div>
-                              </div>
-                            )}
-                            {(() => {
-                              const customList = customHairsForGender(state.player.gender);
-                              if (customList.length === 0) return null;
-                              return (
-                                <div>
-                                  <div className="mb-1 text-[9px] uppercase tracking-wider text-[#d6a754]">Custom</div>
-                                  <div className="grid grid-cols-3 gap-1 sm:grid-cols-4">
-                                    {customList.map((c) => (
-                                      <button
-                                        key={c.id}
-                                        type="button"
-                                        onClick={() => handleBarberCut(c.id)}
-                                        className={`h-7 truncate border px-1.5 text-[10px] ${state.player.hairStyle === c.id ? 'border-[#d6a754] bg-[#211a10] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'}`}
-                                      >
-                                        {c.name}
-                                      </button>
-                                    ))}
-                                  </div>
-                                </div>
-                              );
-                            })()}
-                          </div>
-                          {state.player.gender === 'man' && (
-                            <div className="mt-2 space-y-1">
-                              <div className="grid grid-cols-5 gap-1">
-                                {FACIAL_HAIRS.map((f) => (
-                                  <button
-                                    key={f}
-                                    type="button"
-                                    onClick={() => handleBarberCut(state.player.hairStyle, f)}
-                                    className={`h-7 border text-[9px] capitalize ${state.player.facialHair === f ? 'border-[#c8963e] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'}`}
-                                  >
-                                    {f}
-                                  </button>
-                                ))}
-                              </div>
-                              {(() => {
-                                const customFacials = loadCustomFacialHairs();
-                                if (customFacials.length === 0) return null;
-                                return (
-                                  <div className="grid grid-cols-3 gap-1">
-                                    {customFacials.map((cf) => (
-                                      <button
-                                        key={cf.id}
-                                        type="button"
-                                        onClick={() => handleBarberCut(state.player.hairStyle, cf.id)}
-                                        className={`h-7 truncate border px-1.5 text-[9px] ${state.player.facialHair === cf.id ? 'border-[#d6a754] bg-[#211a10] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'}`}
-                                      >
-                                        {cf.name}
-                                      </button>
-                                    ))}
-                                  </div>
-                                );
-                              })()}
-                            </div>
-                          )}
-                          <div className="mt-2 grid grid-cols-3 gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => handleBarberCut(state.player.hairStyle, undefined, true)}
-                              className="h-7 border border-[#262632] bg-[#0a0a0c] text-[10px] text-[#d6a754]"
-                            >
-                              Ears ({state.player.earrings ? 'On' : 'Off'})
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleBarberCut(state.player.hairStyle, undefined, false, true)}
-                              className="h-7 border border-[#262632] bg-[#0a0a0c] text-[10px] text-[#d6a754]"
-                            >
-                              Chain ({state.player.goldChain ? 'On' : 'Off'})
-                            </button>
-                            <button
-                              type="button"
-                              onClick={handleToggleTattoo}
-                              className="h-7 border border-[#262632] bg-[#0a0a0c] text-[10px] text-[#ecebe4]"
-                            >
-                              Ink {state.player.tattoo ? 'Rm $90' : '$55'}
-                            </button>
-                          </div>
-                          <div className="mt-2.5 border-t border-[#262632] pt-2">
-                            <div className="mb-1 flex items-center justify-between text-[9px] uppercase tracking-wider text-[#6c6a76]">
-                              <span>Hair Color Dye ($35)</span>
-                              <span className="capitalize text-[#d8d4c8]">
-                                {HAIR_COLORS.find((c) => c.hex === state.player.hairColor)?.label ?? 'Jet Black'}
-                              </span>
-                            </div>
-                            <div className="grid grid-cols-7 gap-1">
-                              {HAIR_COLORS.map((hc) => (
-                                <button
-                                  key={hc.id}
-                                  type="button"
-                                  title={`${hc.label} ($35)`}
-                                  onClick={() => handleDyeHair(hc.hex, hc.dyed)}
-                                  style={{ background: getHairSwatchBackground(hc) }}
-                                  className={`h-6 border ${state.player.hairColor === hc.hex ? 'border-[#ecebe4] ring-1 ring-[#ecebe4]' : 'border-[#262632] opacity-90 hover:opacity-100'}`}
-                                />
-                              ))}
-                            </div>
-                          </div>
-                          <div className="mt-2.5 border-t border-[#262632] pt-2">
-                            <div className="mb-1 flex items-center justify-between text-[9px] uppercase tracking-wider text-[#6c6a76]">
-                              <span>Outfit (Free)</span>
-                              <span className="capitalize text-[#d8d4c8]">
-                                {OUTFIT_STYLES.find((o) => o.id === (state.player.outfitStyle ?? 'tee'))?.label ??
-                                  getCustomOutfitLabel(state.player.outfitStyle ?? 'tee')}
-                              </span>
-                            </div>
-                            <div className="grid grid-cols-3 gap-1 sm:grid-cols-6">
-                              {OUTFIT_STYLES.map((o) => (
-                                <button
-                                  key={o.id}
-                                  type="button"
-                                  onClick={() => handleSetOutfit(o.id)}
-                                  className={`h-7 whitespace-nowrap border text-[9px] ${
-                                    (state.player.outfitStyle ?? 'tee') === o.id
-                                      ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]'
-                                      : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
-                                  }`}
-                                >
-                                  {o.label}
-                                </button>
-                              ))}
-                            </div>
-                            {(() => {
-                              const customOutfits = loadCustomOutfits();
-                              if (customOutfits.length === 0) return null;
-                              return (
-                                <div className="mt-1 flex flex-wrap gap-1">
-                                  {customOutfits.map((co) => (
-                                    <button
-                                      key={co.id}
-                                      type="button"
-                                      onClick={() => handleSetOutfit(co.id)}
-                                      className={`h-7 whitespace-nowrap border px-2 text-[9px] ${
-                                        state.player.outfitStyle === co.id
-                                          ? 'border-[#d6a754] bg-[#211a10] text-[#ecebe4]'
-                                          : 'border-[#262632] bg-[#0a0a0c] text-[#d6a754] hover:border-[#d6a754]'
-                                      }`}
-                                    >
-                                      {co.name}
-                                    </button>
-                                  ))}
-                                </div>
-                              );
-                            })()}
-                            <div className="mt-1.5 grid grid-cols-8 gap-1">
-                              {OUTFIT_COLORS.map((oc) => (
-                                <button
-                                  key={oc.id}
-                                  type="button"
-                                  title={oc.label}
-                                  onClick={() => handleSetShirtColor(oc.hex)}
-                                  style={{ backgroundColor: oc.hex }}
-                                  className={`h-5 border ${state.player.shirtColor === oc.hex ? 'border-[#ecebe4] ring-1 ring-[#ecebe4]' : 'border-[#262632] opacity-85 hover:opacity-100'}`}
-                                />
-                              ))}
-                            </div>
-                          </div>
-                          <div className="mt-2.5 border-t border-[#262632] pt-2">
-                            <div className="mb-1 flex items-center justify-between text-[9px] uppercase tracking-wider text-[#6c6a76]">
-                              <span>Gang Rep Accessory</span>
-                              <span className="text-[#9896a3]">
-                                {playerGang ? playerGang.tag : 'When in a set'}
-                              </span>
-                            </div>
-                            <div className="grid grid-cols-3 gap-1 sm:grid-cols-5">
-                              {GANG_ACCESSORIES.map((ga) => (
-                                <button
-                                  key={ga.id}
-                                  type="button"
-                                  onClick={() => handleSetGangAccessory(ga.id)}
-                                  className={`h-7 whitespace-nowrap border text-[9px] ${
-                                    (state.player.gangAccessory ?? 'none') === ga.id
-                                      ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]'
-                                      : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
-                                  }`}
-                                >
-                                  {ga.label}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                        </section>
-
-                        <section className="border border-[#262632] bg-[#111115] p-4 space-y-2.5">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <h3 className="flex items-center gap-1.5 text-xs font-semibold text-[#ecebe4]">
-                              <Briefcase className="h-4 w-4 text-[#4fb477]" /> Legit Career Lane ({JOBS.length})
-                            </h3>
-                            {state.player.jobId && (() => {
-                              const tenureM = state.player.jobTenureMonths ?? 0;
-                              const tenureInfo = getJobTenureBonus(tenureM);
-                              const activeJob = JOBS.find((x) => x.id === state.player.jobId);
-                              const regStatus = getJobRegionStatus(state, activeJob);
-                              return (
-                                <div className="flex flex-wrap items-center gap-2 text-[10px]">
-                                  {regionEnabled && activeJob && (
-                                    regStatus.paused ? (
-                                      <span className="border border-[#d6a754]/60 bg-[#211a0f] px-1.5 py-0.5 font-semibold text-[#e6be72] tabular-nums">
-                                        On Pause · {regStatus.awayMonths}/{regStatus.graceMonths}m · {regStatus.sectorName}
-                                      </span>
-                                    ) : regStatus.mode === 'portable' ? (
-                                      <span className="border border-[#4a90b8]/60 bg-[#101c24] px-1.5 py-0.5 font-semibold text-[#7ec4ea]">
-                                        Portable
-                                      </span>
-                                    ) : regStatus.sectorName ? (
-                                      <span className="border border-[#2e313d] bg-[#141419] px-1.5 py-0.5 text-[#9896a3]">
-                                        Home: {regStatus.sectorName}
-                                      </span>
-                                    ) : null
-                                  )}
-                                  <span className="text-[#4fb477] tabular-nums">
-                                    {tenureM}m tenure{tenureInfo.label ? ` (${tenureInfo.label})` : ''}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setState((prev) => quitCurrentJob(prev));
-                                      setToast('Quit your job.');
-                                      playSfx('click', state.settings.muted);
-                                    }}
-                                    className="border border-[#b23a3a]/60 bg-[#221213] px-2 py-0.5 text-[10px] font-semibold text-[#e08282] hover:border-[#d96363]"
-                                  >
-                                    Quit Job
-                                  </button>
-                                </div>
-                              );
-                            })()}
-                          </div>
-
-                          <div className="grid grid-cols-3 gap-1">
-                            {(['all', 'eligible', 'locked'] as const).map((f) => (
-                              <button
-                                key={f}
-                                type="button"
-                                onClick={() => setJobFilter(f)}
-                                className={`h-7 border text-[10px] font-semibold capitalize ${
-                                  jobFilter === f
-                                    ? 'border-[#d6a754] bg-[#1a160f] text-[#ecebe4]'
-                                    : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
-                                }`}
-                              >
-                                {f}
-                              </button>
-                            ))}
-                          </div>
-
-                          <div className="grid max-h-72 grid-cols-1 gap-1.5 overflow-y-auto pr-1">
-                            {JOBS.filter((j) => {
-                              if (jobFilter === 'all') return true;
-                              const ok = checkJobEligibility(state, j).ok && getJobCooldownMonths(state, j.id) === 0;
-                              return jobFilter === 'eligible' ? ok || state.player.jobId === j.id : !ok && state.player.jobId !== j.id;
-                            }).map((j) => {
-                              const active = state.player.jobId === j.id;
-                              const check = checkJobEligibility(state, j);
-                              const cooldown = getJobCooldownMonths(state, j.id);
-                              const tier = getJobTier(j);
-                              const workMode = getJobWorkMode(j);
-                              const rowRegStatus = active ? getJobRegionStatus(state, j) : null;
-                              const qualified = check.ok && cooldown === 0;
-                              const statusNote = active
-                                ? rowRegStatus?.paused
-                                  ? `On Pause ${rowRegStatus.awayMonths}/${rowRegStatus.graceMonths}m · T${tier}`
-                                  : `Active · T${tier}`
-                                : cooldown > 0
-                                  ? `Retry in ${cooldown}m`
-                                  : qualified
-                                    ? tier === 1
-                                      ? `T1 · Instant hire`
-                                      : `T${tier} · Interview`
-                                    : check.reason;
-                              return (
-                                <button
-                                  key={j.id}
-                                  type="button"
-                                  onClick={() => {
-                                    if (active) return;
-                                    if (cooldown > 0) return setToast(`Re-apply in ${cooldown} month${cooldown === 1 ? '' : 's'}.`);
-                                    if (!check.ok) return setToast(check.reason ?? 'Not qualified yet.');
-                                    if (tier === 1) {
-                                      playSfx('milestone', state.settings.muted);
-                                      setState((prev) => ({
-                                        ...prev,
-                                        player: {
-                                          ...prev.player,
-                                          jobId: j.id,
-                                          jobTenureMonths: 0,
-                                          jobSectorKey: getActiveSectorKey(prev),
-                                          jobAwayMonths: 0,
-                                        },
-                                        banners: [{ id: uid('bn'), title: 'Hired', detail: `${j.title} (+$${j.pay}/mo)`, tone: 'blue' }, ...prev.banners],
-                                      }));
-                                      setToast(`Hired as ${j.title}!`);
-                                    } else {
-                                      playSfx('click', state.settings.muted);
-                                      setInterviewSession(startJobInterview(state, j));
-                                    }
-                                  }}
-                                  className={`flex items-center justify-between gap-2 border px-2.5 py-2 text-left text-[11px] ${
-                                    active
-                                      ? rowRegStatus?.paused
-                                        ? 'border-[#d6a754]/70 bg-[#1c170f] text-[#ecebe4]'
-                                        : 'border-[#4fb477] bg-[#132118] text-[#ecebe4]'
-                                      : qualified
-                                        ? 'border-[#262632] bg-[#0a0a0c] text-[#d8d4c8] hover:border-[#d6a754]'
-                                        : 'border-[#262632] bg-[#0a0a0c] text-[#6c6a76]'
-                                  }`}
-                                >
-                                  <span className="min-w-0">
-                                    <span className="flex items-center gap-1.5 truncate font-medium">
-                                      <span className="truncate">{j.title}</span>
-                                      {regionEnabled && (
-                                        <span
-                                          className={`shrink-0 px-1 py-px text-[9px] font-semibold uppercase tracking-wide ${
-                                            workMode === 'portable'
-                                              ? 'border border-[#4a90b8]/50 bg-[#101c24] text-[#7ec4ea]'
-                                              : 'border border-[#2e313d] bg-[#15151b] text-[#8d8b98]'
-                                          }`}
-                                        >
-                                          {workMode === 'portable' ? 'Portable' : 'Local'}
-                                        </span>
-                                      )}
-                                    </span>
-                                    <span className={`block truncate text-[10px] ${active && rowRegStatus?.paused ? 'text-[#e6be72]' : cooldown > 0 ? 'text-[#e08282]' : qualified && tier > 1 ? 'text-[#d6a754]' : 'text-[#6c6a76]'}`}>
-                                      {statusNote} · {j.vibe}
-                                    </span>
-                                  </span>
-                                  <span className={`shrink-0 tabular-nums ${active && rowRegStatus?.paused ? 'text-[#e6be72]' : 'text-[#4fb477]'}`}>
-                                    {active && rowRegStatus?.paused ? 'PAUSED' : `+$${j.pay}/mo`}
-                                  </span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </section>
-                      </div>
-                    </div>
+                    <SelfProfileTab
+                      state={state}
+                      regionEnabled={regionEnabled}
+                      displayRank={displayRank}
+                      activeCrisisKind={activeCrisisKind}
+                      playerGang={playerGang}
+                      playerJob={playerJob}
+                      onDnaTest={stableDnaTest}
+                      onBankTransfer={stableBankTransfer}
+                      onBodyAction={stableBodyAction}
+                      onLifeActivity={stableLifeActivity}
+                      onOpenGangHq={handleOpenGangHq}
+                      onBarberCut={stableBarberCut}
+                      onDyeHair={stableDyeHair}
+                      onSetOutfit={stableSetOutfit}
+                      onSetShirtColor={stableSetShirtColor}
+                      onSetGangAccessory={stableSetGangAccessory}
+                      onToggleTattoo={stableToggleTattoo}
+                      onSetState={setState}
+                      onToast={setToast}
+                      onStartInterview={handleStartJobInterview}
+                    />
                   )}
 
                   {/* SUB-TAB: GANG HQ & CREW ROSTER */}
@@ -6969,353 +5447,16 @@ export default function App() {
                   )}
 
                   {/* SUB-TAB: BODY, WORKOUTS, NUTRITION, MEDICAL & INJURIES */}
-                  {selfSubTab === 'body' && (() => {
-                    const b = state.player.body ?? defaultBodyState();
-                    const injs = state.player.injuries ?? [];
-                    const conds = state.player.conditions ?? [];
-                    const str = computeStrength(b, injs);
-                    const frame = computeBodyFrame(b);
-                    const perc = getPerceptionBonus(state.player);
-                    const tankLow = state.player.food < 38;
-                    const liftUsed = getTurnActionCount(state, 'body:train');
-                    const liftCapped = liftUsed >= MAX_GYM_SETS_PER_TURN || b.fatigue >= 95;
-                    const canBag = canUseTurnAction(state, 'body:cardio_bag', 1);
-                    const mealLeft = Math.max(0, 2 - getTurnActionCount(state, 'body:quick_meal'));
-                    const canMeal = mealLeft > 0 && !(state.player.food >= 100 && state.player.hp >= state.player.maxHp);
-                    const canRest = canUseTurnAction(state, 'body:rest', 1);
-                    const canProtein = canUseTurnAction(state, 'body:protein', 1);
-                    const canCreatine = canUseTurnAction(state, 'body:creatine', 1);
-                    const canMealPrep = canUseTurnAction(state, 'body:meal_prep', 1);
-                    const canDoctor = canUseTurnAction(state, 'life:doctor', 1);
-                    const canTherapy = canUseTurnAction(state, 'life:therapy', 1);
-                    const canRehab = canUseTurnAction(state, 'body:rehab', 1);
-                    return (
-                      <div className="space-y-4">
-                        <section className="border border-[#262632] bg-[#111115] p-4">
-                          <div className="flex flex-wrap items-start justify-between gap-3">
-                            <div>
-                              <h3 className="flex items-center gap-1.5 text-sm font-semibold text-[#ecebe4]">
-                                <Dumbbell className="h-4 w-4 text-[#4fb477]" /> Ironhouse Body, Workouts &amp; Medical
-                              </h3>
-                              <p className="mt-0.5 text-[11px] text-[#9896a3]">
-                                Frame: <span className="text-[#ecebe4] font-medium">{frameLabel(frame)}</span> · Strength{' '}
-                                <span className="text-[#4fb477] font-semibold tabular-nums">{str}/100</span> · Intimidate{' '}
-                                <span className="text-[#d6a754] tabular-nums">{perc.intimidateBonus >= 0 ? `+${perc.intimidateBonus}` : perc.intimidateBonus}</span>{' '}
-                                · Gym sets left <span className="text-[#ecebe4] tabular-nums">{Math.max(0, MAX_GYM_SETS_PER_TURN - liftUsed)}/{MAX_GYM_SETS_PER_TURN}</span>
-                              </p>
-                              {perc.reactionHint && <p className="mt-1 text-[10px] italic text-[#c8963e]">{perc.reactionHint}</p>}
-                            </div>
-                            <div className="flex flex-wrap items-center gap-2 text-[11px] tabular-nums">
-                              <button
-                                type="button"
-                                disabled={!canBag}
-                                onClick={() => handleBodyAction('cardio_bag')}
-                                className="border border-[#4fb477]/70 bg-[#132018] px-2.5 py-1.5 text-left hover:border-[#4fb477] disabled:opacity-40"
-                              >
-                                <div className="text-[10px] font-semibold text-[#ecebe4]">
-                                  Heavy Bag ($18){!canBag && ' · Done'}
-                                </div>
-                                <div className="text-[9px] text-[#4fb477]">+2 maxHP · -14 stress</div>
-                              </button>
-                              <div className="border border-[#262632] bg-[#0a0a0c] px-2.5 py-1.5 text-center">
-                                <div className="text-[9px] uppercase text-[#6c6a76]">Fatigue</div>
-                                <div className={b.fatigue > 70 ? 'text-[#d96363] font-semibold' : 'text-[#ecebe4]'}>{b.fatigue}%</div>
-                              </div>
-                              <div className="border border-[#262632] bg-[#0a0a0c] px-2.5 py-1.5 text-center">
-                                <div className="text-[9px] uppercase text-[#6c6a76]">Food Tank</div>
-                                <div className={tankLow ? 'text-[#d96363] font-semibold' : 'text-[#4fb477]'}>{Math.round(state.player.food)}%</div>
-                              </div>
-                            </div>
-                          </div>
-                          {tankLow && (
-                            <div className="mt-2.5 border border-[#b23a3a]/60 bg-[#241313] px-3 py-1.5 text-[10px] text-[#e08282]">
-                              Food below 38% — hypertrophy gains are blocked until you eat or meal prep.
-                            </div>
-                          )}
-                          {(b.proteinBoost > 0 || b.creatineTurns > 0 || (b.gearTurns ?? 0) > 0 || (b.gearStack ?? 0) > 0) && (() => {
-                            const risk = getGearRiskLevel(b);
-                            return (
-                              <div className="mt-2 flex flex-wrap items-center gap-2 text-[10px]">
-                                {b.proteinBoost > 0 && <span className="text-[#4fb477]">Protein Active ({b.proteinBoost}m)</span>}
-                                {b.creatineTurns > 0 && <span className="text-[#6fa2d4]">Creatine Loaded ({b.creatineTurns}m)</span>}
-                                {(b.gearTurns ?? 0) > 0 && (
-                                  <span className="inline-flex items-center gap-1 font-semibold text-[#e0457b]">
-                                    <PixelStatIcon id="gear" color="#e0457b" size={12} />
-                                    Gear Boost ({b.gearTurns}m · Stack {b.gearStack ?? 1} · {risk.toUpperCase()} OD)
-                                  </span>
-                                )}
-                                {(b.gearTurns ?? 0) === 0 && (b.gearStack ?? 0) > 0 && (
-                                  <span className="text-[#c8963e]">
-                                    Heart Strain Cooling (Stack {b.gearStack})
-                                  </span>
-                                )}
-                              </div>
-                            );
-                          })()}
-                        </section>
-
-                        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
-                          {MUSCLE_META.map((m) => {
-                            const val = b[m.id];
-                            const pend = b.pending[m.id] ?? 0;
-                            return (
-                              <section key={m.id} className="border border-[#262632] bg-[#111115] p-3 space-y-2">
-                                <div className="flex items-baseline justify-between gap-2">
-                                    <div>
-                                      <div className="text-xs font-semibold text-[#ecebe4]">{m.label}</div>
-                                      <div className="text-[10px] text-[#6c6a76]">{m.exercise} · {m.caliExercise}</div>
-                                    </div>
-                                    <div className="text-right tabular-nums">
-                                      <div className="text-xs font-semibold text-[#4fb477]">{val.toFixed(1)}</div>
-                                      {pend > 0 && <div className="text-[9px] text-[#d6a754]">+{pend.toFixed(1)} queued</div>}
-                                    </div>
-                                  </div>
-                                  <div className="h-2 bg-[#0a0a0c] border border-[#262632]/70">
-                                    <div className="h-full bg-[#4fb477]" style={{ width: `${Math.min(100, val)}%` }} />
-                                  </div>
-                                  <div className="grid grid-cols-4 gap-1">
-                                    <button
-                                      type="button"
-                                      disabled={liftCapped}
-                                      onClick={() => handleTrainMuscle(m.id, 'cali')}
-                                      className="h-7 border border-[#2e8b57]/80 bg-[#132018] text-[10px] text-[#4fb477] hover:border-[#4fb477] disabled:opacity-40"
-                                    >
-                                      Cali $0
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={liftCapped}
-                                      onClick={() => handleTrainMuscle(m.id, 'form')}
-                                      className="h-7 border border-[#262632] bg-[#0a0a0c] text-[10px] text-[#ecebe4] hover:border-[#4fb477] disabled:opacity-40"
-                                    >
-                                      Form $10
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={liftCapped}
-                                      onClick={() => handleTrainMuscle(m.id, 'heavy')}
-                                      className="h-7 border border-[#c8963e]/70 bg-[#1e1810] text-[10px] text-[#d6a754] hover:border-[#d6a754] disabled:opacity-40"
-                                    >
-                                      Heavy $15
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={liftCapped}
-                                      onClick={() => handleTrainMuscle(m.id, 'ego')}
-                                      className="h-7 border border-[#b23a3a]/70 bg-[#241313] text-[10px] text-[#e08282] hover:border-[#d96363] disabled:opacity-40"
-                                    >
-                                      Ego $15
-                                    </button>
-                                  </div>
-                              </section>
-                            );
-                          })}
-                        </div>
-
-                        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                          <section className="border border-[#262632] bg-[#111115] p-4 space-y-2.5">
-                            <h3 className="text-xs font-semibold text-[#ecebe4]">Nutrition &amp; Recovery</h3>
-                            <div className="grid grid-cols-2 gap-1.5">
-                              <button
-                                type="button"
-                                disabled={!canMeal}
-                                onClick={() => handleBodyAction('quick_meal')}
-                                className="border border-[#d8d4c8]/60 bg-[#0a0a0c] p-2.5 text-left hover:border-[#d8d4c8] disabled:opacity-40"
-                              >
-                                <div className="text-xs font-semibold text-[#ecebe4]">
-                                  Hot Meal (${getMealActionCost(15)}) · {mealLeft}/2
-                                </div>
-                                <div className="text-[10px] text-[#9896a3]">+35 food · +6 HP</div>
-                              </button>
-                              <button
-                                type="button"
-                                disabled={!canRest}
-                                onClick={() => handleBodyAction('rest')}
-                                className="border border-[#262632] bg-[#0a0a0c] p-2.5 text-left hover:border-[#d8d4c8] disabled:opacity-40"
-                              >
-                                <div className="text-xs font-semibold text-[#ecebe4]">
-                                  Rest Day (Free){!canRest && ' · Done'}
-                                </div>
-                                <div className="text-[10px] text-[#9896a3]">-38 fatigue · -14 stress</div>
-                              </button>
-                              <button
-                                type="button"
-                                disabled={!canProtein}
-                                onClick={() => handleBodyAction('protein')}
-                                className="border border-[#262632] bg-[#0a0a0c] p-2.5 text-left hover:border-[#4fb477] disabled:opacity-40"
-                              >
-                                <div className="text-xs font-semibold text-[#ecebe4]">
-                                  Protein Shake (${getMealActionCost(18)}){!canProtein && ' · Done'}
-                                </div>
-                                <div className="text-[10px] text-[#9896a3]">+16 food · 2m gain boost</div>
-                              </button>
-                              <button
-                                type="button"
-                                disabled={!canCreatine}
-                                onClick={() => handleBodyAction('creatine')}
-                                className="border border-[#262632] bg-[#0a0a0c] p-2.5 text-left hover:border-[#6fa2d4] disabled:opacity-40"
-                              >
-                                <div className="text-xs font-semibold text-[#ecebe4]">
-                                  Creatine (${getMealActionCost(35)}){!canCreatine && ' · Done'}
-                                </div>
-                                <div className="text-[10px] text-[#9896a3]">+25% hypertrophy (4m)</div>
-                              </button>
-                              <button
-                                type="button"
-                                disabled={!canMealPrep}
-                                onClick={() => handleBodyAction('meal_prep')}
-                                className="col-span-2 border border-[#262632] bg-[#0a0a0c] p-2.5 text-left hover:border-[#4fb477] disabled:opacity-40"
-                              >
-                                <div className="text-xs font-semibold text-[#ecebe4]">
-                                  Full Meal Prep (${getMealActionCost(45)}){!canMealPrep && ' · Done'}
-                                </div>
-                                <div className="text-[10px] text-[#9896a3]">100 food · 3m protein boost · -6 stress</div>
-                              </button>
-                              <button
-                                type="button"
-                                disabled={!canUseTurnAction(state, 'body:gear', 2)}
-                                onClick={() => handleSteroidDeal('locker')}
-                                className="col-span-2 border border-[#b23a3a]/70 bg-[#1d1115] p-2.5 text-left hover:border-[#e0457b] disabled:opacity-40"
-                              >
-                                <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[#f2a6ba]">
-                                  <span className="inline-flex items-center gap-1.5">
-                                    <PixelStatIcon id="gear" color="#e0457b" size={12} />
-                                    Locker Deal Vial (${STEROID_SOURCE_SPEC.locker.cost})
-                                  </span>
-                                  <span className="text-[10px] text-[#d6a754] tabular-nums">
-                                    Stack {b.gearStack ?? 0} · {getGearRiskLevel(b) === 'none' ? 'Shady' : `${getGearRiskLevel(b).toUpperCase()} OD`}
-                                  </span>
-                                </div>
-                                <div className="mt-0.5 text-[10px] text-[#c995a3]">
-                                  +STR &amp; 1.65× gains ({STEROID_SOURCE_SPEC.locker.durationMonths}m) · -8 HP, +10 stress · dirty vial / OD risk
-                                </div>
-                              </button>
-                            </div>
-                          </section>
-
-                          <section className="border border-[#262632] bg-[#111115] p-4 space-y-3">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <h3 className="text-xs font-semibold text-[#ecebe4]">Medical, Mind &amp; Injury Care</h3>
-                              {(state.player.karma ?? 0) >= 25 && (
-                                <span className="text-[10px] text-[#4fb477]">Good Karma: -20% Medical</span>
-                              )}
-                            </div>
-                            <div className="grid grid-cols-2 gap-1.5">
-                              <button
-                                type="button"
-                                disabled={!canDoctor}
-                                onClick={() => handleLifeActivity('doctor')}
-                                className="border border-[#4a7ba7]/70 bg-[#141d26] p-2 text-left hover:border-[#6fa2d4] disabled:opacity-40"
-                              >
-                                <div className="text-xs font-semibold text-[#ecebe4]">
-                                  Doctor (${getKarmaPrice(65, state.player.karma ?? 0, 'clean')}){!canDoctor && ' · Done'}
-                                </div>
-                                <div className="text-[10px] text-[#9896a3]">Full HP · treats body &amp; -1m inj</div>
-                              </button>
-                              <button
-                                type="button"
-                                disabled={!canTherapy}
-                                onClick={() => handleLifeActivity('therapy')}
-                                className="border border-[#7c5cbf]/70 bg-[#181326] p-2 text-left hover:border-[#a385e0] disabled:opacity-40"
-                              >
-                                <div className="text-xs font-semibold text-[#ecebe4]">
-                                  Therapy (${getKarmaPrice(80, state.player.karma ?? 0, 'clean')}){!canTherapy && ' · Done'}
-                                </div>
-                                <div className="text-[10px] text-[#9896a3]">Stress 0 · treats mind</div>
-                              </button>
-                            </div>
-
-                            {((state.player.drugTolerance ?? 0) > 0 || conds.length > 0) && (
-                              <div className="space-y-1.5 border-t border-[#262632] pt-2">
-                                {(state.player.drugTolerance ?? 0) > 0 && (
-                                  <div className="flex items-center justify-between text-[10px] text-[#c8963e] tabular-nums">
-                                    <span>Substance Tolerance · {state.player.drugTolerance}%</span>
-                                    <span>{getTotalStashUnits(state)}u in stash</span>
-                                  </div>
-                                )}
-                                {conds.length > 0 && (
-                                  <div className="text-[10px] uppercase tracking-wider text-[#d96363]">Health &amp; Mind Conditions ({conds.length})</div>
-                                )}
-                                {conds.map((c) => {
-                                  const cost = c.kind === 'mental' ? 95 : 60;
-                                  const canTreat = canUseTurnAction(state, `cond:treat:${c.id}`, 1);
-                                  return (
-                                    <div key={c.id} className="flex items-center justify-between gap-2 border border-[#5a2828] bg-[#1a1111] p-2 text-[11px]">
-                                      <div className="min-w-0">
-                                        <div className="font-semibold text-[#ecebe4]">
-                                          {c.label} <span className="text-[9px] uppercase text-[#c8963e]">{c.kind}</span>
-                                        </div>
-                                        <div className="text-[10px] text-[#9896a3]">
-                                          {c.effect} {c.treated ? '· Treated' : ''}
-                                        </div>
-                                      </div>
-                                      <button
-                                        type="button"
-                                        disabled={!canTreat}
-                                        onClick={() => handleTreatCondition(c.id)}
-                                        className="h-7 shrink-0 border border-[#4fb477] bg-[#132018] px-2 text-[10px] text-[#4fb477] disabled:opacity-40"
-                                      >
-                                        {canTreat ? `Care $${cost}` : 'Done'}
-                                      </button>
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            )}
-
-                            <div className="space-y-1.5 border-t border-[#262632] pt-2">
-                              <div className="flex items-center justify-between">
-                                <span className="text-[10px] uppercase tracking-wider text-[#d6a754]">Active Injuries ({injs.length})</span>
-                                {injs.length > 0 && (
-                                  <div className="flex gap-1.5">
-                                    <button
-                                      type="button"
-                                      disabled={!canRehab}
-                                      onClick={() => handleBodyAction('rehab_clinic')}
-                                      className="h-6 border border-[#4a7ba7] bg-[#141d26] px-2 text-[10px] text-[#6fa2d4] disabled:opacity-40"
-                                    >
-                                      {canRehab ? 'Clinic $85' : 'Done'}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={!canRehab}
-                                      onClick={() => handleBodyAction('rehab_pt')}
-                                      className="h-6 border border-[#4fb477] bg-[#132018] px-2 text-[10px] text-[#4fb477] disabled:opacity-40"
-                                    >
-                                      {canRehab ? 'Full PT $140' : 'Done'}
-                                    </button>
-                                  </div>
-                                )}
-                              </div>
-                              {injs.length === 0 ? (
-                                <p className="text-[10px] text-[#6c6a76]">No active injuries. Don&apos;t ego lift on high fatigue.</p>
-                              ) : (
-                                injs.map((inj) => (
-                                  <div key={inj.id} className="flex items-center justify-between border border-[#5a2828] bg-[#1a1111] px-2.5 py-1.5 text-[11px]">
-                                    <div>
-                                      <div className="font-semibold text-[#ecebe4]">{inj.label}</div>
-                                      <div className="text-[10px] text-[#9896a3] capitalize">
-                                        {inj.location} · {inj.severity} · from {inj.source}
-                                      </div>
-                                    </div>
-                                    <div className="text-right text-[10px] tabular-nums">
-                                      {inj.permanent ? (
-                                        <span className="text-[#d96363] font-semibold">Permanent Wear</span>
-                                      ) : (
-                                        <span className={inj.rehabbed ? 'text-[#4fb477]' : 'text-[#c8963e]'}>
-                                          {inj.monthsLeft}m {inj.rehabbed ? '(rehab)' : ''}
-                                        </span>
-                                      )}
-                                    </div>
-                                  </div>
-                                ))
-                              )}
-                            </div>
-                          </section>
-                        </div>
-                      </div>
-                    );
-                  })()}
+                  {selfSubTab === 'body' && (
+                    <SelfBodyTab
+                      state={state}
+                      onBodyAction={stableBodyAction}
+                      onTrainMuscle={stableTrainMuscle}
+                      onSteroidDeal={stableSteroidDeal}
+                      onLifeActivity={stableLifeActivity}
+                      onTreatCondition={stableTreatCondition}
+                    />
+                  )}
 
                   {/* STREET OPS, HUSTLES, UNDERWORLD, CRISIS & GAMBLING (folded cleanly inside Ledger) */}
                   {selfSubTab === 'ledger' && (() => {
