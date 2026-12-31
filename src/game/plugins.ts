@@ -1,5 +1,5 @@
 import { createInjury } from './bodyAndEncounters';
-import { adjustCityChaos, CATACLYSMS_PLUGIN_ID, tickCityCrisis } from './cityCrises';
+import { adjustCityChaos, CATACLYSMS_PLUGIN_ID, clearCataclysmIfDisabled, tickCityCrisis } from './cityCrises';
 import { getPoiTile } from './cityGenerator';
 import { JOBS, PRISON_JOBS, STREET_RANKS, WORLD_NEWS_POOL } from './data';
 import { getGangTreatyStatus, rollAutoProgressionEvent } from './worldDrama';
@@ -16,24 +16,33 @@ import {
   syncPrisonState,
   tickPodShakedown,
 } from './prisonAndCourt';
-import type { GamePlugin, GameState, PendingAmbush, PendingEvent, PluginContext, ReminderItem, Tile } from './types';
+import type { GamePlugin, GameState, PendingAmbush, PendingEvent, PluginContext, PluginToggleHelpers, ReminderItem, Tile } from './types';
 
 import {
+  consolidateRegionOnDisable,
   ensureRegionState,
   getActiveSectorKey,
   getSectorDisplayName,
+  isNpcInActiveSector,
   isRecordInActiveSector,
   isRegionActive,
   REGION_PLUGIN_ID,
   tickRegionMonthly,
 } from './region';
-import { clamp, pick } from './utils';
+import { clamp, cloneGameState, pick } from './utils';
 
 export const worldNewsPlugin: GamePlugin = {
   id: 'world_news',
   name: 'World News & Modifiers',
   description: 'Local & global headlines that actively shift bank APY, sweep heat, stress, and hustle pay.',
   defaultEnabled: true,
+  disableNote: 'Turning off resets active news modifiers and bank APY to baseline.',
+  onDisable: (state) => {
+    state.city.activeModifier = null;
+    state.city.activeModifierLabel = null;
+    state.city.bankApyPct = 1;
+    return state;
+  },
   onTurnTick: ({ state, rng, addFeed }) => {
     // Rotate headline roughly every 2 turns or if empty
     if (state.newsWire.length > 0 && rng() > 0.55) return;
@@ -142,7 +151,9 @@ export const economyPlugin: GamePlugin = {
   onTurnTick: ({ state, addFeed, addBanner }) => {
     const p = state.player;
     const jailed = Boolean(state.prison && state.prison.monthsLeft > 0);
-    const recMod = state.city.activeModifier === 'recession' ? 0.88 : 1;
+    const newsOn = isPluginActive(state, 'world_news');
+    const activeMod = newsOn ? state.city.activeModifier : null;
+    const recMod = activeMod === 'recession' ? 0.88 : 1;
     const crisis = state.city.activeCrisis ?? null;
     const blackoutRentMod = crisis?.kind === 'blackout' ? 0.65 : 1;
     const bizRentMod = 1 + Math.min(0.45, (p.skills?.business ?? 0) * 0.0045);
@@ -244,7 +255,7 @@ export const economyPlugin: GamePlugin = {
             });
           }
           const crisisJobMod = crisis?.kind === 'blackout' ? 0.65 : crisis?.kind === 'armageddon' ? 0.72 : 1;
-          const boomMod = state.city.activeModifier === 'studio_boom' && (job.id === 'producer' || job.id === 'dj') ? 1.25 : 1;
+          const boomMod = activeMod === 'studio_boom' && (job.id === 'producer' || job.id === 'dj') ? 1.25 : 1;
           jobPay = Math.round(job.pay * boomMod * crisisJobMod * tenureInfo.mult);
           jobName = job.title;
           p.bank += jobPay;
@@ -259,7 +270,7 @@ export const economyPlugin: GamePlugin = {
       p.cash += streetCut;
     }
 
-    const apyRate = (state.city.bankApyPct || 1) / 100;
+    const apyRate = (newsOn ? state.city.bankApyPct || 1 : 1) / 100;
     const interest = Math.floor(p.bank * apyRate);
     p.bank += interest;
 
@@ -341,6 +352,14 @@ export const gangWarPlugin: GamePlugin = {
   name: 'Autonomous Gang Wars',
   description: 'Named background crews, cavalry convoys, cease-fire pacts, high-heat raids, and leadership coups.',
   defaultEnabled: true,
+  disableNote: 'Turning off pauses gang wars and clears war-triggered street ambushes.',
+  onDisable: (state) => {
+    state.pendingAmbush = null;
+    if (state.pendingEvent?.templateId === 'auto_gang_war_hit') {
+      state.pendingEvent = null;
+    }
+    return state;
+  },
   onGangTick: () => {
     // Executed via tickLivingGangWars in engine.ts with createNpc injection
   },
@@ -351,6 +370,19 @@ export const policeAndPrisonPlugin: GamePlugin = {
   name: 'Precinct, Trials & County',
   description: 'Sweeps check your Carry weapon slot, open Court Trials, and tick County sentences & solitary.',
   defaultEnabled: true,
+  disableNote: 'Turning off releases active prison/trial locks and clears police sweeps.',
+  onDisable: (state) => {
+    if (state.prison) {
+      finalizePrisonRelease(state, 'clean');
+    }
+    state.prison = null;
+    state.player.prisonMonths = 0;
+    state.pendingTrial = null;
+    state.player.wantedFugitive = false;
+    state.city.policeSweepActive = false;
+    state.player.heat = Math.min(state.player.heat, 35);
+    return state;
+  },
   onTurnTick: ({ state, rng, addFeed, addBanner }) => {
     const p = state.player;
 
@@ -600,9 +632,24 @@ export const nemesisHuntPlugin: GamePlugin = {
   name: 'Rival Setups & Retaliation',
   description: 'Beef, Blood rivals, and enemy war crews actively hunt, ambush, and set you up with police.',
   defaultEnabled: true,
+  disableNote: 'Turning off pauses rival hunts/vandalism and clears active rival ambushes.',
+  onDisable: (state) => {
+    state.pendingAmbush = null;
+    if (
+      state.pendingEvent &&
+      (state.pendingEvent.templateId === 'nem_suburb_knock' ||
+        state.pendingEvent.templateId === 'auto_rival_confront' ||
+        state.pendingEvent.templateId === 'auto_rival_setup' ||
+        state.pendingEvent.templateId === 'auto_gang_war_hit')
+    ) {
+      state.pendingEvent = null;
+    }
+    return state;
+  },
   onTurnTick: ({ state, rng, addFeed, addBanner }) => {
     const p = state.player;
     if (p.dead) return;
+    const activeSectorKey = isRegionActive(state) ? getActiveSectorKey(state) : undefined;
 
     // Inside County Prison: jailed beef/blood enemies can jump you on the tier
     if (state.prison) {
@@ -619,6 +666,7 @@ export const nemesisHuntPlugin: GamePlugin = {
         if (rng() < 0.4) p.injuries.push(createInjury('fight', rng));
         addFeed({
           category: 'conflict',
+          sectorKey: activeSectorKey,
           location: 'County Pod B',
           title: `Pod Jumping: ${foe.name}`,
           body: `${foe.name} caught you near the stairwell blind spot with a sock lock.`,
@@ -635,10 +683,18 @@ export const nemesisHuntPlugin: GamePlugin = {
     }
 
     const pGang = p.gangId ? state.gangs.find((g) => g.id === p.gangId) : null;
-    const bloodHunters = state.npcs.filter((n) => n.alive && !n.inPrison && n.grudge === 'blood');
-    const beefHunters = state.npcs.filter((n) => n.alive && !n.inPrison && n.grudge === 'beef');
+    const gangsOn = isPluginActive(state, 'gangs');
+    const policeOn = isPluginActive(state, 'police');
+
+    // Only opps physically present in the active city can hunt or jump you here
+    const bloodHunters = state.npcs.filter(
+      (n) => n.alive && !n.inPrison && isNpcInActiveSector(state, n) && n.grudge === 'blood'
+    );
+    const beefHunters = state.npcs.filter(
+      (n) => n.alive && !n.inPrison && isNpcInActiveSector(state, n) && n.grudge === 'beef'
+    );
     const warGangIds = new Set(
-      pGang
+      gangsOn && pGang
         ? state.gangs
             .filter((g) => {
               if (!g.isActive || g.id === pGang.id) return false;
@@ -649,7 +705,12 @@ export const nemesisHuntPlugin: GamePlugin = {
         : []
     );
     const warHunters = state.npcs.filter(
-      (n) => n.alive && !n.inPrison && n.gangId && warGangIds.has(n.gangId)
+      (n) =>
+        n.alive &&
+        !n.inPrison &&
+        isNpcInActiveSector(state, n) &&
+        n.gangId &&
+        warGangIds.has(n.gangId)
     );
 
     const pool = [...bloodHunters, ...bloodHunters, ...beefHunters, ...warHunters];
@@ -671,8 +732,8 @@ export const nemesisHuntPlugin: GamePlugin = {
     const isSevere = hunter.grudge === 'blood' || (hunter.gangId ? warGangIds.has(hunter.gangId) : false);
     const carryWep = p.carryWeaponId ? p.weapons.find((w) => w.id === p.carryWeaponId) : undefined;
 
-    // 1. Rival Sets You Up with Central Precinct
-    if ((p.heat >= 22 || carryWep?.illegal) && rng() < 0.28) {
+    // 1. Rival Sets You Up with Central Precinct (requires police plugin active)
+    if (policeOn && (p.heat >= 22 || carryWep?.illegal) && rng() < 0.28) {
       p.heat = clamp(p.heat + 22, 0, 100);
       state.city.policeSweepActive = true;
       if (!state.pendingTrial && (p.heat >= 45 || carryWep?.illegal)) {
@@ -690,6 +751,7 @@ export const nemesisHuntPlugin: GamePlugin = {
       }
       addFeed({
         category: 'law',
+        sectorKey: activeSectorKey,
         location: tile?.label ?? 'Your Street',
         title: `${hunter.name} Set You Up`,
         body: `An anonymous burner tip tied to ${hunter.name} flooded your exact coordinates to precinct dispatch.`,
@@ -725,6 +787,7 @@ export const nemesisHuntPlugin: GamePlugin = {
       };
       addFeed({
         category: 'conflict',
+        sectorKey: activeSectorKey,
         location: tile?.label ?? 'Your Street',
         title: `Ambushed by ${hunter.name}`,
         body: `${hunter.name} stepped out from behind parked vans with backup blocking both sidewalks.`,
@@ -765,6 +828,7 @@ export const nemesisHuntPlugin: GamePlugin = {
 
     addFeed({
       category: 'conflict',
+      sectorKey: activeSectorKey,
       location: tile?.label ?? 'Your Street',
       title: `${hunter.name} Caught You Slipping`,
       body: `${hunter.name} rolled slowly past ${tile?.label ?? 'your block'} and opened up before you reached cover.${returnFireText}`,
@@ -812,22 +876,29 @@ export const eventsPlugin: GamePlugin = {
     const pGang = p.gangId ? state.gangs.find((g) => g.id === p.gangId) : null;
     const job = p.jobId ? JOBS.find((j) => j.id === p.jobId) : null;
 
-    const livingHomie = state.npcs.find((n) => n.alive && !n.inPrison && (n.group === 'homie' || n.group === 'crew'));
+    const livingHomie = state.npcs.find((n) => n.alive && !n.inPrison && isNpcInActiveSector(state, n) && (n.group === 'homie' || n.group === 'crew'));
     const livingFam = state.npcs.find((n) => n.alive && !n.inPrison && n.group === 'family');
     const momNpc = state.npcs.find((n) => n.alive && n.role === 'Mother');
     const dadNpc = state.npcs.find((n) => n.alive && n.role === 'Father');
     const sibNpc = state.npcs.find((n) => n.alive && (n.role.toLowerCase().includes('sibling') || n.role.toLowerCase().includes('brother') || n.role.toLowerCase().includes('sister')));
     const elderNpc = state.npcs.find((n) => n.alive && (n.role === 'Grandma' || n.role === 'Aunty'));
-    const livingRival = state.npcs.find(
-      (n) =>
-        n.alive &&
-        !n.inPrison &&
-        (n.grudge === 'blood' || n.grudge === 'beef' || (Boolean(p.gangId) && n.group === 'rival'))
-    );
+    const nemesisOn = isPluginActive(state, 'nemesis');
+    const policeOn = isPluginActive(state, 'police');
+    const livingRival = nemesisOn
+      ? state.npcs.find(
+          (n) =>
+            n.alive &&
+            !n.inPrison &&
+            isNpcInActiveSector(state, n) &&
+            (n.grudge === 'blood' || n.grudge === 'beef' || (Boolean(p.gangId) && n.group === 'rival'))
+        )
+      : undefined;
     const hasBusiness = state.properties.some((pr) => pr.isFront) || state.properties.length > 0;
     const isStreetInvolved =
       Boolean(p.gangId) || p.heat >= 15 || (p.skills?.street ?? 0) >= 16 || Boolean(p.wantedFugitive);
-    const bloodNem = state.npcs.find((n) => n.alive && !n.inPrison && n.grudge === 'blood');
+    const bloodNem = nemesisOn
+      ? state.npcs.find((n) => n.alive && !n.inPrison && isNpcInActiveSector(state, n) && n.grudge === 'blood')
+      : undefined;
 
     const tileLabel = tile?.label ?? 'East Elm Corner';
     const gangTag = pGang?.tag ?? 'local crew';
@@ -1171,7 +1242,7 @@ export const eventsPlugin: GamePlugin = {
       });
     }
 
-    if (p.heat >= 15 || Boolean(p.gangId) || Boolean(p.wantedFugitive) || state.city.policeSweepActive) {
+    if (policeOn && (p.heat >= 15 || Boolean(p.gangId) || Boolean(p.wantedFugitive) || state.city.policeSweepActive)) {
       push(1.1, {
         id: `evt_sweep_${state.turn}`,
         templateId: 'sweep',
@@ -1189,7 +1260,7 @@ export const eventsPlugin: GamePlugin = {
       });
     }
 
-    if (Boolean(p.gangId) || Boolean(livingRival) || p.heat >= 18) {
+    if (nemesisOn && (Boolean(p.gangId) || Boolean(livingRival) || p.heat >= 18)) {
       push(1.0, {
         id: `evt_press_${state.turn}`,
         templateId: 'rival_press',
@@ -1229,6 +1300,11 @@ export const transitAmbushPlugin: GamePlugin = {
   name: 'Mid-Transit Ambushes',
   description: 'Crossing rival turf or hunting territory rolls corner ambush encounters using gang aggression & grudge scores.',
   defaultEnabled: true,
+  disableNote: 'Turning off clears any blocking mid-transit ambush.',
+  onDisable: (state) => {
+    state.pendingAmbush = null;
+    return state;
+  },
   onTransitCheck: ({ state, rng }, tile: Tile): PendingAmbush | null => {
     if (tile.isRoad || state.prison) return null;
     if (!tile.gangId || tile.gangId === state.player.gangId) return null;
@@ -1240,8 +1316,10 @@ export const transitAmbushPlugin: GamePlugin = {
     const playerGang = p.gangId ? state.gangs.find((g) => g.id === p.gangId) : null;
     const treatyStatus = playerGang ? getGangTreatyStatus(playerGang, gang.id) : null;
 
-    // 1. Check direct hostility: blood wars, beef, or individual hostile NPCs in this crew
-    const gangNpcs = state.npcs.filter((n) => n.alive && !n.inPrison && n.gangId === gang.id);
+    // 1. Check direct hostility: blood wars, beef, or local hostile NPCs in this crew
+    const gangNpcs = state.npcs.filter(
+      (n) => n.alive && !n.inPrison && isNpcInActiveSector(state, n) && n.gangId === gang.id
+    );
     const maxNpcGrudge = gangNpcs.reduce((m, n) => Math.max(m, n.grudgeScore), 0);
     const hasPersonalHostile = gangNpcs.some((n) => n.grudge === 'beef' || n.grudge === 'blood');
     const inBloodWar = treatyStatus === 'blood' || treatyStatus === 'war' || gang.grudge === 'blood';
@@ -1380,6 +1458,13 @@ export const npcSpiralsPlugin: GamePlugin = {
   name: 'NPC Spirals & Addiction',
   description: 'Family and homies developing dependency, street debt, or crash spirals.',
   defaultEnabled: true,
+  disableNote: 'Turning off pauses spiral triggers without wiping NPC history.',
+  onDisable: (state) => {
+    if (state.pendingEvent?.templateId?.startsWith('evt_spiral_')) {
+      state.pendingEvent = null;
+    }
+    return state;
+  },
 };
 
 export const worldPregnanciesPlugin: GamePlugin = {
@@ -1394,6 +1479,12 @@ export const neighborRegionPlugin: GamePlugin = {
   name: 'Neighboring Region & Sea Travel',
   description: 'Optional 8-sector ring of ghosted cities, towns, bridges, ferries, and open water around your city.',
   defaultEnabled: false,
+  disableNote: 'Turning off returns you and regional NPCs safely to your home city.',
+  onEnable: (state) => {
+    ensureRegionState(state);
+    return state;
+  },
+  onDisable: (state, helpers) => consolidateRegionOnDisable(state, helpers?.createNpc),
   onTurnTick: ({ state, rng, addFeed }) => {
     ensureRegionState(state);
     tickRegionMonthly(state, rng, addFeed);
@@ -1405,6 +1496,8 @@ export const cataclysmsPlugin: GamePlugin = {
   name: 'Rare Cataclysms',
   description: 'Ultra-rare multi-turn disasters: Mega-Tsunami, Zombie Outbreak, Major Quake, Solar EMP, and run-ending Asteroid.',
   defaultEnabled: false,
+  disableNote: 'Turning off clears any active cataclysm immediately.',
+  onDisable: (state) => clearCataclysmIfDisabled(state),
 };
 
 export const ALL_PLUGINS: GamePlugin[] = [
@@ -1431,6 +1524,32 @@ export function isPluginActive(state: GameState, pluginId: string): boolean {
     return def ? def.defaultEnabled : false;
   }
   return val;
+}
+
+export function togglePluginSafe(
+  prev: GameState,
+  pluginId: string,
+  nextEnabled: boolean,
+  helpers?: PluginToggleHelpers
+): { state: GameState; toast?: string } {
+  const plugin = ALL_PLUGINS.find((p) => p.id === pluginId);
+  let next: GameState = cloneGameState(prev);
+  next.settings.enabledPlugins = { ...next.settings.enabledPlugins, [pluginId]: nextEnabled };
+  if (nextEnabled) {
+    if (plugin?.onEnable) next = plugin.onEnable(next, helpers);
+    return { state: next, toast: plugin ? `${plugin.name} enabled.` : undefined };
+  }
+
+  let note = '';
+  if (pluginId === 'police' && (prev.prison || prev.pendingTrial || prev.player.wantedFugitive)) {
+    note = ' Active sentence/warrant cleared.';
+  } else if (pluginId === REGION_PLUGIN_ID && prev.region && prev.region.activeSectorKey !== 'C') {
+    note = ' Returned safely to home city.';
+  } else if ((pluginId === 'nemesis' || pluginId === 'transit_ambush') && prev.pendingAmbush) {
+    note = ' Active ambush cleared.';
+  }
+  if (plugin?.onDisable) next = plugin.onDisable(next, helpers);
+  return { state: next, toast: plugin ? `${plugin.name} paused.${note}` : undefined };
 }
 
 export function runTurnPlugins(ctx: PluginContext): void {

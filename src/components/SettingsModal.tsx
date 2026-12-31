@@ -2285,6 +2285,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           </span>
                         </div>
                         <span className="text-[10px] leading-snug text-[#9896a3]">{plugin.description}</span>
+                        {enabled && plugin.disableNote && (
+                          <span className="text-[9.5px] leading-snug text-[#6c6a76]">{plugin.disableNote}</span>
+                        )}
                       </button>
                     );
                   })}

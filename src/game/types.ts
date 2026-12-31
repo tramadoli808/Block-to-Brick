@@ -1541,13 +1541,30 @@ export interface PluginContext {
   addBanner: (banner: Omit<MilestoneBanner, 'id'>) => void;
 }
 
+export interface PluginToggleHelpers {
+  createNpc?: (
+    id: string,
+    role: string,
+    group: NpcGroup,
+    gangId: GangId | null,
+    tileId: string,
+    age: number,
+    bond: number,
+    rng: () => number,
+    overrides?: Partial<Npc>
+  ) => Npc;
+}
+
 export interface GamePlugin {
   id: string;
   name: string;
   description: string;
   defaultEnabled: boolean;
+  disableNote?: string;
   onTurnTick?: (ctx: PluginContext) => void;
   onGangTick?: (ctx: PluginContext) => void;
   onEventRoll?: (ctx: PluginContext) => PendingEvent | null;
   onTransitCheck?: (ctx: PluginContext, tile: Tile) => PendingAmbush | null;
+  onEnable?: (state: GameState, helpers?: PluginToggleHelpers) => GameState;
+  onDisable?: (state: GameState, helpers?: PluginToggleHelpers) => GameState;
 }

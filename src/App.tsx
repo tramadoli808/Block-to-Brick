@@ -186,7 +186,6 @@ import {
   uid,
   CATACLYSMS_PLUGIN_ID,
   CRISIS_META,
-  clearCataclysmIfDisabled,
   clearCityCrisis,
   getChaosScore,
   brokerRegionalPact,
@@ -231,12 +230,10 @@ import {
   takeOrPayLoan,
   treatCondition,
 } from './game/lifeSim';
-import { computeReminders, isPluginActive, runTransitPlugins } from './game/plugins';
+import { computeReminders, isPluginActive, runTransitPlugins, togglePluginSafe } from './game/plugins';
 import {
   buyBoat,
   buyRegionCargo,
-  consolidateRegionOnDisable,
-  ensureRegionState,
   executeSeaAction,
   getActiveBoat,
   getActiveRegionExits,
@@ -2145,29 +2142,16 @@ export default function App() {
   }, []);
 
   const togglePlugin = (pluginId: string) => {
-    setState((prev) => {
-      const current = isPluginActive(prev, pluginId);
-      const nextEnabled = !current;
-      const next: GameState = {
-        ...prev,
-        settings: {
-          ...prev.settings,
-          enabledPlugins: { ...prev.settings.enabledPlugins, [pluginId]: nextEnabled },
-        },
-      };
-      if (pluginId === REGION_PLUGIN_ID) {
-        if (nextEnabled) {
-          ensureRegionState(next);
-        } else {
-          setSelectedRegionKey(null);
-          return consolidateRegionOnDisable(next, createNpc);
-        }
-      }
-      if (pluginId === CATACLYSMS_PLUGIN_ID && !nextEnabled) {
-        return clearCataclysmIfDisabled(next);
-      }
-      return next;
+    const curr = stateRef.current;
+    const nextEnabled = !isPluginActive(curr, pluginId);
+    const { state: updated, toast } = togglePluginSafe(curr, pluginId, nextEnabled, {
+      createNpc,
     });
+    setState(updated);
+    if (pluginId === REGION_PLUGIN_ID && !nextEnabled) {
+      setSelectedRegionKey(null);
+    }
+    if (toast) setToast(toast);
   };
 
   // Intercept Android / browser back gestures so overlays/tabs close cleanly instead of exiting

@@ -7,6 +7,7 @@ import { recordDeath } from './legacy';
 import { killNpc } from './mortality';
 import { ensureTrackedNpcStats, shiftNpcStats } from './npcStats';
 import { buildTrialFromCrimes, recordPlayerCrime } from './prisonAndCourt';
+import { getActiveSectorKey, isNpcInActiveSector, isRecordInActiveSector, isRegionActive } from './region';
 import type {
   DrugStashMap,
   DrugTierId,
@@ -1306,35 +1307,48 @@ export function tickEscalatingRetaliationMonthly(
   const p = state.player;
   if (p.dead) return;
   const pGang = p.gangId ? state.gangs.find((g) => g.id === p.gangId) : null;
+  const gangsOn = (state.settings?.enabledPlugins?.gangs ?? true) !== false;
+  const activeSectorKey = isRegionActive(state) ? getActiveSectorKey(state) : undefined;
 
-  const beefGangs = pGang
-    ? state.gangs.filter((g) => {
-        if (!g.isActive || g.id === pGang.id) return false;
-        const st = getPairTreaty(pGang, g.id).status;
-        return st === 'beef';
-      })
-    : state.gangs.filter((g) => g.isActive && g.grudge === 'beef');
-  const bloodGangs = pGang
-    ? state.gangs.filter((g) => {
-        if (!g.isActive || g.id === pGang.id) return false;
-        const st = getPairTreaty(pGang, g.id).status;
-        return st === 'blood';
-      })
-    : state.gangs.filter((g) => g.isActive && (g.grudge === 'blood' || (g.relation ?? 0) <= -45));
+  const beefGangs = !gangsOn
+    ? []
+    : pGang
+      ? state.gangs.filter((g) => {
+          if (!g.isActive || g.id === pGang.id) return false;
+          const st = getPairTreaty(pGang, g.id).status;
+          return st === 'beef';
+        })
+      : state.gangs.filter((g) => g.isActive && g.grudge === 'beef');
+  const bloodGangs = !gangsOn
+    ? []
+    : pGang
+      ? state.gangs.filter((g) => {
+          if (!g.isActive || g.id === pGang.id) return false;
+          const st = getPairTreaty(pGang, g.id).status;
+          return st === 'blood';
+        })
+      : state.gangs.filter((g) => g.isActive && (g.grudge === 'blood' || (g.relation ?? 0) <= -45));
 
-  const beefNpcs = state.npcs.filter((n) => n.alive && !n.inPrison && n.grudge === 'beef');
-  const bloodNpcs = state.npcs.filter((n) => n.alive && !n.inPrison && n.grudge === 'blood');
+  const beefNpcs = state.npcs.filter(
+    (n) => n.alive && !n.inPrison && isNpcInActiveSector(state, n) && n.grudge === 'beef'
+  );
+  const bloodNpcs = state.npcs.filter(
+    (n) => n.alive && !n.inPrison && isNpcInActiveSector(state, n) && n.grudge === 'blood'
+  );
 
   const hasBeef = beefGangs.length > 0 || beefNpcs.length > 0;
   const hasBlood = bloodGangs.length > 0 || bloodNpcs.length > 0;
   if (!hasBeef && !hasBlood) return;
 
   const homeTile = state.tiles.find((t) => t.id === p.homeTileId);
-  const homeSuburbsMod = homeTile?.zone === 'suburbs' ? 0.55 : homeTile?.zone === 'hood' || homeTile?.zone === 'projects' ? 1.15 : 1;
-  const homeProp = state.properties.find((pr) => pr.tileId === p.homeTileId);
+  const homeZone = homeTile?.zone ?? p.primaryHomeInfo?.zone;
+  const homeSuburbsMod = homeZone === 'suburbs' ? 0.55 : homeZone === 'hood' || homeZone === 'projects' ? 1.15 : 1;
+  const homeProp = p.homeTileId
+    ? state.properties.find((pr) => pr.tileId === p.homeTileId && isRecordInActiveSector(state, pr.sectorKey))
+    : undefined;
   const homeFortified = (homeProp?.fortifiedTurns ?? 0) > 0;
 
-  // A. BEEF / BLOOD TIER: Vandalism against parked car & unfortified properties
+  // A. BEEF / BLOOD TIER: Vandalism against parked car & unfortified properties in the active city
   const vandalismChance = clamp(
     (beefGangs.length * 0.1 + beefNpcs.length * 0.08 + bloodGangs.length * 0.06) * homeSuburbsMod,
     0,
@@ -1349,7 +1363,9 @@ export function tickEscalatingRetaliationMonthly(
     ];
     const oppName = oppPool.length > 0 ? pick(oppPool, rng) : 'Opps';
     const cars = p.vehicles.filter((v) => !v.impounded && v.condition > 15);
-    const props = state.properties.filter((pr) => (pr.damagedMonths ?? 0) <= 0);
+    const props = state.properties.filter(
+      (pr) => isRecordInActiveSector(state, pr.sectorKey) && (pr.damagedMonths ?? 0) <= 0
+    );
 
     if (cars.length > 0 && (props.length === 0 || rng() < 0.52)) {
       const car = pick(cars, rng);
@@ -1359,7 +1375,8 @@ export function tickEscalatingRetaliationMonthly(
       p.stress = clamp(p.stress + 8, 0, 100);
       addFeed({
         category: 'conflict',
-        location: homeTile?.label ?? 'Curbside',
+        sectorKey: activeSectorKey,
+        location: homeTile?.label ?? `${state.city.name} Curbside`,
         title: `Opps Trashed Your ${car.name}`,
         body: `Found busted windshield glass and slashed rubber on your ${car.name}—${oppName} left a tag on the hood.`,
         deltas: [{ label: `-${dmg}% car cond`, tone: 'neg' }, { label: '+8 stress', tone: 'neutral' }],
@@ -1369,6 +1386,7 @@ export function tickEscalatingRetaliationMonthly(
       if ((targetProp.fortifiedTurns ?? 0) > 0) {
         addFeed({
           category: 'conflict',
+          sectorKey: activeSectorKey,
           location: targetProp.label,
           title: `Security Stopped Vandals at ${targetProp.label}`,
           body: `Crews tied to ${oppName} tried tagging and smashing locks overnight, but your reinforced cameras ran them off.`,
@@ -1381,6 +1399,7 @@ export function tickEscalatingRetaliationMonthly(
         addBanner({ title: 'Property Vandalized', detail: `${targetProp.label} hit by ${oppName} (rent paused).`, tone: 'brick' });
         addFeed({
           category: 'conflict',
+          sectorKey: activeSectorKey,
           location: targetProp.label,
           title: `Opps Brick-Tagged ${targetProp.label}`,
           body: `${oppName} shattered front glass and spray-painted warnings across ${targetProp.label}. Fortify or repair in Assets to restore rent.`,
@@ -1390,7 +1409,7 @@ export function tickEscalatingRetaliationMonthly(
     }
   }
 
-  // B. BLOOD WAR TIER: Loved ones / partners / 15+ relatives pressed & harmed on the block
+  // B. BLOOD WAR TIER: Loved ones / partners / 15+ relatives in this city pressed & harmed on the block
   if (!hasBlood) return;
   const pressChance = clamp(
     (bloodGangs.length * 0.14 + bloodNpcs.length * 0.12) * homeSuburbsMod * (homeFortified ? 0.65 : 1),
@@ -1399,13 +1418,14 @@ export function tickEscalatingRetaliationMonthly(
   );
   if (rng() >= pressChance) return;
 
-  // Strictly protect kids under 15
+  // Strictly protect kids under 15 and only target NPCs physically present in the active city
   const vulnerableCircle = state.npcs.filter(
     (n) =>
       n.alive &&
       !n.inPrison &&
       !n.cutOff &&
       n.age >= 15 &&
+      isNpcInActiveSector(state, n) &&
       (n.group === 'family' || n.group === 'partner' || n.group === 'homie' || n.group === 'crew') &&
       n.grudge !== 'blood'
   );
@@ -1461,6 +1481,7 @@ export function tickEscalatingRetaliationMonthly(
   });
   addFeed({
     category: 'conflict',
+    sectorKey: activeSectorKey,
     location: state.city.name,
     title: `Opps Pressed ${victim.name} on the Block`,
     body: `${attackerLabel} boxed ${victim.name} near the corner store—left them battered (${victim.hp} HP). Check People for clinic care or end the war.`,

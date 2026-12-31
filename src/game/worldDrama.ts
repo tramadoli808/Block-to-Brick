@@ -884,7 +884,8 @@ export function rollAutoProgressionEvent(state: GameState, rng: () => number): P
     }
   } else {
     /* ---------------- FREE LIFE BITLIFE-STYLE AUTO DRAMA ---------------- */
-    const spiralEvt = maybeRollSpiralEvent(state, rng);
+    const spiralsOn = state.settings?.enabledPlugins?.npc_spirals ?? true;
+    const spiralEvt = spiralsOn ? maybeRollSpiralEvent(state, rng) : null;
     if (spiralEvt) {
       push(2.7, spiralEvt, 3);
     }
@@ -942,8 +943,11 @@ export function rollAutoProgressionEvent(state: GameState, rng: () => number): P
       }
     }
 
+    const nemesisOn = state.settings?.enabledPlugins?.nemesis ?? true;
+    const gangsOn = state.settings?.enabledPlugins?.gangs ?? true;
+
     // 2. Named rival / nemesis confronts you, sets you up, or springs a war ambush
-    if (livingRivals.length > 0) {
+    if (nemesisOn && livingRivals.length > 0) {
       const riv = pick(livingRivals, rng);
       const rivGang = riv.gangId ? state.gangs.find((g) => g.id === riv.gangId) : null;
       const hasBlood = riv.grudge === 'blood';
@@ -985,6 +989,7 @@ export function rollAutoProgressionEvent(state: GameState, rng: () => number): P
     }
 
     const activeWar =
+      gangsOn &&
       pGang &&
       state.gangs.some((g) => {
         if (!g.isActive || g.id === pGang.id) return false;
@@ -992,7 +997,7 @@ export function rollAutoProgressionEvent(state: GameState, rng: () => number): P
         return st === 'blood' || st === 'war';
       });
     const personalBloodRivals = livingRivals.filter((r) => r.grudge === 'blood');
-    if ((Boolean(pGang) && activeWar) || personalBloodRivals.length > 0) {
+    if (nemesisOn && ((Boolean(pGang) && activeWar) || personalBloodRivals.length > 0)) {
       const shooter = personalBloodRivals[0] ?? (pGang ? livingRivals[0] : undefined);
       push(2.1, {
         id: `auto_gang_war_hit_${state.turn}`,
