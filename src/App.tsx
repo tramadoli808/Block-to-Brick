@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Bell,
@@ -39,27 +39,29 @@ import {
 import { AchievementToastStack, type AchievementToastItem } from './components/AchievementToastStack';
 import { ArmorySubTab, AssetsSubTab } from './components/ArmoryAssetsSubTabs';
 import { CityTabPanel } from './components/CityTabPanel';
-import { CityRagModal } from './components/CityRagModal';
 import { BorderCheckpointSheet, RegionCrossingSheet } from './components/RegionOverlay';
-import { DeathScreen } from './components/DeathScreen';
 import { GangCustomizerPanel } from './components/GangCustomizerPanel';
 import { IsoCityCanvas } from './components/IsoCityCanvas';
-import { IsoPrisonCanvas } from './components/IsoPrisonCanvas';
 import { PixelStatIcon, getDynamicStatColors } from './components/PixelStatIcons';
-import { InterviewModal } from './components/InterviewModal';
 import { OverlaysAndModals, type ConfirmDefectGangState, type NpcOutcomePopup } from './components/OverlaysAndModals';
 import { PixelPortrait, resolvePortraitTraits } from './components/PixelPortrait';
-import { PrisonConsole } from './components/PrisonConsole';
 import { PWAInstallButton, OfflineIndicator } from './components/PWAControls';
 import { ensureTrackedNpcStats, getNpcStatusSummary, isTrackedNpc } from './game/npcStats';
 import { RadioMiniBar } from './components/RadioMiniBar';
 import { SelfGangTab } from './components/SelfGangTab';
 import { SelfLifeTab } from './components/SelfLifeTab';
-import { SettingsModal, type SettingsModalTab } from './components/SettingsModal';
+import type { SettingsModalTab } from './components/SettingsModal';
 import { SplashScreen } from './components/SplashScreen';
 import { SpotlightTutorial } from './components/SpotlightTutorial';
-import { TrophyDrawer } from './components/TrophyDrawer';
 import { TypewriterText } from './components/TypewriterText';
+
+const CityRagModal = lazy(() => import('./components/CityRagModal').then((m) => ({ default: m.CityRagModal })));
+const DeathScreen = lazy(() => import('./components/DeathScreen').then((m) => ({ default: m.DeathScreen })));
+const InterviewModal = lazy(() => import('./components/InterviewModal').then((m) => ({ default: m.InterviewModal })));
+const IsoPrisonCanvas = lazy(() => import('./components/IsoPrisonCanvas').then((m) => ({ default: m.IsoPrisonCanvas })));
+const PrisonConsole = lazy(() => import('./components/PrisonConsole').then((m) => ({ default: m.PrisonConsole })));
+const SettingsModal = lazy(() => import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })));
+const TrophyDrawer = lazy(() => import('./components/TrophyDrawer').then((m) => ({ default: m.TrophyDrawer })));
 import { ambientAudio } from './game/ambientAudio';
 import { playSfx } from './game/audio';
 import { DEFAULT_RADIO_SETTINGS, radioEngine } from './game/radioEngine';
@@ -560,11 +562,26 @@ export default function App() {
   const showSplashRef = useRef<boolean>(showSplash);
   showSplashRef.current = showSplash;
   const wipeNewCityRef = useRef<() => void>(() => {});
+  const lifetimeProfileRef = useRef<LifetimeProfile>(lifetimeProfile);
+  lifetimeProfileRef.current = lifetimeProfile;
+  const profileSaveTimerRef = useRef<number | null>(null);
+  const profileDirtyRef = useRef<boolean>(false);
 
-  // Always flush pending save when app backgrounds, page hides, or component unmounts
+  const flushProfileSave = useCallback((target?: LifetimeProfile) => {
+    if (profileSaveTimerRef.current !== null) {
+      window.clearTimeout(profileSaveTimerRef.current);
+      profileSaveTimerRef.current = null;
+    }
+    const prof = target ?? lifetimeProfileRef.current;
+    saveLifetimeProfile(prof);
+    profileDirtyRef.current = false;
+  }, []);
+
+  // Always flush pending save & lifetime profile when app backgrounds, page hides, or unmounts
   useEffect(() => {
     const flushIfDirty = () => {
       if (saveDirtyRef.current && !showSplashRef.current) flushAutoSave(stateRef.current);
+      if (profileDirtyRef.current) flushProfileSave(lifetimeProfileRef.current);
     };
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') flushIfDirty();
@@ -578,35 +595,63 @@ export default function App() {
       window.removeEventListener('beforeunload', flushIfDirty);
       flushIfDirty();
     };
-  }, [flushAutoSave]);
+  }, [flushAutoSave, flushProfileSave]);
 
-  // Sync lifetime stats & evaluate achievements on gameplay state transitions
+  // Sync lifetime stats & evaluate achievements only when relevant state slices change
   useEffect(() => {
     if (showSplash) return;
     const prev = prevStateForAchRef.current;
     prevStateForAchRef.current = state;
     if (!state.player.hasStarted) return;
 
-    setLifetimeProfile((currProfile) => {
-      const synced = syncStatsFromStateTransition(prev, state, currProfile);
-      const { profile: nextProfile, newlyUnlocked } = evaluateAchievements(state, synced);
-      const changed = nextProfile !== synced || synced !== currProfile;
-      if (changed) saveLifetimeProfile(nextProfile);
+    if (
+      prev &&
+      prev.player === state.player &&
+      prev.properties === state.properties &&
+      prev.npcs === state.npcs &&
+      prev.prison === state.prison &&
+      prev.monthlyLeads === state.monthlyLeads &&
+      prev.rackets === state.rackets &&
+      prev.region === state.region &&
+      prev.turn === state.turn &&
+      prev.turnActions === state.turnActions &&
+      prev.feed[0]?.id === state.feed[0]?.id &&
+      prev.settings.enabledPlugins === state.settings.enabledPlugins
+    ) {
+      return;
+    }
 
-      if (newlyUnlocked.length > 0) {
-        setUnseenAchievements((c) => c + newlyUnlocked.length);
-        setAchievementToasts((prevToasts) => [
-          ...prevToasts,
-          ...newlyUnlocked.map((achievement) => ({
-            instanceId: uid('ach_toast'),
-            achievement,
-          })),
-        ]);
-        playSfx('milestone', stateRef.current.settings.muted);
-      }
-      return changed ? nextProfile : currProfile;
-    });
-  }, [state, showSplash]);
+    const currProfile = lifetimeProfileRef.current;
+    const synced = syncStatsFromStateTransition(prev, state, currProfile);
+    const { profile: nextProfile, newlyUnlocked } = evaluateAchievements(state, synced);
+    const statsChanged = synced !== currProfile;
+    const unlockedChanged = nextProfile !== synced;
+
+    if (!statsChanged && !unlockedChanged) return;
+
+    lifetimeProfileRef.current = nextProfile;
+    setLifetimeProfile(nextProfile);
+
+    if (unlockedChanged) {
+      // Unlocks persist immediately so players never lose a trophy
+      flushProfileSave(nextProfile);
+      setUnseenAchievements((c) => c + newlyUnlocked.length);
+      setAchievementToasts((prevToasts) => [
+        ...prevToasts,
+        ...newlyUnlocked.map((achievement) => ({
+          instanceId: uid('ach_toast'),
+          achievement,
+        })),
+      ]);
+      playSfx('milestone', stateRef.current.settings.muted);
+    } else {
+      profileDirtyRef.current = true;
+      if (profileSaveTimerRef.current !== null) window.clearTimeout(profileSaveTimerRef.current);
+      profileSaveTimerRef.current = window.setTimeout(() => {
+        flushProfileSave(lifetimeProfileRef.current);
+      }, 600);
+    }
+  }, [state, showSplash, flushProfileSave]);
 
   // Auto-open spotlight tutorial on first run once player steps into the city
   useEffect(() => {
@@ -2059,14 +2104,31 @@ export default function App() {
     });
   }, [state.settings.ambientEnabled, state.settings.ambientVolume, state.settings.muted]);
 
+  const isCanvasPaused = Boolean(
+    settingsOpen ||
+      trophyDrawerOpen ||
+      ragOpen ||
+      interviewSession ||
+      confirmDanger ||
+      confirmDefectGang ||
+      npcOutcome ||
+      selectedRegionKey ||
+      state.pendingTrial ||
+      state.pendingEvent ||
+      state.pendingAmbush ||
+      state.pendingEncounter ||
+      state.pendingCheckpoint ||
+      ((state.pendingAlerts?.length ?? 0) > 0 && (state.settings.alertPopupMode ?? 'important') !== 'off')
+  );
+
   useEffect(() => {
     ambientAudio.updateScene({
       dead: isDead,
       inPrison,
-      isMapVisible: activeTab === 'map',
+      isMapVisible: activeTab === 'map' && !isCanvasPaused,
       crisisKind: activeCrisisKind,
     });
-  }, [isDead, inPrison, activeTab, activeCrisisKind]);
+  }, [isDead, inPrison, activeTab, isCanvasPaused, activeCrisisKind]);
 
   useEffect(() => {
     radioEngine.setMoodState({
@@ -2094,10 +2156,27 @@ export default function App() {
   }, [isDead, inPrison, hasCombat, hasTrial, hasModal, inBloodWar, activeCrisisKind]);
 
   const regionEnabled = isPluginActive(state, REGION_PLUGIN_ID);
+  const EMPTY_LEADS = useMemo(() => [] as typeof state.monthlyLeads, []);
   const regionExits = useMemo(
     () => (regionEnabled && state.region ? getActiveRegionExits(state) : []),
     [regionEnabled, state.region, state.tiles, state.city.gridSize]
   );
+  const activeSectorMemorials = useMemo(
+    () => state.memorials.filter((m) => isRecordInActiveSector(state, m.sectorKey)),
+    [state.memorials, state.region?.activeSectorKey, regionEnabled]
+  );
+  const handleToggleTerritories = useCallback(() => {
+    setShowTerritories((v) => !v);
+    playSfx('click', stateRef.current.settings.muted);
+  }, []);
+  const handleMapSelectTile = useCallback((id: string) => {
+    setSelectedTileId(id);
+    playSfx('click', stateRef.current.settings.muted);
+  }, []);
+  const handleMapSelectNeighbor = useCallback((key: RegionSectorKey) => {
+    setSelectedRegionKey(key);
+    playSfx('click', stateRef.current.settings.muted);
+  }, []);
 
   const togglePlugin = (pluginId: string) => {
     setState((prev) => {
@@ -2523,6 +2602,7 @@ export default function App() {
             region={state.region}
             regionExits={[]}
             showcaseMode
+            paused={settingsOpen}
           />
         </SplashScreen>
       </div>
@@ -3271,27 +3351,37 @@ export default function App() {
           </div>
         </div>
 
-        <SettingsModal
-          open={settingsOpen}
-          initialTab={settingsInitialTab}
-          state={state}
-          onClose={() => setSettingsOpen(false)}
-          onUpdateSettings={updateSettings}
-          onTogglePlugin={togglePlugin}
-          onManualSave={() => setState((prev) => saveGameNow(prev))}
-          onImportState={(imported) => {
-            setState(imported);
-            setSetupCityName(imported.city.name);
-            setSetupYear(String(imported.timeline_year));
-            setSetupGangs(imported.gangs.map((g) => ({ ...g })));
-            setSelectedTileId(imported.player.homeTileId || getFallbackHomeTileId(imported));
-          }}
-          onWipeNewCity={handleWipeNewCity}
-          onApplyCityPools={handleApplyCityPools}
-          onSyncCustomGangs={handleSyncCustomGangs}
-          onCustomPacksChanged={handleCustomPacksChanged}
-          onDevUpdateState={devMode ? (next) => setState(next) : undefined}
-        />
+        {settingsOpen && (
+          <Suspense
+            fallback={
+              <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0a0a0c]/85 text-xs text-[#9896a3]">
+                Loading settings...
+              </div>
+            }
+          >
+            <SettingsModal
+              open={settingsOpen}
+              initialTab={settingsInitialTab}
+              state={state}
+              onClose={() => setSettingsOpen(false)}
+              onUpdateSettings={updateSettings}
+              onTogglePlugin={togglePlugin}
+              onManualSave={() => setState((prev) => saveGameNow(prev))}
+              onImportState={(imported) => {
+                setState(imported);
+                setSetupCityName(imported.city.name);
+                setSetupYear(String(imported.timeline_year));
+                setSetupGangs(imported.gangs.map((g) => ({ ...g })));
+                setSelectedTileId(imported.player.homeTileId || getFallbackHomeTileId(imported));
+              }}
+              onWipeNewCity={handleWipeNewCity}
+              onApplyCityPools={handleApplyCityPools}
+              onSyncCustomGangs={handleSyncCustomGangs}
+              onCustomPacksChanged={handleCustomPacksChanged}
+              onDevUpdateState={devMode ? (next) => setState(next) : undefined}
+            />
+          </Suspense>
+        )}
         <OfflineIndicator />
       </div>
     );
@@ -3301,38 +3391,46 @@ export default function App() {
 
   if (state.player.dead) {
     return (
-      <DeathScreen
-        state={state}
-        playerGang={playerGang}
-        onContinueAsHeir={(heirId) => {
-          const nextState = continueAsHeir(state, heirId);
-          const nextHome = nextState.player.homeTileId || getFallbackHomeTileId(nextState);
-          const homeTile = nextState.tiles.find((t) => t.id === nextHome);
-          setState(nextState);
-          setSelectedNpcId(null);
-          setSelectedTileId(nextHome);
-          if (homeTile) setFocusRequest({ col: homeTile.col, row: homeTile.row, nonce: Date.now() });
-          setSelfSubTab('profile');
-          setFeedFilter('all');
-          setShowTerritories(false);
-          setActiveTab('map');
-          playSfx('milestone', state.settings.muted);
-        }}
-        onSameTimeline={() => {
-          const nextState = sameTimelineNewRun(state);
-          const nextHome = nextState.player.homeTileId || getFallbackHomeTileId(nextState);
-          const homeTile = nextState.tiles.find((t) => t.id === nextHome);
-          setState(nextState);
-          setSelectedNpcId(null);
-          setSelectedTileId(nextHome);
-          if (homeTile) setFocusRequest({ col: homeTile.col, row: homeTile.row, nonce: Date.now() });
-          setSelfSubTab('profile');
-          setFeedFilter('all');
-          setActiveTab('map');
-          playSfx('turn', state.settings.muted);
-        }}
-        onWipeNewCity={handleWipeNewCity}
-      />
+      <Suspense
+        fallback={
+          <div className="flex h-screen w-screen items-center justify-center bg-[#0a0a0c] text-xs text-[#9896a3]">
+            Loading obituary...
+          </div>
+        }
+      >
+        <DeathScreen
+          state={state}
+          playerGang={playerGang}
+          onContinueAsHeir={(heirId) => {
+            const nextState = continueAsHeir(state, heirId);
+            const nextHome = nextState.player.homeTileId || getFallbackHomeTileId(nextState);
+            const homeTile = nextState.tiles.find((t) => t.id === nextHome);
+            setState(nextState);
+            setSelectedNpcId(null);
+            setSelectedTileId(nextHome);
+            if (homeTile) setFocusRequest({ col: homeTile.col, row: homeTile.row, nonce: Date.now() });
+            setSelfSubTab('profile');
+            setFeedFilter('all');
+            setShowTerritories(false);
+            setActiveTab('map');
+            playSfx('milestone', state.settings.muted);
+          }}
+          onSameTimeline={() => {
+            const nextState = sameTimelineNewRun(state);
+            const nextHome = nextState.player.homeTileId || getFallbackHomeTileId(nextState);
+            const homeTile = nextState.tiles.find((t) => t.id === nextHome);
+            setState(nextState);
+            setSelectedNpcId(null);
+            setSelectedTileId(nextHome);
+            if (homeTile) setFocusRequest({ col: homeTile.col, row: homeTile.row, nonce: Date.now() });
+            setSelfSubTab('profile');
+            setFeedFilter('all');
+            setActiveTab('map');
+            playSfx('turn', state.settings.muted);
+          }}
+          onWipeNewCity={handleWipeNewCity}
+        />
+      </Suspense>
     );
   }
 
@@ -5185,11 +5283,20 @@ export default function App() {
           <div className="grid h-full w-full grid-cols-1 lg:grid-cols-[1fr_320px]">
             <div data-tour-id="tour-map" className="relative h-full min-h-0">
               {state.prison ? (
-                <IsoPrisonCanvas
-                  state={state}
-                  timeOfDay={state.city.timeOfDay}
-                  onAction={handlePrisonAction}
-                />
+                <Suspense
+                  fallback={
+                    <div className="flex h-full w-full items-center justify-center bg-[#0a0a0c] text-xs text-[#9896a3]">
+                      Loading county yard...
+                    </div>
+                  }
+                >
+                  <IsoPrisonCanvas
+                    state={state}
+                    timeOfDay={state.city.timeOfDay}
+                    onAction={handlePrisonAction}
+                    paused={isCanvasPaused}
+                  />
+                </Suspense>
               ) : (
                 <IsoCityCanvas
                   tiles={state.tiles}
@@ -5197,7 +5304,7 @@ export default function App() {
                   roads={state.roads}
                   gangs={state.gangs}
                   player={state.player}
-                  memorials={state.memorials.filter((m) => isRecordInActiveSector(state, m.sectorKey))}
+                  memorials={activeSectorMemorials}
                   selectedTileId={selectedTileId}
                   pendingAmbush={state.pendingAmbush}
                   settings={state.settings}
@@ -5206,27 +5313,19 @@ export default function App() {
                   crisisKind={state.city.activeCrisis?.kind ?? null}
                   chaosScore={getChaosScore(state)}
                   showTerritories={showTerritories}
-                  onToggleTerritories={() => {
-                    setShowTerritories((v) => !v);
-                    playSfx('click', state.settings.muted);
-                  }}
+                  onToggleTerritories={handleToggleTerritories}
                   focusRequest={focusRequest}
                   citySeed={state.city.seed}
                   cityBiome={state.city.biome}
                   railLine={state.city.railLine ?? null}
                   trainTriggerNonce={trainTriggerNonce}
-                  monthlyLeads={state.monthlyLeads ?? []}
-                  onSelectTile={(id) => {
-                    setSelectedTileId(id);
-                    playSfx('click', state.settings.muted);
-                  }}
+                  monthlyLeads={state.monthlyLeads ?? EMPTY_LEADS}
+                  onSelectTile={handleMapSelectTile}
                   regionEnabled={regionEnabled}
                   region={state.region}
                   regionExits={regionExits}
-                  onSelectNeighbor={(key) => {
-                    setSelectedRegionKey(key);
-                    playSfx('click', state.settings.muted);
-                  }}
+                  onSelectNeighbor={handleMapSelectNeighbor}
+                  paused={isCanvasPaused}
                 />
               )}
 
@@ -5406,15 +5505,23 @@ export default function App() {
             <aside className="hidden h-full flex-col overflow-y-auto border-l border-[#262632] bg-[#111115] lg:flex">
               {state.prison ? (
                 <div className="p-3">
-                  <PrisonConsole
-                    state={state}
-                    onAction={handlePrisonAction}
-                    onInmateAction={handlePodInmateAction}
-                    onKeepHeadDown={handleKeepHeadDown}
-                    onSetState={setState}
-                    onToast={setToast}
-                    headingFont={headingFont}
-                  />
+                  <Suspense
+                    fallback={
+                      <div className="border border-[#262632] bg-[#0a0a0c] px-3 py-6 text-center text-[11px] text-[#9896a3]">
+                        Loading prison console...
+                      </div>
+                    }
+                  >
+                    <PrisonConsole
+                      state={state}
+                      onAction={handlePrisonAction}
+                      onInmateAction={handlePodInmateAction}
+                      onKeepHeadDown={handleKeepHeadDown}
+                      onSetState={setState}
+                      onToast={setToast}
+                      headingFont={headingFont}
+                    />
+                  </Suspense>
                 </div>
               ) : (
                 <>
@@ -6179,15 +6286,23 @@ export default function App() {
           <div className="touch-scroll h-full overflow-y-auto px-3 pt-3.5 pb-8 sm:px-5 sm:py-4">
             <div className="mx-auto w-full max-w-5xl space-y-4">
               {state.prison ? (
-                <PrisonConsole
-                  state={state}
-                  onAction={handlePrisonAction}
-                  onInmateAction={handlePodInmateAction}
-                  onKeepHeadDown={handleKeepHeadDown}
-                  onSetState={setState}
-                  onToast={setToast}
-                  headingFont={headingFont}
-                />
+                <Suspense
+                  fallback={
+                    <div className="border border-[#262632] bg-[#0a0a0c] px-3 py-6 text-center text-[11px] text-[#9896a3]">
+                      Loading prison console...
+                    </div>
+                  }
+                >
+                  <PrisonConsole
+                    state={state}
+                    onAction={handlePrisonAction}
+                    onInmateAction={handlePodInmateAction}
+                    onKeepHeadDown={handleKeepHeadDown}
+                    onSetState={setState}
+                    onToast={setToast}
+                    headingFont={headingFont}
+                  />
+                </Suspense>
               ) : (
                 <>
                   {/* 5-way Consolidated Sub-Nav */}
@@ -7883,86 +7998,116 @@ export default function App() {
         }}
       />
 
-      <InterviewModal
-        session={interviewSession}
-        state={state}
-        headingFont={headingFont}
-        onAnswer={(optionId) => {
-          if (!interviewSession) return;
-          const res = answerInterviewQuestion(state, interviewSession, optionId);
-          setState(res.state);
-          setInterviewSession(res.session);
-          if (res.session.outcome === 'hired') playSfx('milestone', state.settings.muted);
-          else if (res.session.outcome === 'rejected') playSfx('hit', state.settings.muted);
-          else playSfx('click', state.settings.muted);
-        }}
-        onClose={() => {
-          setInterviewSession(null);
-          playSfx('click', state.settings.muted);
-        }}
-      />
+      {interviewSession && (
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-[56] flex items-center justify-center bg-[#0a0a0c]/85 text-xs text-[#9896a3]">
+              Loading interview...
+            </div>
+          }
+        >
+          <InterviewModal
+            session={interviewSession}
+            state={state}
+            headingFont={headingFont}
+            onAnswer={(optionId) => {
+              if (!interviewSession) return;
+              const res = answerInterviewQuestion(state, interviewSession, optionId);
+              setState(res.state);
+              setInterviewSession(res.session);
+              if (res.session.outcome === 'hired') playSfx('milestone', state.settings.muted);
+              else if (res.session.outcome === 'rejected') playSfx('hit', state.settings.muted);
+              else playSfx('click', state.settings.muted);
+            }}
+            onClose={() => {
+              setInterviewSession(null);
+              playSfx('click', state.settings.muted);
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* THE CITY RAG NEWSPAPER READER */}
-      <CityRagModal
-        open={ragOpen}
-        state={state}
-        onClose={() => setRagOpen(false)}
-        onJumpToTile={jumpToTile}
-        onOpenWorldWire={() => {
-          setActiveTab('feed');
-          setFeedSubTab('news');
-        }}
-      />
+      {ragOpen && (
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0a0a0c]/85 text-xs text-[#9896a3]">
+              Loading newspaper...
+            </div>
+          }
+        >
+          <CityRagModal
+            open={ragOpen}
+            state={state}
+            onClose={() => setRagOpen(false)}
+            onJumpToTile={jumpToTile}
+            onOpenWorldWire={() => {
+              setActiveTab('feed');
+              setFeedSubTab('news');
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* SETTINGS & MODULES MODAL */}
-      <SettingsModal
-        open={settingsOpen}
-        initialTab={settingsInitialTab}
-        state={state}
-        selectedTileId={selectedTileId}
-        onClose={() => setSettingsOpen(false)}
-        onUpdateSettings={updateSettings}
-        onTogglePlugin={togglePlugin}
-        onManualSave={() => setState((prev) => saveGameNow(prev))}
-        onImportState={(imported) => {
-          setState(imported);
-          setSelectedTileId(imported.player.homeTileId || getFallbackHomeTileId(imported));
-        }}
-        onWipeNewCity={handleWipeNewCity}
-        onApplyCityPools={handleApplyCityPools}
-        onSyncCustomGangs={handleSyncCustomGangs}
-        onCustomPacksChanged={handleCustomPacksChanged}
-        onTriggerCrisis={
-          devMode
-            ? (kind) => {
-                const isDry =
-                  state.city.geographyType === 'inland_corridor' ||
-                  state.city.geographyType === 'Inland Corridor' ||
-                  Boolean(state.region?.isLandlocked);
-                setState((prev) => (kind ? triggerManualCrisis(prev, kind) : clearCityCrisis(prev)));
-                playSfx(kind ? 'ambush' : 'click', state.settings.muted);
-                setToast(
-                  kind
-                    ? kind === 'tsunami' && isDry
-                      ? `${CRISIS_META[kind].title} manually forced (inland city override).`
-                      : `${CRISIS_META[kind].title} triggered.`
-                    : 'City crisis cleared.'
-                );
-              }
-            : undefined
-        }
-        onDevUpdateState={devMode ? (next) => setState(next) : undefined}
-        onDevFocusTile={
-          devMode
-            ? (col, row) => {
-                setSelectedTileId(`${col},${row}`);
-                setFocusRequest({ col, row, nonce: Date.now() });
-              }
-            : undefined
-        }
-        onSendTrain={devMode ? () => setTrainTriggerNonce((n) => n + 1) : undefined}
-        onReplayTutorial={handleReplayTutorial}
-      />
+      {settingsOpen && (
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0a0a0c]/85 text-xs text-[#9896a3]">
+              Loading settings...
+            </div>
+          }
+        >
+          <SettingsModal
+            open={settingsOpen}
+            initialTab={settingsInitialTab}
+            state={state}
+            selectedTileId={selectedTileId}
+            onClose={() => setSettingsOpen(false)}
+            onUpdateSettings={updateSettings}
+            onTogglePlugin={togglePlugin}
+            onManualSave={() => setState((prev) => saveGameNow(prev))}
+            onImportState={(imported) => {
+              setState(imported);
+              setSelectedTileId(imported.player.homeTileId || getFallbackHomeTileId(imported));
+            }}
+            onWipeNewCity={handleWipeNewCity}
+            onApplyCityPools={handleApplyCityPools}
+            onSyncCustomGangs={handleSyncCustomGangs}
+            onCustomPacksChanged={handleCustomPacksChanged}
+            onTriggerCrisis={
+              devMode
+                ? (kind) => {
+                    const isDry =
+                      state.city.geographyType === 'inland_corridor' ||
+                      state.city.geographyType === 'Inland Corridor' ||
+                      Boolean(state.region?.isLandlocked);
+                    setState((prev) => (kind ? triggerManualCrisis(prev, kind) : clearCityCrisis(prev)));
+                    playSfx(kind ? 'ambush' : 'click', state.settings.muted);
+                    setToast(
+                      kind
+                        ? kind === 'tsunami' && isDry
+                          ? `${CRISIS_META[kind].title} manually forced (inland city override).`
+                          : `${CRISIS_META[kind].title} triggered.`
+                        : 'City crisis cleared.'
+                    );
+                  }
+                : undefined
+            }
+            onDevUpdateState={devMode ? (next) => setState(next) : undefined}
+            onDevFocusTile={
+              devMode
+                ? (col, row) => {
+                    setSelectedTileId(`${col},${row}`);
+                    setFocusRequest({ col, row, nonce: Date.now() });
+                  }
+                : undefined
+            }
+            onSendTrain={devMode ? () => setTrainTriggerNonce((n) => n + 1) : undefined}
+            onReplayTutorial={handleReplayTutorial}
+          />
+        </Suspense>
+      )}
 
       <AchievementToastStack
         items={achievementToasts}
@@ -7970,15 +8115,25 @@ export default function App() {
         onOpenDrawer={handleOpenTrophyFromToast}
       />
 
-      <TrophyDrawer
-        open={trophyDrawerOpen}
-        initialCategory={trophyCategory}
-        profile={lifetimeProfile}
-        state={state}
-        onClose={() => setTrophyDrawerOpen(false)}
-        onTogglePerks={handleTogglePerks}
-        onReplayTutorial={handleReplayTutorial}
-      />
+      {trophyDrawerOpen && (
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0a0a0c]/85 text-xs text-[#9896a3]">
+              Loading trophies...
+            </div>
+          }
+        >
+          <TrophyDrawer
+            open={trophyDrawerOpen}
+            initialCategory={trophyCategory}
+            profile={lifetimeProfile}
+            state={state}
+            onClose={() => setTrophyDrawerOpen(false)}
+            onTogglePerks={handleTogglePerks}
+            onReplayTutorial={handleReplayTutorial}
+          />
+        </Suspense>
+      )}
 
       <SpotlightTutorial
         open={

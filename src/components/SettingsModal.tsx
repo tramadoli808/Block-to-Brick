@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   ClipboardCopy,
@@ -76,7 +76,9 @@ import {
   slugifyFilename,
 } from '../game/stylePacks';
 import { ColorGradeEditor } from './ColorGradeEditor';
-import { DevToolsPanel } from './DevToolsPanel';
+const DevToolsPanel = lazy(() =>
+  import('./DevToolsPanel').then((m) => ({ default: m.DevToolsPanel }))
+);
 import { GangCustomizerPanel } from './GangCustomizerPanel';
 import { PixelPortrait } from './PixelPortrait';
 import { PWAInstallButton } from './PWAControls';
@@ -2428,17 +2430,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {/* ===================== TAB 5: DEV CONSOLE ===================== */}
           {activeTab === 'dev' && onDevUpdateState && (
-            <DevToolsPanel
-              state={state}
-              selectedTileId={selectedTileId}
-              onUpdateState={onDevUpdateState}
-              onFocusTile={onDevFocusTile}
-              onTriggerCrisis={onTriggerCrisis}
-              onStatus={(msg) => setStatusMsg(msg)}
-              onCloseAfterSpawn={onClose}
-              onWipeNewCity={onWipeNewCity}
-              onSendTrain={onSendTrain}
-            />
+            <Suspense
+              fallback={
+                <div className="border border-[#262632] bg-[#0a0a0c] px-3 py-6 text-center text-[11px] text-[#9896a3]">
+                  Loading dev console...
+                </div>
+              }
+            >
+              <DevToolsPanel
+                state={state}
+                selectedTileId={selectedTileId}
+                onUpdateState={onDevUpdateState}
+                onFocusTile={onDevFocusTile}
+                onTriggerCrisis={onTriggerCrisis}
+                onStatus={(msg) => setStatusMsg(msg)}
+                onCloseAfterSpawn={onClose}
+                onWipeNewCity={onWipeNewCity}
+                onSendTrain={onSendTrain}
+              />
+            </Suspense>
           )}
         </div>
       </div>

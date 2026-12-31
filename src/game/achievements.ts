@@ -1077,121 +1077,209 @@ export function syncStatsFromStateTransition(
   next: GameState,
   profile: LifetimeProfile
 ): LifetimeProfile {
-  const s: LifetimeStats = {
-    ...profile.stats,
-    visitedSectorKeys: [...profile.stats.visitedSectorKeys],
-  };
+  const ps = profile.stats;
+  let runsStarted = ps.runsStarted;
+  let totalTurns = ps.totalTurns;
+  let totalCashEarned = ps.totalCashEarned;
+  let mealsEaten = ps.mealsEaten;
+  let workoutsCompleted = ps.workoutsCompleted;
+  let propertiesBought = ps.propertiesBought;
+  let gangJoinedCount = ps.gangJoinedCount;
+  let prisonStints = ps.prisonStints;
+  let heirsContinued = ps.heirsContinued;
+  let leadsClaimed = ps.leadsClaimed;
 
   if (prev) {
     if (!prev.player.hasStarted && next.player.hasStarted) {
-      s.runsStarted += 1;
+      runsStarted += 1;
     }
     if (next.turn > prev.turn && next.player.hasStarted) {
-      s.totalTurns += next.turn - prev.turn;
+      totalTurns += next.turn - prev.turn;
     }
     const prevFunds = (prev.player.cash ?? 0) + (prev.player.bank ?? 0);
     const nextFunds = (next.player.cash ?? 0) + (next.player.bank ?? 0);
-    if (next.player.hasStarted && prev.player.hasStarted && nextFunds > prevFunds && next.player.timelineGen === prev.player.timelineGen) {
-      s.totalCashEarned += nextFunds - prevFunds;
+    if (
+      next.player.hasStarted &&
+      prev.player.hasStarted &&
+      nextFunds > prevFunds &&
+      next.player.timelineGen === prev.player.timelineGen
+    ) {
+      totalCashEarned += nextFunds - prevFunds;
     }
-    const prevMeals =
-      (prev.turnActions?.['body:quick_meal'] ?? 0) +
-      (prev.turnActions?.['body:meal_prep'] ?? 0) +
-      (prev.turnActions?.['body:protein'] ?? 0);
-    const nextMeals =
-      (next.turnActions?.['body:quick_meal'] ?? 0) +
-      (next.turnActions?.['body:meal_prep'] ?? 0) +
-      (next.turnActions?.['body:protein'] ?? 0);
-    if (nextMeals > prevMeals) {
-      s.mealsEaten += nextMeals - prevMeals;
-    }
+    if (prev.turnActions !== next.turnActions) {
+      const prevMeals =
+        (prev.turnActions?.['body:quick_meal'] ?? 0) +
+        (prev.turnActions?.['body:meal_prep'] ?? 0) +
+        (prev.turnActions?.['body:protein'] ?? 0);
+      const nextMeals =
+        (next.turnActions?.['body:quick_meal'] ?? 0) +
+        (next.turnActions?.['body:meal_prep'] ?? 0) +
+        (next.turnActions?.['body:protein'] ?? 0);
+      if (nextMeals > prevMeals) {
+        mealsEaten += nextMeals - prevMeals;
+      }
 
-    const prevWorkouts =
-      (prev.turnActions?.['body:train'] ?? 0) + (prev.turnActions?.['body:cardio_bag'] ?? 0);
-    const nextWorkouts =
-      (next.turnActions?.['body:train'] ?? 0) + (next.turnActions?.['body:cardio_bag'] ?? 0);
-    if (nextWorkouts > prevWorkouts) {
-      s.workoutsCompleted += nextWorkouts - prevWorkouts;
+      const prevWorkouts =
+        (prev.turnActions?.['body:train'] ?? 0) + (prev.turnActions?.['body:cardio_bag'] ?? 0);
+      const nextWorkouts =
+        (next.turnActions?.['body:train'] ?? 0) + (next.turnActions?.['body:cardio_bag'] ?? 0);
+      if (nextWorkouts > prevWorkouts) {
+        workoutsCompleted += nextWorkouts - prevWorkouts;
+      }
     }
 
     if (next.properties.length > prev.properties.length && next.player.timelineGen === prev.player.timelineGen) {
-      s.propertiesBought += next.properties.length - prev.properties.length;
+      propertiesBought += next.properties.length - prev.properties.length;
     }
 
     if (!prev.player.gangId && next.player.gangId && next.player.hasStarted) {
-      s.gangJoinedCount += 1;
+      gangJoinedCount += 1;
     }
 
     if (prev.prison && !next.prison && !next.player.dead) {
-      s.prisonStints += 1;
+      prisonStints += 1;
     }
 
     if (
       next.player.timelineGen > prev.player.timelineGen &&
       next.feed[0]?.id?.startsWith('f_heir')
     ) {
-      s.heirsContinued += 1;
+      heirsContinued += 1;
     }
 
-    const prevClaimedIds = new Set((prev.monthlyLeads ?? []).filter((l) => l.claimed).map((l) => l.id));
-    for (const l of next.monthlyLeads ?? []) {
-      if (l.claimed && !prevClaimedIds.has(l.id)) {
-        s.leadsClaimed += 1;
+    if (next.monthlyLeads !== prev.monthlyLeads && (next.monthlyLeads?.length ?? 0) > 0) {
+      const hasClaimed = next.monthlyLeads!.some((l) => l.claimed);
+      if (hasClaimed) {
+        const prevClaimedIds = new Set((prev.monthlyLeads ?? []).filter((l) => l.claimed).map((l) => l.id));
+        for (const l of next.monthlyLeads!) {
+          if (l.claimed && !prevClaimedIds.has(l.id)) {
+            leadsClaimed += 1;
+          }
+        }
       }
     }
   } else if (next.player.hasStarted) {
-    s.runsStarted = Math.max(1, s.runsStarted);
-    s.totalTurns = Math.max(s.totalTurns, Math.max(0, next.turn - 1));
+    runsStarted = Math.max(1, runsStarted);
+    totalTurns = Math.max(totalTurns, Math.max(0, next.turn - 1));
   }
 
-  s.maxPeakCash = Math.max(
-    s.maxPeakCash,
+  const maxPeakCash = Math.max(
+    ps.maxPeakCash,
     next.player.peakCash ?? 0,
     (next.player.cash ?? 0) + (next.player.bank ?? 0)
   );
-  s.maxPropertiesHeld = Math.max(s.maxPropertiesHeld, next.properties.length);
-  s.maxGeneration = Math.max(s.maxGeneration, next.player.timelineGen ?? 1);
-  s.maxClout = Math.max(s.maxClout, next.player.clout ?? 0);
-  s.maxKills = Math.max(s.maxKills, next.player.kills ?? 0);
+  const maxPropertiesHeld = Math.max(ps.maxPropertiesHeld, next.properties.length);
+  const maxGeneration = Math.max(ps.maxGeneration, next.player.timelineGen ?? 1);
+  const maxClout = Math.max(ps.maxClout, next.player.clout ?? 0);
+  const maxKills = Math.max(ps.maxKills, next.player.kills ?? 0);
 
-  for (const n of next.npcs) {
-    if (n.alive && (n.bond ?? 0) > s.highestBond) {
-      s.highestBond = n.bond;
+  let highestBond = ps.highestBond;
+  let marriagesCount = ps.marriagesCount ?? 0;
+  let kidsHad = ps.kidsHad ?? 0;
+  if (!prev || prev.npcs !== next.npcs) {
+    for (const n of next.npcs) {
+      if (n.alive) {
+        if ((n.bond ?? 0) > highestBond) highestBond = n.bond;
+        if (marriagesCount === 0 && (n.married || n.partnerStatus === 'married')) marriagesCount = 1;
+      }
+      if (kidsHad === 0 && n.isChild) kidsHad = 1;
     }
   }
 
-  const visitedSet = new Set(s.visitedSectorKeys);
-  if (next.player.hasStarted) {
-    visitedSet.add('C');
+  let visitedSectorKeys = ps.visitedSectorKeys;
+  if (next.player.hasStarted && (!prev || prev.region !== next.region || !visitedSectorKeys.includes('C'))) {
+    let addedVisited: string[] | null = null;
+    const ensureAdd = (key: string) => {
+      if (visitedSectorKeys.includes(key)) return;
+      if (addedVisited?.includes(key)) return;
+      if (!addedVisited) addedVisited = [...visitedSectorKeys];
+      addedVisited.push(key);
+    };
+    ensureAdd('C');
     if (next.region) {
-      visitedSet.add(next.region.activeSectorKey);
+      ensureAdd(next.region.activeSectorKey);
       for (const [k, sec] of Object.entries(next.region.sectors)) {
-        if ((sec.lastVisitedTurn ?? 0) > 0) visitedSet.add(k);
+        if ((sec.lastVisitedTurn ?? 0) > 0) ensureAdd(k);
       }
     }
+    if (addedVisited) visitedSectorKeys = addedVisited;
   }
-  s.visitedSectorKeys = Array.from(visitedSet);
-  s.regionsVisited = Math.max(s.regionsVisited, s.visitedSectorKeys.length);
+  const regionsVisited = Math.max(ps.regionsVisited, visitedSectorKeys.length);
 
-  const jobsSet = new Set(s.jobsHeldIds ?? []);
+  let jobsHeldIds = ps.jobsHeldIds ?? [];
+  let maxJobTier = ps.maxJobTier ?? 0;
   const activeJob = getActiveJobDef(next);
   if (activeJob) {
-    jobsSet.add(activeJob.id);
-    s.maxJobTier = Math.max(s.maxJobTier ?? 0, activeJob.tier ?? 1);
+    if (!jobsHeldIds.includes(activeJob.id)) {
+      jobsHeldIds = [...jobsHeldIds, activeJob.id];
+    }
+    maxJobTier = Math.max(maxJobTier, activeJob.tier ?? 1);
   }
-  s.jobsHeldIds = Array.from(jobsSet);
-  s.maxJobTenure = Math.max(s.maxJobTenure ?? 0, next.player.jobTenureMonths ?? 0);
-  s.masteredHabitsTotal = Math.max(s.masteredHabitsTotal ?? 0, countMasteredFocusHabits(next));
-  if (next.npcs.some((n) => n.alive && (n.married || n.partnerStatus === 'married'))) {
-    s.marriagesCount = Math.max(s.marriagesCount ?? 0, 1);
-  }
-  if (next.npcs.some((n) => n.isChild)) {
-    s.kidsHad = Math.max(s.kidsHad ?? 0, 1);
+  const maxJobTenure = Math.max(ps.maxJobTenure ?? 0, next.player.jobTenureMonths ?? 0);
+  const masteredHabitsTotal =
+    !prev || prev.player.focus !== next.player.focus
+      ? Math.max(ps.masteredHabitsTotal ?? 0, countMasteredFocusHabits(next))
+      : (ps.masteredHabitsTotal ?? 0);
+
+  const unchanged =
+    runsStarted === ps.runsStarted &&
+    totalTurns === ps.totalTurns &&
+    totalCashEarned === ps.totalCashEarned &&
+    maxPeakCash === ps.maxPeakCash &&
+    mealsEaten === ps.mealsEaten &&
+    workoutsCompleted === ps.workoutsCompleted &&
+    propertiesBought === ps.propertiesBought &&
+    maxPropertiesHeld === ps.maxPropertiesHeld &&
+    regionsVisited === ps.regionsVisited &&
+    visitedSectorKeys === ps.visitedSectorKeys &&
+    gangJoinedCount === ps.gangJoinedCount &&
+    heirsContinued === ps.heirsContinued &&
+    maxGeneration === ps.maxGeneration &&
+    prisonStints === ps.prisonStints &&
+    maxClout === ps.maxClout &&
+    maxKills === ps.maxKills &&
+    highestBond === ps.highestBond &&
+    leadsClaimed === ps.leadsClaimed &&
+    jobsHeldIds === (ps.jobsHeldIds ?? jobsHeldIds) &&
+    maxJobTier === (ps.maxJobTier ?? 0) &&
+    maxJobTenure === (ps.maxJobTenure ?? 0) &&
+    masteredHabitsTotal === (ps.masteredHabitsTotal ?? 0) &&
+    marriagesCount === (ps.marriagesCount ?? 0) &&
+    kidsHad === (ps.kidsHad ?? 0);
+
+  if (unchanged) {
+    return profile;
   }
 
   return {
     ...profile,
-    stats: s,
+    stats: {
+      ...ps,
+      runsStarted,
+      totalTurns,
+      totalCashEarned,
+      maxPeakCash,
+      mealsEaten,
+      workoutsCompleted,
+      propertiesBought,
+      maxPropertiesHeld,
+      regionsVisited,
+      visitedSectorKeys,
+      gangJoinedCount,
+      heirsContinued,
+      maxGeneration,
+      prisonStints,
+      maxClout,
+      maxKills,
+      highestBond,
+      leadsClaimed,
+      jobsHeldIds,
+      maxJobTier,
+      maxJobTenure,
+      masteredHabitsTotal,
+      marriagesCount,
+      kidsHad,
+    },
   };
 }
 
@@ -1199,16 +1287,20 @@ export function evaluateAchievements(
   state: GameState | null,
   profile: LifetimeProfile
 ): { profile: LifetimeProfile; newlyUnlocked: AchievementDefinition[] } {
-  const nextUnlocked = { ...profile.unlocked };
+  let nextUnlocked: Record<string, UnlockedAchievementRecord> | null = null;
   const newlyUnlocked: AchievementDefinition[] = [];
-  const nowIso = new Date().toISOString();
+  let nowIso = '';
 
   for (const def of ACHIEVEMENT_CATALOG) {
-    if (nextUnlocked[def.id]) continue;
+    if (profile.unlocked[def.id]) continue;
     const isUnlocked = def.unlockedCheck
       ? def.unlockedCheck(state, profile)
       : def.progress(state, profile) >= def.goal;
     if (isUnlocked) {
+      if (!nextUnlocked) {
+        nextUnlocked = { ...profile.unlocked };
+        nowIso = new Date().toISOString();
+      }
       nextUnlocked[def.id] = {
         unlockedAt: nowIso,
         byName: state?.player.name || 'Street Legend',
@@ -1219,7 +1311,7 @@ export function evaluateAchievements(
     }
   }
 
-  if (newlyUnlocked.length === 0) {
+  if (!nextUnlocked) {
     return { profile, newlyUnlocked: [] };
   }
 

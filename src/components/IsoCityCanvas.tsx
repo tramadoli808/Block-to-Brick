@@ -142,6 +142,8 @@ interface IsoCityCanvasProps {
   monthlyLeads?: MonthlyLead[];
   /** Read-only ambient panning showcase used behind the entry splash screen. */
   showcaseMode?: boolean;
+  /** Pause continuous canvas animation frames when covered by a modal/overlay. */
+  paused?: boolean;
 }
 
 
@@ -206,10 +208,12 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
   onSelectNeighbor,
   monthlyLeads = [],
   showcaseMode = false,
+  paused = false,
 }) => {
   const minZoom = regionEnabled ? 0.18 : 0.34;
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hasPaintedOnceRef = useRef(false);
   const gradeTransitionRef = useRef<{
     fromSpec: PixelColorGradeSpec | null;
     toSpec: PixelColorGradeSpec | null;
@@ -469,6 +473,14 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
     let rafId = 0;
     let lastTime = performance.now();
     let lastDrawAt = 0;
+    let disposed = false;
+
+    const scheduleNext = () => {
+      if (disposed || rafId !== 0) return;
+      if (paused && hasPaintedOnceRef.current) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      rafId = requestAnimationFrame(draw);
+    };
 
     const drawBox = (
       ctx: CanvasRenderingContext2D,
@@ -522,10 +534,11 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
     };
 
     const draw = (now: number) => {
-      if (typeof document !== 'undefined' && document.hidden) {
-        rafId = requestAnimationFrame(draw);
-        return;
-      }
+      rafId = 0;
+      if (disposed) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (paused && hasPaintedOnceRef.current) return;
+
       const isInteracting =
         showcaseMode ||
         dragRef.current.active ||
@@ -538,8 +551,8 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
         : settings.ambientTraffic !== 'off'
           ? 32
           : 80;
-      if (minInterval > 0 && now - lastDrawAt < minInterval) {
-        rafId = requestAnimationFrame(draw);
+      if (minInterval > 0 && now - lastDrawAt < minInterval && hasPaintedOnceRef.current) {
+        scheduleNext();
         return;
       }
       lastDrawAt = now;
@@ -549,7 +562,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
       const canvas = canvasRef.current;
       const container = containerRef.current;
       if (!canvas || !container) {
-        rafId = requestAnimationFrame(draw);
+        scheduleNext();
         return;
       }
 
@@ -3324,13 +3337,41 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
         });
       }
 
-      rafId = requestAnimationFrame(draw);
+      hasPaintedOnceRef.current = true;
+      scheduleNext();
     };
 
     let lastAudioSampleAt = 0;
-    rafId = requestAnimationFrame(draw);
+    const onVisibilityChange = () => {
+      if (disposed) return;
+      if (document.hidden) {
+        if (rafId !== 0) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        ambientAudio.updateScene({ isMapVisible: false });
+      } else {
+        lastTime = performance.now();
+        lastDrawAt = 0;
+        scheduleNext();
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+
+    if (!paused || !hasPaintedOnceRef.current) {
+      scheduleNext();
+    } else {
+      ambientAudio.updateScene({ isMapVisible: false });
+    }
+
     return () => {
-      cancelAnimationFrame(rafId);
+      disposed = true;
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+      if (rafId !== 0) cancelAnimationFrame(rafId);
       ambientAudio.updateScene({ isMapVisible: false });
     };
   }, [
@@ -3365,6 +3406,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
     monthlyLeads,
     citySeed,
     showcaseMode,
+    paused,
   ]);
 
   useEffect(() => {

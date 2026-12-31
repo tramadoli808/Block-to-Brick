@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ClipboardCopy,
@@ -16,8 +16,12 @@ import {
   Users,
   Zap,
 } from 'lucide-react';
-import { AssetViewerPanel } from './AssetViewerPanel';
-import { HairMakerPanel } from './HairMakerPanel';
+const AssetViewerPanel = lazy(() =>
+  import('./AssetViewerPanel').then((m) => ({ default: m.AssetViewerPanel }))
+);
+const HairMakerPanel = lazy(() =>
+  import('./HairMakerPanel').then((m) => ({ default: m.HairMakerPanel }))
+);
 import { CRISIS_META } from '../game/engine';
 import {
   DEV_CATACLYSM_EVENTS,
@@ -1614,12 +1618,28 @@ export const DevToolsPanel: React.FC<DevToolsPanelProps> = ({
 
       {/* ===================== SUB-TAB: ASSET VIEWER ===================== */}
       {subTab === 'assets' && (
-        <AssetViewerPanel state={state} onStatus={onStatus} />
+        <Suspense
+          fallback={
+            <div className="border border-[#262632] bg-[#0a0a0c] px-3 py-6 text-center text-[11px] text-[#9896a3]">
+              Loading asset viewer...
+            </div>
+          }
+        >
+          <AssetViewerPanel state={state} onStatus={onStatus} />
+        </Suspense>
       )}
 
       {/* ===================== SUB-TAB: 48x48 HAIR MAKER ===================== */}
       {subTab === 'hair' && (
-        <HairMakerPanel state={state} onUpdateState={commit} onStatus={onStatus} />
+        <Suspense
+          fallback={
+            <div className="border border-[#262632] bg-[#0a0a0c] px-3 py-6 text-center text-[11px] text-[#9896a3]">
+              Loading Style Studio...
+            </div>
+          }
+        >
+          <HairMakerPanel state={state} onUpdateState={commit} onStatus={onStatus} />
+        </Suspense>
       )}
     </div>
   );

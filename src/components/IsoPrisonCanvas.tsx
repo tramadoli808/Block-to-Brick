@@ -67,6 +67,7 @@ interface IsoPrisonCanvasProps {
   state: GameState;
   timeOfDay: 'day' | 'dusk' | 'night';
   onAction: (action: PrisonActionId) => void;
+  paused?: boolean;
 }
 
 type PrisonNpcActivity =
@@ -220,14 +221,16 @@ const ZONE_SHORT_LABEL: Record<PrisonZoneId, string> = {
   solitary: 'HOLE',
 };
 
-export const IsoPrisonCanvas: React.FC<IsoPrisonCanvasProps> = ({
+export const IsoPrisonCanvas: React.FC<IsoPrisonCanvasProps> = React.memo(({
   state,
   timeOfDay,
   onAction,
+  paused = false,
 }) => {
   const pr = state.prison;
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hasPaintedOnceRef = useRef(false);
 
   const prisonSeed = useMemo(
     () => (pr ? computePrisonMapSeed(state.city.seed, pr) : state.city.seed),
@@ -594,12 +597,20 @@ export const IsoPrisonCanvas: React.FC<IsoPrisonCanvasProps> = ({
   useEffect(() => {
     let rafId = 0;
     let lastTime = performance.now();
+    let disposed = false;
+
+    const scheduleNext = () => {
+      if (disposed || rafId !== 0) return;
+      if (paused && hasPaintedOnceRef.current) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      rafId = requestAnimationFrame(draw);
+    };
 
     const draw = (now: number) => {
-      if (typeof document !== 'undefined' && document.hidden) {
-        rafId = requestAnimationFrame(draw);
-        return;
-      }
+      rafId = 0;
+      if (disposed) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (paused && hasPaintedOnceRef.current) return;
       const dt = Math.min(85, Math.max(0, now - lastTime));
       const dtSec = dt / 1000;
       lastTime = now;
@@ -607,7 +618,7 @@ export const IsoPrisonCanvas: React.FC<IsoPrisonCanvasProps> = ({
       const canvas = canvasRef.current;
       const el = containerRef.current;
       if (!canvas || !el) {
-        rafId = requestAnimationFrame(draw);
+        scheduleNext();
         return;
       }
 
@@ -621,7 +632,7 @@ export const IsoPrisonCanvas: React.FC<IsoPrisonCanvasProps> = ({
       }
       const ctx = canvas.getContext('2d');
       if (!ctx) {
-        rafId = requestAnimationFrame(draw);
+        scheduleNext();
         return;
       }
 
@@ -1493,12 +1504,37 @@ export const IsoPrisonCanvas: React.FC<IsoPrisonCanvasProps> = ({
       ctx.textBaseline = 'alphabetic';
 
       ctx.restore();
-      rafId = requestAnimationFrame(draw);
+      hasPaintedOnceRef.current = true;
+      scheduleNext();
     };
 
-    rafId = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(rafId);
-  }, [campus, timeOfDay, inSolitary, isNightLockdown, state.player.hp, activeZoneId, recenterCompound, commitZoomPct]);
+    const onVisibilityChange = () => {
+      if (disposed) return;
+      if (document.hidden) {
+        if (rafId !== 0) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else {
+        lastTime = performance.now();
+        scheduleNext();
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+    if (!paused || !hasPaintedOnceRef.current) {
+      scheduleNext();
+    }
+
+    return () => {
+      disposed = true;
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+      if (rafId !== 0) cancelAnimationFrame(rafId);
+    };
+  }, [campus, timeOfDay, inSolitary, isNightLockdown, state.player.hp, activeZoneId, recenterCompound, commitZoomPct, paused]);
 
   if (!pr) return null;
 
@@ -1999,4 +2035,4 @@ export const IsoPrisonCanvas: React.FC<IsoPrisonCanvasProps> = ({
       )}
     </div>
   );
-};
+});
