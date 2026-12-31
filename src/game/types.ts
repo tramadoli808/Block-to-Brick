@@ -97,7 +97,7 @@ export type NpcGroup = 'family' | 'homie' | 'partner' | 'rival' | 'coworker' | '
 
 export type FeedCategory = 'life' | 'social' | 'money' | 'conflict' | 'gang' | 'law' | 'milestone' | 'news';
 export type TabId = 'feed' | 'map' | 'people' | 'self' | 'city';
-export type SelfSubTab = 'profile' | 'gang' | 'body' | 'gear' | 'ledger';
+export type SelfSubTab = 'profile' | 'activities' | 'gang' | 'body' | 'gear' | 'ledger';
 export type FeedSubTab = 'life' | 'news';
 
 export type MuscleGroup = 'chest' | 'lats' | 'arms' | 'legs' | 'core';
