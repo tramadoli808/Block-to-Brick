@@ -1168,7 +1168,9 @@ export default function App() {
         return { ...prev, player: { ...prev.player, tileCol: nextPos.col, tileRow: nextPos.row } };
       });
 
-      setSelectedTileId(`${nextPos.col},${nextPos.row}`);
+      if (ambush || rest.length === 0) {
+        setSelectedTileId(`${nextPos.col},${nextPos.row}`);
+      }
 
       if (ambush) {
         playSfx('ambush', curr.settings.muted);
@@ -1239,6 +1241,7 @@ export default function App() {
       setToast('No walkable route to that tile.');
       return;
     }
+    setSelectedTileId(tile.id);
     walkAlongPath(path);
   };
 

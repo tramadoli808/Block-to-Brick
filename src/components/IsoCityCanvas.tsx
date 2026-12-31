@@ -376,6 +376,8 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
   const hoverSectorRef = useRef<RegionSectorKey | null>(null);
   const regionCacheRef = useRef<RegionCanvasCache>({ clusterSeed: -1, stamps: new Map() });
   const offscreenBtnRef = useRef({ active: false, x: 0, y: 0, r: 28 });
+  const wheelZoomUntilRef = useRef(0);
+  const wheelZoomCommitTimerRef = useRef<number | null>(null);
   const [zoomPct, setZoomPct] = useState(72);
   const lastZoomPctRef = useRef(72);
 
@@ -387,8 +389,88 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
     }
   }, []);
 
+  const scheduleWheelZoomPctCommit = useCallback(
+    (z: number) => {
+      if (wheelZoomCommitTimerRef.current !== null) {
+        window.clearTimeout(wheelZoomCommitTimerRef.current);
+      }
+      wheelZoomCommitTimerRef.current = window.setTimeout(() => {
+        wheelZoomCommitTimerRef.current = null;
+        commitZoomPct(z);
+      }, 90);
+    },
+    [commitZoomPct]
+  );
+
   const trafficSimRef = useRef(createTrafficSimState());
   const trainBlockRef = useRef<TrainBlockWindow>({ active: false, minS: 0, maxS: 0 });
+
+  const renderStateRef = useRef({
+    tiles,
+    gridSize,
+    districts,
+    trafficGraph,
+    gangMap,
+    memorialMap,
+    memorialKey,
+    tileAssets,
+    tileById,
+    tileVisualHash,
+    player,
+    selectedTileId,
+    pendingAmbush,
+    settings,
+    timeOfDay,
+    policeSweepActive,
+    crisisKind,
+    chaosScore,
+    showTerritories,
+    territoryOverlay,
+    cityBiome,
+    railLine,
+    railWaypoints,
+    trainTriggerNonce,
+    regionEnabled,
+    region,
+    regionExits,
+    monthlyLeads,
+    citySeed,
+    showcaseMode,
+    paused,
+  });
+  renderStateRef.current = {
+    tiles,
+    gridSize,
+    districts,
+    trafficGraph,
+    gangMap,
+    memorialMap,
+    memorialKey,
+    tileAssets,
+    tileById,
+    tileVisualHash,
+    player,
+    selectedTileId,
+    pendingAmbush,
+    settings,
+    timeOfDay,
+    policeSweepActive,
+    crisisKind,
+    chaosScore,
+    showTerritories,
+    territoryOverlay,
+    cityBiome,
+    railLine,
+    railWaypoints,
+    trainTriggerNonce,
+    regionEnabled,
+    region,
+    regionExits,
+    monthlyLeads,
+    citySeed,
+    showcaseMode,
+    paused,
+  };
 
   const getTileGeom = useCallback(() => {
     const z = camRef.current.zoom;
@@ -537,12 +619,46 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
       rafId = 0;
       if (disposed) return;
       if (typeof document !== 'undefined' && document.hidden) return;
-      if (paused && hasPaintedOnceRef.current) return;
+      const {
+        tiles,
+        gridSize,
+        districts,
+        trafficGraph,
+        gangMap,
+        memorialMap,
+        memorialKey,
+        tileAssets,
+        tileById,
+        tileVisualHash,
+        player,
+        selectedTileId,
+        pendingAmbush,
+        settings,
+        timeOfDay,
+        policeSweepActive,
+        crisisKind,
+        chaosScore,
+        showTerritories,
+        territoryOverlay,
+        cityBiome,
+        railLine,
+        railWaypoints,
+        trainTriggerNonce,
+        regionEnabled,
+        region,
+        regionExits,
+        monthlyLeads,
+        citySeed,
+        showcaseMode,
+        paused: isPausedNow,
+      } = renderStateRef.current;
+      if (isPausedNow && hasPaintedOnceRef.current) return;
 
       const isInteracting =
         showcaseMode ||
         dragRef.current.active ||
         pinchRef.current.active ||
+        now < wheelZoomUntilRef.current ||
         camRef.current.easing;
       const minInterval = isInteracting
         ? showcaseMode
@@ -689,11 +805,12 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
       const railSig = railLine
         ? `${railLine.kind}:${railLine.shape ?? railLine.axis}:${railLine.index}:${railWaypoints.length}:${railLine.entryEdge ?? ''}${railLine.entryCoord ?? ''}:${railLine.exitEdge ?? ''}${railLine.exitCoord ?? ''}`
         : 'norail';
-      const baseKey = `${dpr}:${cityBiome ?? 'temperate'}:${regionWaterMaskKey}:${railSig}:${timeOfDay}:${activeCrisisKey}:${showTerritories ? 1 : 0}:${settings.ambientTraffic}:${settings.colorBlindPatterns ? 1 : 0}:${pixelOn ? 1 : 0}:${pixelLightingAo ? 1 : 0}:${selectedTileId ?? ''}:${policeSweepActive ? 1 : 0}:${player.tileCol},${player.tileRow},${player.prisonMonths > 0 ? 1 : 0}:${territoryOverlay.signature}:${tileVisualHash}:${memorialKey}:${districts.length}:${pendingAmbush?.tileId ?? ''}`;
+      const baseKey = `${dpr}:${cityBiome ?? 'temperate'}:${regionWaterMaskKey}:${railSig}:${timeOfDay}:${activeCrisisKey}:${showTerritories ? 1 : 0}:${settings.ambientTraffic}:${settings.colorBlindPatterns ? 1 : 0}:${pixelOn ? 1 : 0}:${pixelLightingAo ? 1 : 0}:${policeSweepActive ? 1 : 0}:${territoryOverlay.signature}:${tileVisualHash}:${memorialKey}:${districts.length}`;
       const cacheKey = `${zoomKey}:${baseKey}`;
 
       let cache = staticCacheRef.current;
-      const canScaleExistingCache = Boolean(pinchRef.current.active && cache && cache.baseKey === baseKey);
+      const isTransientZoom = pinchRef.current.active || now < wheelZoomUntilRef.current;
+      const canScaleExistingCache = Boolean(isTransientZoom && cache && cache.baseKey === baseKey);
       const needsBake = !cache || (!canScaleExistingCache && cache.key !== cacheKey);
 
       let ctx: CanvasRenderingContext2D = screenCtx;
@@ -750,26 +867,29 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
         const originY = padTop;
         const maxCacheDim = 2800;
         const cacheScale = Math.min(dpr, maxCacheDim / Math.max(logicalW, logicalH, 1));
+        const pxW = Math.max(1, Math.floor(logicalW * cacheScale));
+        const pxH = Math.max(1, Math.floor(logicalH * cacheScale));
 
-        const gCanvas = document.createElement('canvas');
-        gCanvas.width = Math.max(1, Math.floor(logicalW * cacheScale));
-        gCanvas.height = Math.max(1, Math.floor(logicalH * cacheScale));
-        const bBackCanvas = document.createElement('canvas');
-        bBackCanvas.width = gCanvas.width;
-        bBackCanvas.height = gCanvas.height;
-        const bFrontCanvas = document.createElement('canvas');
-        bFrontCanvas.width = gCanvas.width;
-        bFrontCanvas.height = gCanvas.height;
-        const eBackCanvas = pixelOn && isLitTime ? document.createElement('canvas') : null;
-        const eFrontCanvas = pixelOn && isLitTime ? document.createElement('canvas') : null;
-        if (eBackCanvas) {
-          eBackCanvas.width = gCanvas.width;
-          eBackCanvas.height = gCanvas.height;
-        }
-        if (eFrontCanvas) {
-          eFrontCanvas.width = gCanvas.width;
-          eFrontCanvas.height = gCanvas.height;
-        }
+        const prepareCanvas = (existing?: HTMLCanvasElement | null): HTMLCanvasElement => {
+          const cvs = existing ?? document.createElement('canvas');
+          if (cvs.width !== pxW || cvs.height !== pxH) {
+            cvs.width = pxW;
+            cvs.height = pxH;
+          } else {
+            const c = cvs.getContext('2d');
+            if (c) {
+              c.setTransform(1, 0, 0, 1, 0, 0);
+              c.clearRect(0, 0, pxW, pxH);
+            }
+          }
+          return cvs;
+        };
+
+        const gCanvas = prepareCanvas(cache?.groundCanvas);
+        const bBackCanvas = prepareCanvas(cache?.buildingsBackCanvas);
+        const bFrontCanvas = prepareCanvas(cache?.buildingsFrontCanvas);
+        const eBackCanvas = pixelOn && isLitTime ? prepareCanvas(cache?.emissiveBackCanvas) : null;
+        const eFrontCanvas = pixelOn && isLitTime ? prepareCanvas(cache?.emissiveFrontCanvas) : null;
 
         const gCtx = gCanvas.getContext('2d');
         const bBackCtx = bBackCanvas.getContext('2d');
@@ -826,9 +946,6 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
         const sy = (tile.col + tile.row) * halfH + camY;
         const asset = tileAssets.get(tile.id) ?? getAsset(tile.assetKey, tile.zoneType ?? tile.zone, tile.poiType ?? tile.landmark);
         const proc = asset.procedural;
-        const isSelected = selectedTileId === tile.id;
-        const isHovered = false;
-        const isAmbushHere = pendingAmbush?.tileId === tile.id;
         const ownerGangId = tile.turfOwnerId ?? tile.gangId;
         const gang = ownerGangId ? gangMap.get(ownerGangId) : undefined;
 
@@ -888,18 +1005,6 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
 
           // Record water tile for lightweight dynamic shimmer pass
           waterCoords.push({ col: tile.col, row: tile.row });
-
-          if (isSelected || isHovered) {
-            ctx.beginPath();
-            ctx.moveTo(sx, sy);
-            ctx.lineTo(sx + halfW, sy + halfH);
-            ctx.lineTo(sx, sy + tileH);
-            ctx.lineTo(sx - halfW, sy + halfH);
-            ctx.closePath();
-            ctx.strokeStyle = isSelected ? '#ecebe4' : '#6fa2d4';
-            ctx.lineWidth = isSelected ? 1.6 : 1.0;
-            ctx.stroke();
-          }
         } else if (tile.bridgeOverWater) {
           // Underlying water first
           if (settings.pixelArtRoads) {
@@ -971,22 +1076,11 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
             ctx.imageSmoothingEnabled = false;
             ctx.drawImage(sprite, dx0, dy0, dw, dh);
             ctx.restore();
-            if (isSelected) {
-              ctx.beginPath();
-              ctx.moveTo(sx, sy - lift);
-              ctx.lineTo(sx + halfW, sy + halfH - lift);
-              ctx.lineTo(sx, sy + tileH - lift);
-              ctx.lineTo(sx - halfW, sy + halfH - lift);
-              ctx.closePath();
-              ctx.strokeStyle = '#ecebe4';
-              ctx.lineWidth = 1.6;
-              ctx.stroke();
-            }
           } else {
             ctx.fillStyle = proc.topColor;
             ctx.fill();
-            ctx.strokeStyle = isSelected ? '#ecebe4' : proc.strokeColor;
-            ctx.lineWidth = isSelected ? 1.6 : 1.0;
+            ctx.strokeStyle = proc.strokeColor;
+            ctx.lineWidth = 1.0;
             ctx.stroke();
 
             // Bridge deck yellow center stripe along connected road axis
@@ -1120,18 +1214,6 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
             (tile.col * 3 + tile.row * 5) % 9 === 0
           ) {
             patrolCoords.push({ sx: sx - camX, sy: sy + halfH - camY });
-          }
-
-          if (isSelected || isHovered) {
-            ctx.beginPath();
-            ctx.moveTo(sx, sy);
-            ctx.lineTo(sx + halfW, sy + halfH);
-            ctx.lineTo(sx, sy + tileH);
-            ctx.lineTo(sx - halfW, sy + halfH);
-            ctx.closePath();
-            ctx.strokeStyle = isSelected ? '#ecebe4' : '#5a5a6e';
-            ctx.lineWidth = isSelected ? 1.5 : 0.9;
-            ctx.stroke();
           }
         } else {
           const zKind = tile.zoneType ?? tile.zone;
@@ -1319,36 +1401,14 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
             ctx.restore();
           }
 
-          const isPlayerHere = player.tileCol === tile.col && player.tileRow === tile.row;
           ctx.beginPath();
           ctx.moveTo(sx, sy);
           ctx.lineTo(sx + halfW, sy + halfH);
           ctx.lineTo(sx, sy + tileH);
           ctx.lineTo(sx - halfW, sy + halfH);
           ctx.closePath();
-          if (isPlayerHere) {
-            // Static base ring baked; pulsing fill drawn dynamically on top
-          }
-          ctx.strokeStyle = isAmbushHere
-            ? `rgba(178,58,58,${0.6 + pulse * 0.4})`
-            : isPlayerHere
-              ? player.prisonMonths > 0
-                ? '#ff923c'
-                : '#58f29c'
-              : isSelected
-                ? '#ecebe4'
-                : isHovered
-                  ? '#5a5a6e'
-                  : tile.owner === 'player'
-                    ? '#4fb477'
-                    : '#22222c';
-          ctx.lineWidth = isPlayerHere
-            ? 2.2
-            : isSelected || isAmbushHere
-              ? 1.8
-              : tile.owner === 'player'
-                ? 1.2
-                : 0.7;
+          ctx.strokeStyle = tile.owner === 'player' ? '#4fb477' : '#22222c';
+          ctx.lineWidth = tile.owner === 'player' ? 1.2 : 0.7;
           ctx.stroke();
         }
 
@@ -2340,6 +2400,38 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
           }
         }
 
+        if (!showcaseMode && selectedTileId) {
+          const st = tileById.get(selectedTileId);
+          if (st) {
+            const lift = st.bridgeOverWater ? 3 * zoom : 0;
+            const sx = (st.col - st.row) * halfW + camX;
+            const sy = (st.col + st.row) * halfH + camY - lift;
+            ctx.beginPath();
+            ctx.moveTo(sx, sy);
+            ctx.lineTo(sx + halfW, sy + halfH);
+            ctx.lineTo(sx, sy + tileH);
+            ctx.lineTo(sx - halfW, sy + halfH);
+            ctx.closePath();
+            ctx.strokeStyle = '#ecebe4';
+            ctx.lineWidth = st.isWater || st.bridgeOverWater ? 1.6 : st.isRoad ? 1.5 : 1.8;
+            ctx.stroke();
+          }
+        }
+
+        if (pendingAmbush) {
+          const sx = (pendingAmbush.col - pendingAmbush.row) * halfW + camX;
+          const sy = (pendingAmbush.col + pendingAmbush.row) * halfH + camY;
+          ctx.beginPath();
+          ctx.moveTo(sx, sy);
+          ctx.lineTo(sx + halfW, sy + halfH);
+          ctx.lineTo(sx, sy + tileH);
+          ctx.lineTo(sx - halfW, sy + halfH);
+          ctx.closePath();
+          ctx.strokeStyle = `rgba(178,58,58,${(0.6 + pulse * 0.4).toFixed(2)})`;
+          ctx.lineWidth = 1.8;
+          ctx.stroke();
+        }
+
         if (regionEnabled && regionExits && regionExits.length > 0) {
           if (!showcaseMode) drawActiveRegionExits(ctx, regionExits, camX, camY, halfW, halfH, zoom, now);
         }
@@ -2460,6 +2552,9 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
               ? `rgba(255, 146, 60, ${0.18 + pulse * 0.14})`
               : `rgba(88, 242, 156, ${0.16 + pulse * 0.14})`;
           ctx.fill();
+          ctx.strokeStyle = player.prisonMonths > 0 ? '#ff923c' : '#58f29c';
+          ctx.lineWidth = 2.2;
+          ctx.stroke();
         }
 
         if (trafficGraph.nodes.length > 0) {
@@ -3374,40 +3469,7 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
       if (rafId !== 0) cancelAnimationFrame(rafId);
       ambientAudio.updateScene({ isMapVisible: false });
     };
-  }, [
-    tiles,
-    gridSize,
-    districts,
-    trafficGraph,
-    gangMap,
-    memorialMap,
-    memorialKey,
-    tileAssets,
-    tileById,
-    tileVisualHash,
-    player,
-    selectedTileId,
-    pendingAmbush,
-    settings,
-    timeOfDay,
-    policeSweepActive,
-    crisisKind,
-    chaosScore,
-    showTerritories,
-    territoryOverlay,
-    getTileGeom,
-    centerWholeCity,
-    cityBiome,
-    railLine,
-    trainTriggerNonce,
-    regionEnabled,
-    region,
-    regionExits,
-    monthlyLeads,
-    citySeed,
-    showcaseMode,
-    paused,
-  ]);
+  }, [getTileGeom, centerWholeCity, paused]);
 
   useEffect(() => {
     const el = canvasRef.current;
@@ -3430,11 +3492,18 @@ const IsoCityCanvasInner: React.FC<IsoCityCanvasProps> = ({
       camRef.current.x = mx - (mx - camRef.current.x) * ratio;
       camRef.current.y = my - (my - camRef.current.y) * ratio;
       camRef.current.zoom = nextZ;
-      commitZoomPct(nextZ);
+      wheelZoomUntilRef.current = performance.now() + 160;
+      scheduleWheelZoomPctCommit(nextZ);
     };
     el.addEventListener('wheel', onWheelNative, { passive: false });
-    return () => el.removeEventListener('wheel', onWheelNative);
-  }, [commitZoomPct, minZoom]);
+    return () => {
+      el.removeEventListener('wheel', onWheelNative);
+      if (wheelZoomCommitTimerRef.current !== null) {
+        window.clearTimeout(wheelZoomCommitTimerRef.current);
+        wheelZoomCommitTimerRef.current = null;
+      }
+    };
+  }, [scheduleWheelZoomPctCommit, minZoom]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (showcaseMode) return;
