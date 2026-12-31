@@ -1,4 +1,5 @@
 import { getTurfValueScore } from './cityGenerator';
+import { getActiveSectorKey, isNpcInActiveSector } from './region';
 import { STREET_RANKS } from './data';
 import { createInjury, getPerceptionBonus } from './bodyAndEncounters';
 import {
@@ -160,6 +161,8 @@ export function seedAllGangNpcs(state: GameState, createNpcFn: CreateNpcFn, minP
               scars: rng() < 0.5 ? 1 : 0,
               grudge: isHostile ? 'tension' : 'none',
               grudgeScore: isHostile ? 24 : 0,
+              sectorKey: getActiveSectorKey(state),
+              homeSectorKey: getActiveSectorKey(state),
             }
           );
           state.npcs.push(leader);
@@ -183,6 +186,8 @@ export function seedAllGangNpcs(state: GameState, createNpcFn: CreateNpcFn, minP
                 goldChain: true,
                 grudge: isHostile ? 'tension' : 'none',
                 grudgeScore: isHostile ? 20 : 0,
+                sectorKey: getActiveSectorKey(state),
+                homeSectorKey: getActiveSectorKey(state),
               }
             );
             if (!usedNames.has(candidate.name.trim().toLowerCase())) {
@@ -226,6 +231,8 @@ export function seedAllGangNpcs(state: GameState, createNpcFn: CreateNpcFn, minP
             goldChain: spec.rank >= 3,
             grudge: isHostile ? 'tension' : 'none',
             grudgeScore: isHostile ? 22 : 0,
+            sectorKey: getActiveSectorKey(state),
+            homeSectorKey: getActiveSectorKey(state),
           }
         );
         if (!usedNames.has(candidate.name.trim().toLowerCase())) {
@@ -419,7 +426,7 @@ export function tickLivingGangWars(
           rng() < 0.42 ? 15 + Math.floor(rng() * 3) : 18 + Math.floor(rng() * 4),
           state.player.gangId === g.id ? 14 : -10,
           rng,
-          { crewRank: 1 }
+          { crewRank: 1, sectorKey: getActiveSectorKey(state), homeSectorKey: getActiveSectorKey(state) }
         );
         if (!usedNames.has(rookie.name.trim().toLowerCase())) {
           state.npcs.push(rookie);
@@ -713,7 +720,9 @@ export function rollAutoProgressionEvent(state: GameState, rng: () => number): P
   const tileLabel = tile?.label ?? state.city.name;
   const pGang = p.gangId ? state.gangs.find((g) => g.id === p.gangId) : null;
 
-  const livingFam = state.npcs.filter((n) => n.alive && !n.inPrison && !n.cutOff && n.group === 'family' && n.age >= 15);
+  const livingFam = state.npcs.filter(
+    (n) => n.alive && !n.inPrison && !n.cutOff && n.group === 'family' && n.age >= 15 && isNpcInActiveSector(state, n)
+  );
   const adultFam = livingFam.filter((n) => n.age >= 18);
   const livingRivals = state.npcs.filter(
     (n) =>
@@ -721,14 +730,28 @@ export function rollAutoProgressionEvent(state: GameState, rng: () => number): P
       !n.inPrison &&
       !n.cutOff &&
       n.age >= 15 &&
+      isNpcInActiveSector(state, n) &&
       (n.grudge === 'beef' || n.grudge === 'blood' || (Boolean(pGang) && n.group === 'rival'))
   );
   const crewPeers = pGang
-    ? state.npcs.filter((n) => n.alive && !n.inPrison && n.gangId === pGang.id && n.name !== p.name)
+    ? state.npcs.filter((n) => n.alive && !n.inPrison && n.gangId === pGang.id && n.name !== p.name && isNpcInActiveSector(state, n))
     : [];
   const otherGangRecruiters = !pGang
-    ? state.npcs.filter((n) => n.alive && !n.inPrison && n.gangId && n.crewRank >= 3)
+    ? state.npcs.filter((n) => n.alive && !n.inPrison && n.gangId && n.crewRank >= 3 && isNpcInActiveSector(state, n))
     : [];
+  const homeTile = state.tiles.find((t) => t.id === p.homeTileId) ?? state.tiles.find((t) => t.isHome);
+  const carryWep = p.carryWeaponId ? p.weapons.find((w) => w.id === p.carryWeaponId) : undefined;
+  const hasFirearm = Boolean(carryWep && carryWep.kind !== 'melee') || p.weapons.some((w) => w.kind !== 'melee');
+  const activeHomies = state.npcs.filter(
+    (n) =>
+      n.alive &&
+      !n.inPrison &&
+      !n.cutOff &&
+      n.age >= 15 &&
+      isNpcInActiveSector(state, n) &&
+      (n.group === 'homie' || (n.group === 'crew' && n.bond >= 0)) &&
+      n.bond >= 0
+  );
 
   const candidates: Array<{ weight: number; evt: PendingEvent }> = [];
   const push = (weight: number, evt: PendingEvent, gap = 5) => {
@@ -1052,9 +1075,11 @@ export function rollAutoProgressionEvent(state: GameState, rng: () => number): P
 
     // 5. Infidelity caught / Partner steps out / Youth kids milestones
     const committed =
-      state.npcs.find((n) => n.alive && !n.inPrison && n.married) ??
-      state.npcs.find((n) => n.alive && !n.inPrison && n.engaged) ??
-      (p.partnerNpcId ? state.npcs.find((n) => n.alive && !n.inPrison && n.id === p.partnerNpcId && n.group === 'partner') : undefined);
+      state.npcs.find((n) => n.alive && !n.inPrison && n.married && isNpcInActiveSector(state, n)) ??
+      state.npcs.find((n) => n.alive && !n.inPrison && n.engaged && isNpcInActiveSector(state, n)) ??
+      (p.partnerNpcId
+        ? state.npcs.find((n) => n.alive && !n.inPrison && n.id === p.partnerNpcId && n.group === 'partner' && isNpcInActiveSector(state, n))
+        : undefined);
     const sideAffair = committed
       ? state.npcs.find(
           (n) => n.alive && n.id !== committed.id && (n.affairWithPlayer || (n.romance >= 35 && n.group === 'partner'))
@@ -1139,9 +1164,7 @@ export function rollAutoProgressionEvent(state: GameState, rng: () => number): P
 
     /* ---------------- WHOLESOME / POSITIVE SLICE-OF-LIFE EVENTS ---------------- */
     const warmFam = livingFam.filter((n) => n.bond >= -5);
-    const homies = state.npcs.filter(
-      (n) => n.alive && !n.inPrison && !n.cutOff && n.age >= 15 && (n.group === 'homie' || (n.group === 'crew' && n.bond >= 0)) && n.bond >= 0
-    );
+    const homies = activeHomies;
 
     if (warmFam.length > 0) {
       const fGift = pick(warmFam, rng);
@@ -1629,21 +1652,23 @@ export function rollAutoProgressionEvent(state: GameState, rng: () => number): P
       ],
     }, 9);
 
-    push(1.2, {
-      id: `njc_keepers_${state.turn}`,
-      templateId: 'njc_keepers',
-      title: 'Am I My Brother’s Keeper?',
-      location: 'Penthouse Balcony',
-      category: 'social',
-      body: 'Counted bills cover a glass coffee table while your paranoid lieutenant keeps one hand buried inside his shearling pocket.',
-      quote: 'Funny how numbers come up short every time sirens pass downstairs.',
-      speakerName: 'Tight Lieutenant',
-      choices: [
-        { id: 'talk_down', label: 'Lay Piece on Table & Split Fair', preview: '+$140 · +14 clout · -8 stress', risk: 'low' },
-        { id: 'draw_first', label: 'Draw Before He Finishes Speaking', preview: '+22 clout · +24 heat · shootout risk', risk: 'high' },
-        { id: 'back_out', label: 'Back Through Glass Doors Quiet', preview: '-6 clout · walk out alive', risk: 'low' },
-      ],
-    }, 10);
+    if (hasFirearm && (Boolean(p.gangId) || p.heat >= 25)) {
+      push(1.2, {
+        id: `njc_keepers_${state.turn}`,
+        templateId: 'njc_keepers',
+        title: 'Am I My Brother’s Keeper?',
+        location: 'Penthouse Balcony',
+        category: 'social',
+        body: 'Counted bills cover a glass coffee table while your paranoid lieutenant keeps one hand buried inside his shearling pocket.',
+        quote: 'Funny how numbers come up short every time sirens pass downstairs.',
+        speakerName: 'Tight Lieutenant',
+        choices: [
+          { id: 'talk_down', label: 'Lay Piece on Table & Split Fair', preview: '+$140 · +14 clout · -8 stress', risk: 'low' },
+          { id: 'draw_first', label: 'Draw Before He Finishes Speaking', preview: '+22 clout · +24 heat · shootout risk', risk: 'high' },
+          { id: 'back_out', label: 'Back Through Glass Doors Quiet', preview: '-6 clout · walk out alive', risk: 'low' },
+        ],
+      }, 10);
+    }
 
     // 2. Boyz n the Hood
     push(1.4, {
@@ -1662,21 +1687,23 @@ export function rollAutoProgressionEvent(state: GameState, rng: () => number): P
       ],
     }, 8);
 
-    push(1.3, {
-      id: `bnth_burger_${state.turn}`,
-      templateId: 'bnth_burger',
-      title: 'Midnight Burger-Stand Shoulder Bump',
-      location: 'Crenshaw Burger Stand',
-      category: 'conflict',
-      body: 'Under sodium parking-lot lights, your hot-headed homie locks eyes with three guys stepping toward a trunk full of chrome after a tray bump.',
-      quote: 'Stop the car—let me out right here!',
-      speakerName: 'Heated Homie',
-      choices: [
-        { id: 'pull_homie', label: 'Grab Collar & Pull Him Back Inside', preview: '-4 clout · +14 karma · saves lives', risk: 'low' },
-        { id: 'step_out', label: 'Step to the Trunk Yourself', preview: '+18 clout · +18 heat · ambush risk', risk: 'high' },
-        { id: 'peel_fast', label: 'Slam Drive & Spin Tires Out', preview: '-8 stress · +6 heat', risk: 'med' },
-      ],
-    }, 8);
+    if (activeHomies.length > 0) {
+      push(1.3, {
+        id: `bnth_burger_${state.turn}`,
+        templateId: 'bnth_burger',
+        title: 'Midnight Burger-Stand Shoulder Bump',
+        location: 'Crenshaw Burger Stand',
+        category: 'conflict',
+        body: 'Under sodium parking-lot lights, your hot-headed homie locks eyes with three guys stepping toward a trunk full of chrome after a tray bump.',
+        quote: 'Stop the car—let me out right here!',
+        speakerName: 'Heated Homie',
+        choices: [
+          { id: 'pull_homie', label: 'Grab Collar & Pull Him Back Inside', preview: '-4 clout · +14 karma · saves lives', risk: 'low' },
+          { id: 'step_out', label: 'Step to the Trunk Yourself', preview: '+18 clout · +18 heat · ambush risk', risk: 'high' },
+          { id: 'peel_fast', label: 'Slam Drive & Spin Tires Out', preview: '-8 stress · +6 heat', risk: 'med' },
+        ],
+      }, 8);
+    }
 
     push(1.15, {
       id: `bnth_scout_${state.turn}`,
@@ -1744,21 +1771,23 @@ export function rollAutoProgressionEvent(state: GameState, rng: () => number): P
       ],
     }, 9);
 
-    push(1.3, {
-      id: `gtasa_drivethru_${state.turn}`,
-      templateId: 'gtasa_drivethru',
-      title: 'Ten-Item Drive-Thru Ambush',
-      location: 'Cluckin Drive-Thru',
-      category: 'conflict',
-      body: 'Right as your passenger rattles off two Number 9s, a Number 9 large, and extra dip, a rival four-door screeches sideways across the drive-thru exit.',
-      quote: 'Finish reading my order—they blocking the speaker box!',
-      speakerName: 'Hungry Partner',
-      choices: [
-        { id: 'return_fire', label: 'Lean Out Window Covering the Tray', preview: '+$95 · +18 clout · +20 heat · shootout risk', risk: 'high' },
-        { id: 'floor_coupe', label: 'Hop Curb Over Shrubs Mid-Order', preview: '+8 clout · +8 heat · scrape risk', risk: 'med' },
-        { id: 'duck_dash', label: 'Snatch the Bag & Bolt Alley', preview: '+22 food · +6 stress', risk: 'low' },
-      ],
-    }, 9);
+    if (Boolean(p.gangId) || p.heat >= 20) {
+      push(1.3, {
+        id: `gtasa_drivethru_${state.turn}`,
+        templateId: 'gtasa_drivethru',
+        title: 'Ten-Item Drive-Thru Ambush',
+        location: 'Cluckin Drive-Thru',
+        category: 'conflict',
+        body: 'Right as your passenger rattles off two Number 9s, a Number 9 large, and extra dip, a rival four-door screeches sideways across the drive-thru exit.',
+        quote: 'Finish reading my order—they blocking the speaker box!',
+        speakerName: 'Hungry Partner',
+        choices: [
+          { id: 'return_fire', label: 'Lean Out Window Covering the Tray', preview: '+$95 · +18 clout · +20 heat · shootout risk', risk: 'high' },
+          { id: 'floor_coupe', label: 'Hop Curb Over Shrubs Mid-Order', preview: '+8 clout · +8 heat · scrape risk', risk: 'med' },
+          { id: 'duck_dash', label: 'Snatch the Bag & Bolt Alley', preview: '+22 food · +6 stress', risk: 'low' },
+        ],
+      }, 9);
+    }
 
     push(1.25, {
       id: `gtasa_green_coupe_${state.turn}`,
@@ -1776,21 +1805,23 @@ export function rollAutoProgressionEvent(state: GameState, rng: () => number): P
       ],
     }, 10);
 
-    push(activeCk === 'armageddon' || activeCk === 'riot' ? 2.4 : 1.15, {
-      id: `gtasa_culdesac_${state.turn}`,
-      templateId: 'gtasa_culdesac',
-      title: 'Hold the Cul-de-Sac Circle',
-      location: 'Home Circle',
-      category: 'gang',
-      body: 'Headlights flood the dead-end circle from two sides while neighbors lock porch gates and rival colors creep past the palm trees.',
-      quote: 'Circle stays ours—nobody stepping past the hydrant tonight.',
-      speakerName: 'Circle Captain',
-      choices: [
-        { id: 'hold_circle', label: 'Hold Front Porch Line Together', preview: '+26 clout · +$180 · +18 heat · combat risk', risk: 'high' },
-        { id: 'flank_alley', label: 'Cut Side Fences to Break Flank', preview: '+16 clout · +12 heat · med risk', risk: 'med' },
-        { id: 'evac_elders', label: 'Get Elders Inside First', preview: '+16 karma · +10 clout · -6 chaos', risk: 'low' },
-      ],
-    }, 8);
+    if (Boolean(p.gangId) && (Boolean(homeTile?.isCulDeSac) || homeTile?.zone === 'suburbs' || activeCk === 'armageddon' || activeCk === 'riot')) {
+      push(activeCk === 'armageddon' || activeCk === 'riot' ? 2.4 : 1.15, {
+        id: `gtasa_culdesac_${state.turn}`,
+        templateId: 'gtasa_culdesac',
+        title: 'Hold the Cul-de-Sac Circle',
+        location: 'Home Circle',
+        category: 'gang',
+        body: 'Headlights flood the dead-end circle from two sides while neighbors lock porch gates and rival colors creep past the palm trees.',
+        quote: 'Circle stays ours—nobody stepping past the hydrant tonight.',
+        speakerName: 'Circle Captain',
+        choices: [
+          { id: 'hold_circle', label: 'Hold Front Porch Line Together', preview: '+26 clout · +$180 · +18 heat · combat risk', risk: 'high' },
+          { id: 'flank_alley', label: 'Cut Side Fences to Break Flank', preview: '+16 clout · +12 heat · med risk', risk: 'med' },
+          { id: 'evac_elders', label: 'Get Elders Inside First', preview: '+16 karma · +10 clout · -6 chaos', risk: 'low' },
+        ],
+      }, 8);
+    }
   }
 
   if (candidates.length === 0) return null;
@@ -3436,7 +3467,7 @@ export function resolveWorldDramaChoice(
         p.clout += 8;
         p.heat = clamp(p.heat + 8, 0, 100);
         deltas.push({ label: '+8 clout', tone: 'gold' }, { label: '+8 heat', tone: 'heat' });
-        return 'Climbed right over the brick planter knocking trash cans airborne straight back toward your cul-de-sac.';
+        return 'Climbed right over the brick planter knocking trash cans airborne straight back toward your block.';
       }
       p.food = clamp(p.food + 22, 0, 100);
       p.stress = clamp(p.stress + 6, 0, 100);

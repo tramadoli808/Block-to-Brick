@@ -147,8 +147,35 @@ export function assignStreetNickname(
 }
 
 export function randomQuote(npc: Npc, rng: () => number): string {
+  const dp = loadCustomPacks().dialoguePools;
   const trait = npc.traits[0] ?? 'loyal';
-  return pick(TRAIT_QUOTES[trait][npc.grudge] ?? TRAIT_QUOTES.loyal.none, rng);
+  const basePool = TRAIT_QUOTES[trait][npc.grudge] ?? TRAIT_QUOTES.loyal.none;
+  let line: string;
+  if (dp && dp.quotes.length > 0) {
+    if (dp.mode === 'override') {
+      line = pick(dp.quotes, rng);
+    } else {
+      line = rng() < 0.3 ? pick(dp.quotes, rng) : pick([...basePool, ...dp.quotes], rng);
+    }
+  } else {
+    line = pick(basePool, rng);
+  }
+  // Safe fallback token expansion for standalone callers without GameState
+  if (line.includes('{')) {
+    const pickTok = (custom: string[] | undefined, fallback: string[]) =>
+      dp?.mode === 'override' && custom && custom.length > 0
+        ? pick(custom, rng)
+        : pick(custom && custom.length > 0 ? [...fallback, ...custom] : fallback, rng);
+    line = line
+      .replace(/\{bro\}/gi, pickTok(dp?.slangBro, ['homie', 'fam', 'folks']))
+      .replace(/\{money\}/gi, pickTok(dp?.slangMoney, ['paper', 'bread', 'cash']))
+      .replace(/\{cops\}/gi, pickTok(dp?.slangCops, ['12', 'law', 'cruisers']))
+      .replace(/\{block\}/gi, pickTok(dp?.slangBlock, ['block', 'strip', 'corner']))
+      .replace(/\{fight\}/gi, pickTok(dp?.slangFight, ['fade', 'static', 'hands']))
+      .replace(/\{respect\}/gi, pickTok(dp?.slangRespect, ['love', 'respect', 'props']))
+      .replace(/\{npc\}/gi, npc.name.split(' ')[0] || npc.name);
+  }
+  return line;
 }
 
 export function upgradeGrudge(npc: Npc, delta: number): GrudgeTag {

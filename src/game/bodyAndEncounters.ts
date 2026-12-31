@@ -1,4 +1,5 @@
 import { hairPoolForGender, MUSCLE_META, NATURAL_HAIR_COLORS } from './data';
+import { getActiveSectorKey, isRegionActive } from './region';
 import type {
   BodyFrame,
   BodyState,
@@ -1298,6 +1299,7 @@ export function resolveStreetEncounterState(
   const tileId = `${p.tileCol},${p.tileRow}`;
 
   const spawnMinor = (role: string, group: Npc['group'], bond: number, gangId: GangId | null = null) => {
+    const activeSec = getActiveSectorKey(next);
     const npc = createNpcFn(uid('encnpc'), role, group, gangId, tileId, enc.kind === 'granny' ? 72 : 24 + Math.floor(rng() * 14), bond, rng, {
       name: enc.speakerName,
       gender: enc.speakerGender,
@@ -1305,6 +1307,8 @@ export function resolveStreetEncounterState(
       hairStyle: enc.speakerHair,
       hairColor: enc.speakerHairColor,
       glasses: enc.kind === 'granny',
+      sectorKey: activeSec,
+      homeSectorKey: activeSec,
     });
     next.npcs.unshift(npc);
     return npc;
@@ -1715,9 +1719,12 @@ export function meetPersonAtVenue(
     else if (displayRole === 'Plant Shift Foreman') displayRole = 'Yard Runner';
     else if (displayRole === 'Auto Mechanic') displayRole = 'Shop Helper';
   }
+  const activeSec = getActiveSectorKey(next);
   const npc = createNpcFn(uid('met'), displayRole, meta.group, tile?.gangId ?? null, tileId, metAge, 20, rng, {
     gender: g,
     hairColor: pick(NATURAL_HAIR_COLORS, rng),
+    sectorKey: activeSec,
+    homeSectorKey: activeSec,
   });
   const perc = getPerceptionBonus(next.player);
   const introLine = perc.reactionHint ? `${npc.name} sized you up: "${perc.reactionHint}"` : `Struck up a real conversation outside ${spot}.`;
@@ -1730,6 +1737,7 @@ export function meetPersonAtVenue(
     month: next.month,
     year: next.timeline_year,
     category: 'social',
+    sectorKey: isRegionActive(next) ? activeSec : undefined,
     location: spot,
     title: `Met ${npc.name}`,
     body: `${introLine} (${npc.role}, age ${npc.age}).`,

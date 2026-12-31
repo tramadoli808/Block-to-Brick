@@ -442,6 +442,8 @@ export function dnaTestAction(prev: GameState, cost: number, createNpcFn: Create
       skinTone: next.player.skinTone,
       isSecretBio: true,
       motherNpcId: next.player.bioMotherId ?? undefined,
+      sectorKey: getActiveSectorKey(next),
+      homeSectorKey: getActiveSectorKey(next),
     }
   );
   next.npcs.unshift(bio);

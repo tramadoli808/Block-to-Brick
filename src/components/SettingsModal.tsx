@@ -6,6 +6,7 @@ import {
   Download,
   FileJson,
   MapPin,
+  MessageSquareText,
   Package,
   RotateCcw,
   Save,
@@ -26,6 +27,7 @@ import {
 } from '../game/pixelCityFx';
 import {
   type CustomCityPools,
+  type CustomDialoguePools,
   type CustomGangPools,
   type CustomNamePools,
   type CustomPacksBundle,
@@ -41,10 +43,12 @@ import {
   importCustomPacksJson,
   loadCustomPacks,
   resetCustomPacks,
+  sanitizeLineList,
   sanitizeWordList,
   saveCustomPacks,
   summarizeCustomPacks,
 } from '../game/customPacks';
+import { buildContextualQuote, generateWorldRumor } from '../game/dialogue';
 import { assignStreetNickname, generateHeritage, nameFromHeritage } from '../game/heritage';
 import { ALL_PLUGINS } from '../game/plugins';
 import { createRng } from '../game/utils';
@@ -106,19 +110,31 @@ interface PoolFieldEditorProps {
   placeholder: string;
   items: string[];
   onCommit: (next: string[]) => void;
+  multiline?: boolean;
+  maxLen?: number;
+  maxItems?: number;
 }
 
-const PoolFieldEditor: React.FC<PoolFieldEditorProps> = ({ label, placeholder, items, onCommit }) => {
-  const [text, setText] = useState(() => items.join(', '));
+const PoolFieldEditor: React.FC<PoolFieldEditorProps> = ({
+  label,
+  placeholder,
+  items,
+  onCommit,
+  multiline = false,
+  maxLen = 150,
+  maxItems = 200,
+}) => {
+  const sep = multiline ? '\n' : ', ';
+  const [text, setText] = useState(() => items.join(sep));
 
   useEffect(() => {
-    setText(items.join(', '));
-  }, [items]);
+    setText(items.join(sep));
+  }, [items, sep]);
 
   const commit = (raw: string) => {
-    const cleaned = sanitizeWordList(raw);
+    const cleaned = multiline ? sanitizeLineList(raw, maxItems, maxLen) : sanitizeWordList(raw);
     onCommit(cleaned);
-    setText(cleaned.join(', '));
+    setText(cleaned.join(sep));
   };
 
   return (
@@ -142,7 +158,7 @@ const PoolFieldEditor: React.FC<PoolFieldEditorProps> = ({ label, placeholder, i
         </div>
       </div>
       <textarea
-        rows={2}
+        rows={multiline ? 4 : 2}
         value={text}
         placeholder={placeholder}
         onChange={(e) => setText(e.target.value)}
@@ -177,7 +193,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const packFileRef = useRef<HTMLInputElement | null>(null);
   const styleFileRef = useRef<HTMLInputElement | null>(null);
   const [activeTab, setActiveTab] = useState<SettingsModalTab>(initialTab);
-  const [customSubTab, setCustomSubTab] = useState<'names' | 'cities' | 'gangs' | 'styles'>('names');
+  const [customSubTab, setCustomSubTab] = useState<'names' | 'cities' | 'gangs' | 'dialogue' | 'styles'>('names');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [confirmWipe, setConfirmWipe] = useState(false);
   const [showManifestKeys, setShowManifestKeys] = useState(false);
@@ -188,6 +204,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [pasteText, setPasteText] = useState('');
   const [copiedPack, setCopiedPack] = useState(false);
   const [testSample, setTestSample] = useState<string | null>(null);
+  const [testDialogueSample, setTestDialogueSample] = useState<{ quote: string; rumor: string } | null>(null);
   const [testGangSample, setTestGangSample] = useState<Gang[] | null>(null);
   const [customHairs, setCustomHairs] = useState<CustomHairStyleDef[]>(() => loadCustomHairStyles());
   const [customFacials, setCustomFacials] = useState<CustomFacialHairDef[]>(() => loadCustomFacialHairs());
@@ -259,6 +276,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const updateGangPools = (patch: Partial<CustomGangPools>, msg?: string) => {
     updateAndPersistPacks(
       { ...packs, gangPools: { ...packs.gangPools, ...patch } },
+      msg
+    );
+  };
+
+  const emptyDialoguePools: CustomDialoguePools = {
+    mode: 'merge',
+    quotes: [],
+    rumors: [],
+    memories: [],
+    slangBro: [],
+    slangMoney: [],
+    slangCops: [],
+    slangBlock: [],
+    slangFight: [],
+    slangRespect: [],
+  };
+
+  const activeDialoguePools: CustomDialoguePools = {
+    ...emptyDialoguePools,
+    ...(packs.dialoguePools ?? {}),
+  };
+
+  const updateDialoguePools = (patch: Partial<CustomDialoguePools>, msg?: string) => {
+    updateAndPersistPacks(
+      { ...packs, dialoguePools: { ...activeDialoguePools, ...patch } },
       msg
     );
   };
@@ -1120,8 +1162,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 )}
               </section>
 
-              {/* Sub-navigation for Name Pools / City Pools / Gangs / Style Packs */}
-              <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+              {/* Sub-navigation for Name Pools / City Pools / Gangs / Dialogue / Style Packs */}
+              <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-5">
                 {(() => {
                   const nameCount =
                     packs.namePools.maleFirst.length +
@@ -1142,6 +1184,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     packs.gangPools.suffixes.length +
                     packs.gangPools.vibes.length +
                     (packs.customGangs?.length ?? 0);
+                  const dialogueCount =
+                    activeDialoguePools.quotes.length +
+                    activeDialoguePools.rumors.length +
+                    activeDialoguePools.memories.length +
+                    activeDialoguePools.slangBro.length +
+                    activeDialoguePools.slangMoney.length +
+                    activeDialoguePools.slangCops.length +
+                    activeDialoguePools.slangBlock.length +
+                    activeDialoguePools.slangFight.length +
+                    activeDialoguePools.slangRespect.length;
                   const styleCount = customHairs.length + customFacials.length + customOutfits.length;
                   return (
                     <>
@@ -1180,6 +1232,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       >
                         <Sparkles className="h-3.5 w-3.5" /> Gangs
                         {gangCount > 0 && <span className="text-[10px] text-[#c8963e] tabular-nums">({gangCount})</span>}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCustomSubTab('dialogue')}
+                        className={`flex h-9 items-center justify-center gap-1.5 whitespace-nowrap shrink-0 border text-[11px] font-semibold ${
+                          customSubTab === 'dialogue'
+                            ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]'
+                            : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
+                        }`}
+                      >
+                        <MessageSquareText className="h-3.5 w-3.5" /> Dialogue
+                        {dialogueCount > 0 && <span className="text-[10px] text-[#c8963e] tabular-nums">({dialogueCount})</span>}
                       </button>
                       <button
                         type="button"
@@ -1654,6 +1718,154 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       );
                     }}
                   />
+                </section>
+              )}
+
+              {/* DIALOGUE & SLANG POOLS */}
+              {customSubTab === 'dialogue' && (
+                <section className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h4 className="text-xs font-semibold text-[#ecebe4]">Dialogue, Rumors &amp; Street Slang</h4>
+                      <p className="text-[10px] text-[#9896a3]">
+                        One full line per row for quotes, rumors, and memory callbacks (commas are preserved). Slang fields accept comma-separated words.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => updateDialoguePools({ mode: 'merge' }, 'Dialogue pools set to Mix w/ Defaults.')}
+                        className={btnCls(activeDialoguePools.mode === 'merge')}
+                      >
+                        Mix w/ Defaults
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => updateDialoguePools({ mode: 'override' }, 'Dialogue pools set to Custom Only.')}
+                        className={btnCls(activeDialoguePools.mode === 'override')}
+                      >
+                        Custom Only
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="border border-[#262632] bg-[#0a0a0c] px-3 py-2 text-[10px] text-[#9896a3]">
+                    <span className="font-semibold text-[#d8d4c8]">Tokens: </span>
+                    <span className="font-mono text-[#d6a754]">
+                      {'{city} {name} {npc} {block} {crew} {diner} {pawn} {clinic} {courthouse} {bro} {money} {cops} {fight} {respect} {note} {date}'}
+                    </span>
+                  </div>
+
+                  {activeDialoguePools.mode === 'override' &&
+                    activeDialoguePools.quotes.length === 0 &&
+                    activeDialoguePools.rumors.length === 0 && (
+                      <div className="border border-[#c8963e]/50 bg-[#1f190f] px-3 py-2 text-[10px] text-[#e5be73]">
+                        Custom Only is on, but Quotes and Rumors are empty — falling back to built-in lines until you add entries.
+                      </div>
+                    )}
+
+                  <div className="grid grid-cols-1 gap-2.5">
+                    <PoolFieldEditor
+                      multiline
+                      maxLen={140}
+                      maxItems={200}
+                      label="Custom NPC Quotes (one per line)"
+                      placeholder={'e.g.\nWatch the {cops} near {diner}, {bro}.\nNobody respects quiet {money} on this {block} anymore.'}
+                      items={activeDialoguePools.quotes}
+                      onCommit={(quotes) => updateDialoguePools({ quotes }, 'Saved Custom Quotes.')}
+                    />
+                    <PoolFieldEditor
+                      multiline
+                      maxLen={150}
+                      maxItems={200}
+                      label="Custom Rumors (one per line)"
+                      placeholder={'e.g.\nWord is {crew} got a warehouse stacked near {city}.\nHear {cops} swept {pawn} twice this week.'}
+                      items={activeDialoguePools.rumors}
+                      onCommit={(rumors) => updateDialoguePools({ rumors }, 'Saved Custom Rumors.')}
+                    />
+                    <PoolFieldEditor
+                      multiline
+                      maxLen={150}
+                      maxItems={100}
+                      label="Memory Callback Templates (use {date} and {note})"
+                      placeholder={'e.g.\nStill thinking about {date} when {note}.\nI never forgot {date}, {bro}.'}
+                      items={activeDialoguePools.memories}
+                      onCommit={(memories) => updateDialoguePools({ memories }, 'Saved Memory Callbacks.')}
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                    <PoolFieldEditor
+                      label="Slang: {bro}"
+                      placeholder="e.g. homie, twin, cuz, fam"
+                      items={activeDialoguePools.slangBro}
+                      onCommit={(slangBro) => updateDialoguePools({ slangBro }, 'Saved {bro} slang.')}
+                    />
+                    <PoolFieldEditor
+                      label="Slang: {money}"
+                      placeholder="e.g. racks, bread, paper, bag"
+                      items={activeDialoguePools.slangMoney}
+                      onCommit={(slangMoney) => updateDialoguePools({ slangMoney }, 'Saved {money} slang.')}
+                    />
+                    <PoolFieldEditor
+                      label="Slang: {cops}"
+                      placeholder="e.g. 12, jakes, feds, boys"
+                      items={activeDialoguePools.slangCops}
+                      onCommit={(slangCops) => updateDialoguePools({ slangCops }, 'Saved {cops} slang.')}
+                    />
+                    <PoolFieldEditor
+                      label="Slang: {block}"
+                      placeholder="e.g. strip, corner, ave, hood"
+                      items={activeDialoguePools.slangBlock}
+                      onCommit={(slangBlock) => updateDialoguePools({ slangBlock }, 'Saved {block} slang.')}
+                    />
+                    <PoolFieldEditor
+                      label="Slang: {fight}"
+                      placeholder="e.g. fade, static, smoke, beef"
+                      items={activeDialoguePools.slangFight}
+                      onCommit={(slangFight) => updateDialoguePools({ slangFight }, 'Saved {fight} slang.')}
+                    />
+                    <PoolFieldEditor
+                      label="Slang: {respect}"
+                      placeholder="e.g. love, juice, props, credit"
+                      items={activeDialoguePools.slangRespect}
+                      onCommit={(slangRespect) => updateDialoguePools({ slangRespect }, 'Saved {respect} slang.')}
+                    />
+                  </div>
+
+                  <div className="space-y-2 border border-[#262632] bg-[#0a0a0c] px-3 py-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const living = state.npcs.filter((n) => n.alive && n.age >= 6);
+                          const sampleNpc = living.length > 0 ? living[Math.floor(Math.random() * living.length)] : state.npcs[0];
+                          if (!sampleNpc) return;
+                          const rng = createRng(Math.floor(Math.random() * 1e9) + state.turn * 17);
+                          setTestDialogueSample({
+                            quote: buildContextualQuote(state, sampleNpc, rng),
+                            rumor: generateWorldRumor(state, sampleNpc, rng),
+                          });
+                        }}
+                        className="flex h-8 items-center gap-1.5 border border-[#262632] bg-[#18181f] px-2.5 text-[11px] text-[#ecebe4] hover:border-[#d8d4c8]"
+                      >
+                        <Dices className="h-3.5 w-3.5 text-[#c8963e]" /> Preview Quote &amp; Rumor
+                      </button>
+                      <span className="text-[10px] text-[#8c8a96]">
+                        Pulls live context from {state.city.name}, active crews, heat &amp; your custom slang.
+                      </span>
+                    </div>
+                    {testDialogueSample && (
+                      <div className="space-y-1 border-t border-[#262632] pt-2 text-[11px]">
+                        <p className="text-[#ecebe4]">
+                          <span className="font-semibold text-[#c8963e]">Quote: </span>“{testDialogueSample.quote}”
+                        </p>
+                        <p className="italic text-[#b5b3bf]">
+                          <span className="not-italic font-semibold text-[#6fa2d4]">Rumor: </span>“{testDialogueSample.rumor}”
+                        </p>
+                      </div>
+                    )}
+                  </div>
                 </section>
               )}
 

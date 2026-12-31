@@ -2909,6 +2909,8 @@ export function resolveEventChoiceState(prev: GameState, choiceId: string): Game
           skinTone: p.skinTone,
           isSecretBio: true,
           motherNpcId: p.bioMotherId ?? undefined,
+          sectorKey: getActiveSectorKey(next),
+          homeSectorKey: getActiveSectorKey(next),
         });
         next.npcs.unshift(bio);
         body = `Booked the clinic kit immediately. Full ancestry unlocked—matched with ${bio.name}.`;

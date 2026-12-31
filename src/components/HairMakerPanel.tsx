@@ -377,6 +377,8 @@ export const HairMakerPanel: React.FC<HairMakerPanelProps> = ({ state, onUpdateS
     startY: number;
     startPan: { x: number; y: number };
   } | null>(null);
+  const lastPanTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
+  const wasPinchingRef = useRef(false);
 
   // Pointer drawing state
   const overlayRef = useRef<HTMLCanvasElement | null>(null);
@@ -777,7 +779,7 @@ export const HairMakerPanel: React.FC<HairMakerPanelProps> = ({ state, onUpdateS
     };
   }, []);
 
-  // Non-passive wheel handler for trackpad pinch (ctrlKey) & mouse wheel zoom
+  // Non-passive wheel & touch listeners on fixed viewport so mobile browsers never hijack pinch/pan
   useEffect(() => {
     const vp = viewportRef.current;
     if (!vp) return;
@@ -788,26 +790,50 @@ export const HairMakerPanel: React.FC<HairMakerPanelProps> = ({ state, onUpdateS
         applyZoomAtPoint(zoomRef.current * factor, e.clientX, e.clientY);
       }
     };
+    const onTouchPrevent = (e: TouchEvent) => {
+      if (e.touches.length >= 2 || panTool || zoomRef.current > 1) {
+        e.preventDefault();
+      }
+    };
+    const onGlobalReset = () => {
+      activePointersRef.current.clear();
+      pinchStateRef.current = null;
+      panDragRef.current = null;
+      wasPinchingRef.current = false;
+    };
     vp.addEventListener('wheel', onWheel, { passive: false });
-    return () => vp.removeEventListener('wheel', onWheel);
-  }, [applyZoomAtPoint]);
+    vp.addEventListener('touchstart', onTouchPrevent, { passive: false });
+    vp.addEventListener('touchmove', onTouchPrevent, { passive: false });
+    window.addEventListener('blur', onGlobalReset);
+    return () => {
+      vp.removeEventListener('wheel', onWheel);
+      vp.removeEventListener('touchstart', onTouchPrevent);
+      vp.removeEventListener('touchmove', onTouchPrevent);
+      window.removeEventListener('blur', onGlobalReset);
+    };
+  }, [applyZoomAtPoint, panTool]);
 
   const cancelActiveStroke = useCallback(() => {
     if (drawingRef.current && strokeSnapshotRef.current) {
       const snap = strokeSnapshotRef.current;
-      setBackGrid(snap.back);
-      setFrontGrid(snap.front);
-      setFacialGrid(snap.facial);
-      setOutfitGrid(snap.outfit);
+      if (studioMode === 'outfit') {
+        setOutfitGrid(snap.outfit);
+      } else if (studioMode === 'facial') {
+        setFacialGrid(snap.facial);
+      } else if (activeLayer === 'back') {
+        setBackGrid(snap.back);
+      } else {
+        setFrontGrid(snap.front);
+      }
     }
     drawingRef.current = false;
     strokeSnapshotRef.current = null;
     lastCellRef.current = null;
     lineStartRef.current = null;
     setLineEndCell(null);
-  }, []);
+  }, [studioMode, activeLayer]);
 
-  const cellFromPointer = (e: React.PointerEvent<HTMLCanvasElement>): [number, number] | null => {
+  const cellFromPointer = (e: React.PointerEvent<HTMLElement>): [number, number] | null => {
     const canvas = overlayRef.current;
     if (!canvas) return null;
     const rect = canvas.getBoundingClientRect();
@@ -819,8 +845,8 @@ export const HairMakerPanel: React.FC<HairMakerPanelProps> = ({ state, onUpdateS
     return [cx, cy];
   };
 
-  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    e.preventDefault();
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType !== 'mouse') e.preventDefault();
     activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -832,6 +858,7 @@ export const HairMakerPanel: React.FC<HairMakerPanelProps> = ({ state, onUpdateS
     if (activePointersRef.current.size >= 2) {
       cancelActiveStroke();
       panDragRef.current = null;
+      wasPinchingRef.current = true;
       const pts = Array.from(activePointersRef.current.values());
       const dx = pts[1].x - pts[0].x;
       const dy = pts[1].y - pts[0].y;
@@ -846,6 +873,20 @@ export const HairMakerPanel: React.FC<HairMakerPanelProps> = ({ state, onUpdateS
 
     // Single-pointer pan (Pan tool, middle mouse button, or Space held)
     if (panTool || spaceHeld || e.button === 1) {
+      if (panTool && e.pointerType === 'touch') {
+        const now = Date.now();
+        const prevTap = lastPanTapRef.current;
+        if (prevTap && now - prevTap.time < 280 && Math.hypot(e.clientX - prevTap.x, e.clientY - prevTap.y) < 28) {
+          lastPanTapRef.current = null;
+          if (zoomRef.current > 1.2) {
+            resetView();
+          } else {
+            applyZoomAtPoint(2, e.clientX, e.clientY);
+          }
+          return;
+        }
+        lastPanTapRef.current = { time: now, x: e.clientX, y: e.clientY };
+      }
       panDragRef.current = {
         pointerId: e.pointerId,
         startX: e.clientX,
@@ -915,7 +956,7 @@ export const HairMakerPanel: React.FC<HairMakerPanelProps> = ({ state, onUpdateS
     setCurrentWorkingGrid(next);
   };
 
-  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (activePointersRef.current.has(e.pointerId)) {
       activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     }
@@ -926,8 +967,9 @@ export const HairMakerPanel: React.FC<HairMakerPanelProps> = ({ state, onUpdateS
       const dist = Math.max(12, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
       const mid = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
       const st = pinchStateRef.current;
-      const nextZoom = Math.max(1, Math.min(6, st.startZoom * (dist / st.startDist)));
+      const nextZoom = Math.round(Math.max(1, Math.min(6, st.startZoom * (dist / st.startDist))) * 100) / 100;
       const vp = viewportRef.current;
+      zoomRef.current = nextZoom;
       if (vp) {
         const rect = vp.getBoundingClientRect();
         const cx = rect.left + rect.width / 2;
@@ -937,10 +979,12 @@ export const HairMakerPanel: React.FC<HairMakerPanelProps> = ({ state, onUpdateS
           x: st.startPan.x + (mid.x - st.startMid.x) - (st.startMid.x - cx - st.startPan.x) * (ratio - 1),
           y: st.startPan.y + (mid.y - st.startMid.y) - (st.startMid.y - cy - st.startPan.y) * (ratio - 1),
         };
-        setZoom(Math.round(nextZoom * 100) / 100);
-        setPan(clampPanForZoom(rawPan, nextZoom));
+        const clamped = clampPanForZoom(rawPan, nextZoom);
+        panRef.current = clamped;
+        setZoom(nextZoom);
+        setPan(clamped);
       } else {
-        setZoom(Math.round(nextZoom * 100) / 100);
+        setZoom(nextZoom);
       }
       setHoverCell(null);
       return;
@@ -949,18 +993,20 @@ export const HairMakerPanel: React.FC<HairMakerPanelProps> = ({ state, onUpdateS
     // Active single-pointer pan drag
     if (panDragRef.current && panDragRef.current.pointerId === e.pointerId) {
       const d = panDragRef.current;
-      setPan(
-        clampPanForZoom(
-          {
-            x: d.startPan.x + (e.clientX - d.startX),
-            y: d.startPan.y + (e.clientY - d.startY),
-          },
-          zoomRef.current
-        )
+      const clamped = clampPanForZoom(
+        {
+          x: d.startPan.x + (e.clientX - d.startX),
+          y: d.startPan.y + (e.clientY - d.startY),
+        },
+        zoomRef.current
       );
+      panRef.current = clamped;
+      setPan(clamped);
       setHoverCell(null);
       return;
     }
+
+    if (wasPinchingRef.current) return;
 
     const cell = cellFromPointer(e);
     setHoverCell(panTool || spaceHeld ? null : cell);
@@ -987,7 +1033,7 @@ export const HairMakerPanel: React.FC<HairMakerPanelProps> = ({ state, onUpdateS
     });
   };
 
-  const finishStroke = (e?: React.PointerEvent<HTMLCanvasElement>) => {
+  const finishStroke = (e?: React.PointerEvent<HTMLDivElement>) => {
     if (e) {
       activePointersRef.current.delete(e.pointerId);
       if (panDragRef.current?.pointerId === e.pointerId) {
@@ -999,6 +1045,18 @@ export const HairMakerPanel: React.FC<HairMakerPanelProps> = ({ state, onUpdateS
     }
     if (activePointersRef.current.size < 2) {
       pinchStateRef.current = null;
+      // Seamless handoff from 2-finger pinch to 1-finger pan with the remaining finger
+      if (wasPinchingRef.current && activePointersRef.current.size === 1) {
+        const [remId, remPos] = Array.from(activePointersRef.current.entries())[0];
+        panDragRef.current = {
+          pointerId: remId,
+          startX: remPos.x,
+          startY: remPos.y,
+          startPan: { ...panRef.current },
+        };
+      } else if (activePointersRef.current.size === 0) {
+        wasPinchingRef.current = false;
+      }
     }
     if (!drawingRef.current) return;
     if (activeTool === 'line' && lineStartRef.current && lineEndCell) {
@@ -1957,14 +2015,25 @@ export const HairMakerPanel: React.FC<HairMakerPanelProps> = ({ state, onUpdateS
 
             <div
               ref={viewportRef}
-              className="relative h-[384px] w-[384px] max-w-full overflow-hidden border border-[#262632] bg-[#111115] touch-none select-none"
+              onContextMenu={(e) => e.preventDefault()}
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={finishStroke}
+              onPointerCancel={finishStroke}
+              onLostPointerCapture={finishStroke}
+              onPointerLeave={(e) => {
+                if (e.buttons === 0 && e.pointerType === 'mouse') setHoverCell(null);
+              }}
+              className={`relative aspect-square w-full max-w-[384px] overflow-hidden border border-[#262632] bg-[#111115] touch-none select-none ${
+                panTool || spaceHeld ? 'cursor-grab active:cursor-grabbing' : 'cursor-crosshair'
+              }`}
             >
               <div
                 style={{
                   transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
                   transformOrigin: 'center center',
                 }}
-                className="relative h-full w-full will-change-transform"
+                className="pointer-events-none relative h-full w-full will-change-transform"
               >
                 <PixelPortrait
                   skinTone={previewSkin}
@@ -1988,17 +2057,7 @@ export const HairMakerPanel: React.FC<HairMakerPanelProps> = ({ state, onUpdateS
                   ref={overlayRef}
                   width={EDITOR_PX}
                   height={EDITOR_PX}
-                  onContextMenu={(e) => e.preventDefault()}
-                  onPointerDown={handlePointerDown}
-                  onPointerMove={handlePointerMove}
-                  onPointerUp={finishStroke}
-                  onPointerCancel={finishStroke}
-                  onPointerLeave={(e) => {
-                    if (e.buttons === 0) setHoverCell(null);
-                  }}
-                  className={`pixelated absolute inset-0 h-full w-full touch-none ${
-                    panTool || spaceHeld ? 'cursor-grab active:cursor-grabbing' : 'cursor-crosshair'
-                  }`}
+                  className="pixelated pointer-events-none absolute inset-0 h-full w-full"
                 />
               </div>
             </div>

@@ -367,6 +367,8 @@ export function continueAsHeirWithFactories(prev: GameState, heirNpcId: string, 
           fatherNpcId: deceasedEntityId,
           parentNpcId: mom.id,
           otherParentNpcId: deceasedEntityId,
+          sectorKey: mom.sectorKey ?? getActiveSectorKey(next),
+          homeSectorKey: mom.homeSectorKey ?? mom.sectorKey ?? getActiveSectorKey(next),
         },
         pLast || momLast
       );
@@ -411,6 +413,8 @@ export function continueAsHeirWithFactories(prev: GameState, heirNpcId: string, 
           fatherNpcId: dad?.id ?? null,
           parentNpcId: deceasedEntityId,
           otherParentNpcId: dad?.id,
+          sectorKey: dad?.sectorKey ?? heir.sectorKey ?? getActiveSectorKey(next),
+          homeSectorKey: dad?.homeSectorKey ?? dad?.sectorKey ?? heir.homeSectorKey ?? heir.sectorKey ?? getActiveSectorKey(next),
         },
         pLast
       );
@@ -733,6 +737,8 @@ export function continueAsHeirWithFactories(prev: GameState, heirNpcId: string, 
         otherParentNpcId: mom && dad ? (anchor.id === mom.id ? dad.id : mom.id) : undefined,
         motherNpcId: mom?.id ?? null,
         fatherNpcId: dad?.id ?? null,
+        sectorKey: anchor.sectorKey ?? getActiveSectorKey(next),
+        homeSectorKey: anchor.homeSectorKey ?? anchor.sectorKey ?? getActiveSectorKey(next),
       },
       anchor.name.trim().split(/\s+/).slice(-1)[0]
     );

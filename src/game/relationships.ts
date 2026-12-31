@@ -1,17 +1,16 @@
 import {
   JOBS,
   NATURAL_HAIR_COLORS,
-  RUMOR_POOL,
   STREET_RANKS,
   hairPoolForGender,
 } from './data';
 import { createInjury, getPerceptionBonus, introduceThroughNpc } from './bodyAndEncounters';
+import { buildContextualQuote, generateWorldRumor } from './dialogue';
 import {
   assignStreetNickname,
   formatPersonName,
   generateHeritage,
   nameFromHeritage,
-  randomQuote,
   upgradeGrudge,
 } from './heritage';
 import { recordDeath } from './legacy';
@@ -618,7 +617,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
   const deltas: StatDelta[] = [];
   let title = '';
   let body = '';
-  let quote = npc.age < 6 ? '...' : randomQuote(npc, rng);
+  let quote = npc.age < 6 ? '...' : buildContextualQuote(next, npc, rng);
   let category: FeedCategory = 'social';
   let handledByGrudge = false;
 
@@ -798,7 +797,7 @@ export function executeRelationshipActionWithFactory(prev: GameState, npcId: str
 
   if (!handledByGrudge) switch (action) {
     case 'talk': {
-      const rum = pick(RUMOR_POOL, rng);
+      const rum = generateWorldRumor(next, npc, rng);
       npc.rumor = rum;
       const comfortBonus = npcWasLowMood ? 3 : 0;
       npc.bond = clamp(npc.bond + 8 + comfortBonus, -100, 100);

@@ -242,6 +242,7 @@ import { computeReminders, isPluginActive, runTransitPlugins } from './game/plug
 import {
   buyBoat,
   buyRegionCargo,
+  consolidateRegionOnDisable,
   ensureRegionState,
   executeSeaAction,
   getActiveBoat,
@@ -461,6 +462,7 @@ export default function App() {
   const [trainTriggerNonce, setTrainTriggerNonce] = useState(0);
   const [setupGangs, setSetupGangs] = useState<Gang[]>(() => state.gangs.map((g) => ({ ...g })));
   const [showGangEditor, setShowGangEditor] = useState(false);
+  const [setupTab, setSetupTab] = useState<'face' | 'style' | 'identity'>('face');
 
   // Navigation & local UI overlays
   const [activeTab, setActiveTab] = useState<TabId>('map');
@@ -2028,8 +2030,8 @@ export default function App() {
         if (nextEnabled) {
           ensureRegionState(next);
         } else {
-          next.pendingCheckpoint = null;
           setSelectedRegionKey(null);
+          return consolidateRegionOnDisable(next, createNpc);
         }
       }
       if (pluginId === CATACLYSMS_PLUGIN_ID && !nextEnabled) {
@@ -2038,6 +2040,159 @@ export default function App() {
       return next;
     });
   };
+
+  // Intercept Android / browser back gestures so overlays/tabs close cleanly instead of exiting
+  const lastRootBackRef = useRef<number>(0);
+  const backStateRef = useRef({
+    confirmDanger,
+    confirmDefectGang,
+    tutorialOpen,
+    settingsOpen,
+    remindersOpen,
+    ragOpen,
+    trophyDrawerOpen,
+    showGangEditor,
+    mobileLandmarksOpen,
+    showTerritories,
+    selectedRegionKey,
+    selectedNpcId,
+    mobileTileExpanded,
+    activeTab,
+    hasStarted: state.player.hasStarted,
+    showSplash,
+    blockingEvent: Boolean(
+      state.pendingEvent ||
+        state.pendingEncounter ||
+        state.pendingAmbush ||
+        state.pendingTrial ||
+        state.pendingCheckpoint
+    ),
+  });
+  backStateRef.current = {
+    confirmDanger,
+    confirmDefectGang,
+    tutorialOpen,
+    settingsOpen,
+    remindersOpen,
+    ragOpen,
+    trophyDrawerOpen,
+    showGangEditor,
+    mobileLandmarksOpen,
+    showTerritories,
+    selectedRegionKey,
+    selectedNpcId,
+    mobileTileExpanded,
+    activeTab,
+    hasStarted: state.player.hasStarted,
+    showSplash,
+    blockingEvent: Boolean(
+      state.pendingEvent ||
+        state.pendingEncounter ||
+        state.pendingAmbush ||
+        state.pendingTrial ||
+        state.pendingCheckpoint
+    ),
+  };
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.history?.pushState) return;
+    if (!window.history.state?.b2bBackGuard) {
+      window.history.pushState({ b2bBackGuard: true }, '', window.location.href);
+    }
+    const pushGuard = () => {
+      try {
+        window.history.pushState({ b2bBackGuard: true }, '', window.location.href);
+      } catch {
+        // Ignore restricted history environments
+      }
+    };
+    const onPopState = () => {
+      const s = backStateRef.current;
+      if (s.confirmDanger) {
+        setConfirmDanger(null);
+        pushGuard();
+        return;
+      }
+      if (s.confirmDefectGang) {
+        setConfirmDefectGang(null);
+        pushGuard();
+        return;
+      }
+      if (s.tutorialOpen) {
+        setTutorialOpen(false);
+        pushGuard();
+        return;
+      }
+      if (s.settingsOpen) {
+        setSettingsOpen(false);
+        pushGuard();
+        return;
+      }
+      if (s.remindersOpen) {
+        setRemindersOpen(false);
+        pushGuard();
+        return;
+      }
+      if (s.ragOpen) {
+        setRagOpen(false);
+        pushGuard();
+        return;
+      }
+      if (s.trophyDrawerOpen) {
+        setTrophyDrawerOpen(false);
+        pushGuard();
+        return;
+      }
+      if (s.showGangEditor) {
+        setShowGangEditor(false);
+        pushGuard();
+        return;
+      }
+      if (s.mobileLandmarksOpen) {
+        setMobileLandmarksOpen(false);
+        pushGuard();
+        return;
+      }
+      if (s.showTerritories) {
+        setShowTerritories(false);
+        pushGuard();
+        return;
+      }
+      if (s.selectedRegionKey) {
+        setSelectedRegionKey(null);
+        pushGuard();
+        return;
+      }
+      if (s.selectedNpcId) {
+        setSelectedNpcId(null);
+        pushGuard();
+        return;
+      }
+      if (s.mobileTileExpanded) {
+        setMobileTileExpanded(false);
+        pushGuard();
+        return;
+      }
+      if (s.hasStarted && !s.showSplash && s.activeTab !== 'map') {
+        setActiveTab('map');
+        pushGuard();
+        return;
+      }
+      if (s.hasStarted && !s.showSplash && s.blockingEvent) {
+        setToast('Resolve the active moment first.');
+        pushGuard();
+        return;
+      }
+      const now = Date.now();
+      if (now - lastRootBackRef.current > 2000) {
+        lastRootBackRef.current = now;
+        setToast('Press back again to exit.');
+        pushGuard();
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   const handleRegionTravel = (targetKey: RegionSectorKey, method: RegionCrossingMethod) => {
     if (regionFade) return;
@@ -2288,614 +2443,721 @@ export default function App() {
       browStyle: setupBrowStyle,
       mouthExpr: setupMouthExpr,
     });
+    const randomizeLookOnly = () => {
+      const rng = createRng(Date.now() + Math.floor(Math.random() * 9999));
+      const pool = hairPoolForGender(setupGender);
+      const hair = pool[Math.floor(rng() * pool.length)] ?? pool[0];
+      const hc = HAIR_COLORS[Math.floor(rng() * HAIR_COLORS.length)] ?? HAIR_COLORS[0];
+      const skin = SKIN_TONES[Math.floor(rng() * SKIN_TONES.length)] ?? SKIN_TONES[0];
+      const eye = EYE_COLOR_OPTIONS[Math.floor(rng() * EYE_COLOR_OPTIONS.length)] ?? EYE_COLOR_OPTIONS[0];
+      const eyeE = EYE_EXPR_OPTIONS[Math.floor(rng() * EYE_EXPR_OPTIONS.length)] ?? EYE_EXPR_OPTIONS[0];
+      const brow = BROW_STYLE_OPTIONS[Math.floor(rng() * BROW_STYLE_OPTIONS.length)] ?? BROW_STYLE_OPTIONS[0];
+      const mouth = MOUTH_EXPR_OPTIONS[Math.floor(rng() * MOUTH_EXPR_OPTIONS.length)] ?? MOUTH_EXPR_OPTIONS[0];
+      const outfit = OUTFIT_STYLES[Math.floor(rng() * OUTFIT_STYLES.length)] ?? OUTFIT_STYLES[0];
+      const shirt = OUTFIT_COLORS[Math.floor(rng() * OUTFIT_COLORS.length)] ?? OUTFIT_COLORS[0];
+      setSetupHair(hair);
+      setSetupHairColor(hc.hex);
+      setSetupHairDyed(hc.dyed);
+      setSetupSkin(skin);
+      setSetupEyeColor(eye.id);
+      setSetupEyeExpr(eyeE.id);
+      setSetupBrowStyle(brow.id);
+      setSetupMouthExpr(mouth.id);
+      setSetupOutfit(outfit.id);
+      setSetupShirtColor(shirt.hex);
+      if (setupGender === 'man') {
+        setSetupFacial(FACIAL_HAIRS[Math.floor(rng() * FACIAL_HAIRS.length)] ?? 'none');
+      } else {
+        setSetupFacial('none');
+      }
+    };
+
     return (
-      <div className="safe-screen flex h-full w-full flex-col overflow-y-auto bg-[#0a0a0c]">
-        <div className="mx-auto my-auto w-full max-w-3xl shrink-0 border border-[#262632] bg-[#111115] p-4 sm:p-7">
-          <div className="flex flex-row items-center justify-between gap-3 border-b border-[#262632] pb-4 sm:items-start sm:gap-4 sm:pb-5">
+      <div className="safe-screen flex h-full w-full flex-col overflow-hidden bg-[#0a0a0c]">
+        <div className="mx-auto flex h-full w-full max-w-4xl flex-col overflow-hidden border-x border-[#262632] bg-[#111115] sm:my-4 sm:h-[calc(100%-2rem)] sm:border">
+          {/* Header bar */}
+          <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[#262632] px-4 py-3 sm:px-6">
             <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <h1 className="font-pixel text-3xl leading-none text-[#ecebe4] sm:text-5xl">Block to Brick</h1>
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="font-pixel text-2xl leading-none text-[#ecebe4] sm:text-4xl">Block to Brick</h1>
                 <PWAInstallButton />
               </div>
-              <p className="mt-1.5 text-[11px] leading-snug text-[#9896a3] sm:text-xs">
-                {state.city.gridSize ?? 24}×{state.city.gridSize ?? 24} living isometric city{state.city.geographyType ? ` · ${state.city.geographyType}` : ''} · seed {state.city.seed}
+              <p className="mt-1 truncate text-[10px] text-[#9896a3] sm:text-[11px]">
+                {state.city.gridSize ?? 24}×{state.city.gridSize ?? 24} city{state.city.geographyType ? ` · ${state.city.geographyType}` : ''} · seed {state.city.seed}
               </p>
             </div>
-            <div className="shrink-0">
-              <PixelPortrait
-                skinTone={setupSkin}
-                gender={setupGender}
-                hairStyle={setupHair}
-                hairColor={setupHairColor}
-                hairDyed={setupHairDyed}
-                tattoo={setupTattoo}
-                glasses={setupGlasses}
-                facialHair={setupGender === 'man' ? setupFacial : 'none'}
-                earrings={setupEarrings}
-                goldChain={setupGoldChain}
-                bandanaColor={
-                  selectedOriginDef.allowsStartCrew && setupStartGang
-                    ? setupGangs.find((g) => g.id === setupStartGang)?.color ?? null
-                    : null
-                }
-                shirtColor={setupShirtColor}
-                outfitStyle={setupOutfit}
-                gangAccessory={setupGangAccessory}
-                eyeColor={setupEyeColor}
-                eyeExpr={setupEyeExpr}
-                browStyle={setupBrowStyle}
-                mouthExpr={setupMouthExpr}
-                size={76}
-                seed={setupName || 'setup'}
-              />
-            </div>
+            <button
+              type="button"
+              onClick={randomizeLookOnly}
+              className="flex h-8 shrink-0 items-center gap-1.5 border border-[#262632] bg-[#18181f] px-2.5 text-[10px] text-[#d8d4c8] hover:border-[#d6a754]"
+            >
+              <Dices className="h-3.5 w-3.5 text-[#d6a754]" />
+              Roll Look
+            </button>
           </div>
 
-          <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div className="space-y-1.5">
-              <label className="text-[11px] text-[#9896a3]">City name</label>
-              <div className="flex gap-2">
-                <input
-                  value={setupCityName}
-                  onChange={(e) => setSetupCityName(e.target.value)}
-                  maxLength={22}
-                  className="h-10 min-w-0 flex-1 border border-[#262632] bg-[#0a0a0c] px-3 text-xs text-[#ecebe4]"
-                />
+          {/* Sticky Live Preview (top strip on mobile, left rail on desktop) + Scrollable Tab Content */}
+          <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
+            {/* Live Preview Rail */}
+            <div className="flex shrink-0 items-center gap-3 border-b border-[#262632] bg-[#0d0d11] px-4 py-2.5 sm:w-56 sm:flex-col sm:items-stretch sm:justify-between sm:border-b-0 sm:border-r sm:p-5">
+              <div className="flex items-center gap-3 sm:flex-col sm:text-center">
+                <div className="shrink-0">
+                  <PixelPortrait
+                    skinTone={setupSkin}
+                    gender={setupGender}
+                    hairStyle={setupHair}
+                    hairColor={setupHairColor}
+                    hairDyed={setupHairDyed}
+                    tattoo={setupTattoo}
+                    glasses={setupGlasses}
+                    facialHair={setupGender === 'man' ? setupFacial : 'none'}
+                    earrings={setupEarrings}
+                    goldChain={setupGoldChain}
+                    bandanaColor={
+                      selectedOriginDef.allowsStartCrew && setupStartGang
+                        ? setupGangs.find((g) => g.id === setupStartGang)?.color ?? null
+                        : null
+                    }
+                    shirtColor={setupShirtColor}
+                    outfitStyle={setupOutfit}
+                    gangAccessory={setupGangAccessory}
+                    eyeColor={setupEyeColor}
+                    eyeExpr={setupEyeExpr}
+                    browStyle={setupBrowStyle}
+                    mouthExpr={setupMouthExpr}
+                    size={92}
+                    seed={setupName || 'setup'}
+                  />
+                </div>
+                <div className="min-w-0 flex-1 sm:w-full">
+                  <div className="truncate text-sm font-semibold text-[#ecebe4]">{setupName.trim() || 'Unnamed'}</div>
+                  <div className="truncate text-[10px] text-[#9896a3]">
+                    {setupCityName.trim() || 'City'} · {setupYear || '2000'}
+                  </div>
+                  <div className="mt-1 hidden text-[10px] text-[#6c6a76] sm:block">
+                    {selectedOriginDef.label}
+                    {selectedOriginDef.allowsStartCrew && setupStartGang
+                      ? ` · ${setupGangs.find((g) => g.id === setupStartGang)?.tag ?? 'Crew'}`
+                      : ' · Solo'}
+                  </div>
+                </div>
+              </div>
+
+              <div className="hidden space-y-1.5 sm:block">
                 <button
                   type="button"
-                  onClick={() => {
-                    const presets = getEffectiveCityNamePresets();
-                    setSetupCityName(presets[Math.floor(Math.random() * presets.length)] ?? CITY_NAME_PRESETS[0]);
-                  }}
-                  className="h-10 border border-[#262632] bg-[#18181f] px-3 text-[11px] text-[#d8d4c8]"
+                  onClick={() => openSettingsModal('custom')}
+                  className="flex h-8 w-full items-center justify-center gap-1.5 border border-[#4a7ba7] bg-[#141d26] px-2 text-[10px] text-[#cfe4f7] hover:border-[#7fb1de]"
                 >
-                  Roll
+                  <Sparkles className="h-3 w-3 text-[#c8963e]" />
+                  Pools &amp; Packs
                 </button>
               </div>
-              <div className="mt-1.5 flex items-center gap-1">
-                {(['auto', 'landlocked', 'watered'] as const).map((m) => (
+            </div>
+
+            {/* Right / Main Panel with Compact Tabs */}
+            <div className="flex min-h-0 flex-1 flex-col">
+              <div className="grid shrink-0 grid-cols-3 border-b border-[#262632] bg-[#0d0d11]">
+                {([
+                  { id: 'face', label: 'Face & Hair' },
+                  { id: 'style', label: 'Style & Gear' },
+                  { id: 'identity', label: 'Identity & City' },
+                ] as const).map((t) => (
                   <button
-                    key={m}
+                    key={t.id}
                     type="button"
-                    onClick={() => setSetupGeoMode(m)}
-                    className={`h-7 flex-1 border px-1.5 text-[10px] font-medium transition-colors ${
-                      setupGeoMode === m
-                        ? 'border-[#d6a754] bg-[#211a10] text-[#ecebe4]'
-                        : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3] hover:text-[#ecebe4]'
+                    onClick={() => setSetupTab(t.id)}
+                    className={`h-10 border-b-2 text-[11px] font-semibold transition-colors ${
+                      setupTab === t.id
+                        ? 'border-[#d6a754] bg-[#18181f] text-[#ecebe4]'
+                        : 'border-transparent text-[#9896a3] hover:text-[#ecebe4]'
                     }`}
                   >
-                    {m === 'auto' ? 'Auto (~25% Dry)' : m === 'landlocked' ? 'Landlocked' : 'Watered'}
+                    {t.label}
                   </button>
                 ))}
               </div>
-            </div>
 
-            <div className="space-y-1.5">
-              <label className="text-[11px] text-[#9896a3]">Your name</label>
-              <div className="flex gap-2">
-                <input
-                  value={setupName}
-                  onChange={(e) => setSetupName(e.target.value)}
-                  maxLength={24}
-                  className="h-10 min-w-0 flex-1 border border-[#262632] bg-[#0a0a0c] px-3 text-xs text-[#ecebe4]"
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    const rng = createRng(Date.now());
-                    const h = generateHeritage(rng);
-                    const n = nameFromHeritage(h, rng, setupGender);
-                    setSetupName(n.name);
-                    setSetupSkin(n.skinTone);
-                  }}
-                  className="h-10 border border-[#262632] bg-[#18181f] px-3 text-[11px] text-[#d8d4c8]"
-                >
-                  Roll
-                </button>
-              </div>
-            </div>
-
-            <div className="space-y-1.5 sm:col-span-2">
-              <label className="text-[11px] text-[#9896a3]">Starting year</label>
-              <div className="flex gap-2">
-                <input
-                  type="number"
-                  min={1920}
-                  max={2100}
-                  value={setupYear}
-                  onChange={(e) => setSetupYear(e.target.value)}
-                  className="h-10 w-32 border border-[#262632] bg-[#0a0a0c] px-3 text-xs text-[#ecebe4] tabular-nums"
-                />
-                <button
-                  type="button"
-                  onClick={() => setSetupYear(String(1980 + Math.floor(Math.random() * 30)))}
-                  className="h-10 border border-[#262632] bg-[#18181f] px-3 text-[11px] text-[#d8d4c8] hover:border-[#d8d4c8]"
-                >
-                  Roll (80s–2000s)
-                </button>
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <span className="text-[11px] text-[#9896a3]">Gender &amp; pronouns</span>
-              <div className="grid grid-cols-3 gap-1.5">
-                {GENDERS.map((g) => (
-                  <button
-                    key={g.id}
-                    type="button"
-                    onClick={() => {
-                      const nextG = g.id;
-                      setSetupGender(nextG);
-                      const valid = hairPoolForGender(nextG);
-                      if (!valid.includes(setupHair)) setSetupHair(valid[0]);
-                      if (nextG !== 'man') setSetupFacial('none');
-                      const rng = createRng(Date.now() + nextG.length * 17);
-                      const parts = setupName.trim().split(/\s+/);
-                      const last = parts.length >= 2 ? parts.slice(1).join(' ') : '';
-                      const nextFirst = firstNameForGender(state.player.heritage, nextG, rng);
-                      setSetupName(last ? `${nextFirst} ${last}` : nextFirst);
-                    }}
-                    className={`h-9 border text-[11px] ${
-                      setupGender === g.id ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
-                    }`}
-                  >
-                    {g.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <span className="text-[11px] text-[#9896a3]">Accessories &amp; Ink</span>
-              <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
-                <button
-                  type="button"
-                  onClick={() => setSetupEarrings((v) => !v)}
-                  className={`h-9 border text-[10px] ${
-                    setupEarrings ? 'border-[#d6a754] bg-[#211a10] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
-                  }`}
-                >
-                  Ears: {setupEarrings ? 'On' : 'Off'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSetupGoldChain((v) => !v)}
-                  className={`h-9 border text-[10px] ${
-                    setupGoldChain ? 'border-[#d6a754] bg-[#211a10] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
-                  }`}
-                >
-                  Chain: {setupGoldChain ? 'On' : 'Off'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSetupGlasses((v) => !v)}
-                  className={`h-9 border text-[10px] ${
-                    setupGlasses ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
-                  }`}
-                >
-                  Glasses: {setupGlasses ? 'On' : 'Off'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSetupTattoo((v) => !v)}
-                  className={`h-9 border text-[10px] ${
-                    setupTattoo ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
-                  }`}
-                >
-                  Ink: {setupTattoo ? 'On' : 'Off'}
-                </button>
-              </div>
-            </div>
-
-            <div className="space-y-1.5 sm:col-span-2">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="text-[#9896a3]">Outfit style</span>
-                <span className="text-[10px] text-[#6c6a76]">
-                  {OUTFIT_COLORS.find((c) => c.hex === setupShirtColor)?.label ?? 'Charcoal'}
-                </span>
-              </div>
-              <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
-                {OUTFIT_STYLES.map((o) => (
-                  <button
-                    key={o.id}
-                    type="button"
-                    onClick={() => setSetupOutfit(o.id)}
-                    className={`h-8 whitespace-nowrap border text-[10px] ${
-                      setupOutfit === o.id ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
-                    }`}
-                  >
-                    {o.label}
-                  </button>
-                ))}
-              </div>
-              {(() => {
-                const customOutfits = loadCustomOutfits();
-                if (customOutfits.length === 0) return null;
-                return (
-                  <div className="flex flex-wrap gap-1.5">
-                    {customOutfits.map((co) => (
-                      <button
-                        key={co.id}
-                        type="button"
-                        onClick={() => setSetupOutfit(co.id)}
-                        className={`h-8 whitespace-nowrap border px-2.5 text-[10px] ${
-                          setupOutfit === co.id
-                            ? 'border-[#d6a754] bg-[#211a10] text-[#ecebe4]'
-                            : 'border-[#262632] bg-[#0a0a0c] text-[#d6a754] hover:border-[#d6a754]'
-                        }`}
-                      >
-                        {co.name}
-                      </button>
-                    ))}
-                  </div>
-                );
-              })()}
-              <div className="grid grid-cols-8 gap-1.5">
-                {OUTFIT_COLORS.map((oc) => (
-                  <button
-                    key={oc.id}
-                    type="button"
-                    title={oc.label}
-                    onClick={() => setSetupShirtColor(oc.hex)}
-                    style={{ backgroundColor: oc.hex }}
-                    className={`h-6 border ${setupShirtColor === oc.hex ? 'border-[#ecebe4] ring-1 ring-[#ecebe4]' : 'border-[#262632] opacity-85 hover:opacity-100'}`}
-                  />
-                ))}
-              </div>
-            </div>
-
-            <div className="space-y-1.5 sm:col-span-2">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="text-[#9896a3]">Gang rep accessory</span>
-                <span className="text-[10px] text-[#6c6a76]">
-                  {selectedOriginDef.allowsStartCrew && setupStartGang ? 'Live preview' : 'Shows when repping a gang'}
-                </span>
-              </div>
-              <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-5">
-                {GANG_ACCESSORIES.map((ga) => (
-                  <button
-                    key={ga.id}
-                    type="button"
-                    onClick={() => setSetupGangAccessory(ga.id)}
-                    className={`h-8 whitespace-nowrap border text-[10px] ${
-                      setupGangAccessory === ga.id ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
-                    }`}
-                  >
-                    {ga.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <span className="text-[11px] text-[#9896a3]">Skin tone</span>
-              <div className="grid grid-cols-6 gap-1.5">
-                {SKIN_TONES.map((t) => (
-                  <button
-                    key={t}
-                    type="button"
-                    onClick={() => setSetupSkin(t)}
-                    style={{ backgroundColor: t }}
-                    className={`h-9 border ${setupSkin === t ? 'border-[#ecebe4]' : 'border-[#262632] opacity-80'}`}
-                  />
-                ))}
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="text-[#9896a3]">Hair color</span>
-                <span className="text-[10px] text-[#d8d4c8]">
-                  {HAIR_COLORS.find((c) => c.hex === setupHairColor)?.label ?? 'Jet Black'}
-                </span>
-              </div>
-              <div className="grid grid-cols-7 gap-1.5">
-                {HAIR_COLORS.map((hc) => (
-                  <button
-                    key={hc.id}
-                    type="button"
-                    title={hc.label}
-                    onClick={() => {
-                      setSetupHairColor(hc.hex);
-                      setSetupHairDyed(hc.dyed);
-                    }}
-                    style={{ background: getHairSwatchBackground(hc) }}
-                    className={`h-7 border ${setupHairColor === hc.hex ? 'border-[#ecebe4] ring-1 ring-[#ecebe4]' : 'border-[#262632] opacity-90 hover:opacity-100'}`}
-                  />
-                ))}
-              </div>
-            </div>
-
-            <div className={`space-y-1.5 ${setupGender === 'man' ? '' : 'sm:col-span-2'}`}>
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="text-[#9896a3]">Eye color</span>
-                <span className="text-[10px] text-[#d8d4c8]">
-                  {EYE_COLOR_OPTIONS.find((ec) => ec.id === resolvedFace.iris.id)?.label ?? 'Espresso'}
-                </span>
-              </div>
-              <div className="grid grid-cols-6 gap-1.5">
-                {EYE_COLOR_OPTIONS.map((ec) => (
-                  <button
-                    key={ec.id}
-                    type="button"
-                    title={ec.label}
-                    onClick={() => setSetupEyeColor(ec.id)}
-                    style={{ backgroundColor: ec.hex }}
-                    className={`h-8 border ${resolvedFace.iris.id === ec.id ? 'border-[#ecebe4] ring-1 ring-[#ecebe4]' : 'border-[#262632] opacity-85 hover:opacity-100'}`}
-                  />
-                ))}
-              </div>
-            </div>
-
-            {setupGender === 'man' && (
-              <div className="space-y-1.5">
-                <span className="text-[11px] text-[#9896a3]">Facial hair</span>
-                <div className="grid grid-cols-5 gap-1">
-                  {FACIAL_HAIRS.map((f) => (
-                    <button
-                      key={f}
-                      type="button"
-                      onClick={() => setSetupFacial(f)}
-                      className={`h-8 border text-[10px] capitalize ${setupFacial === f ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'}`}
-                    >
-                      {f}
-                    </button>
-                  ))}
-                </div>
-                {(() => {
-                  const customFacials = loadCustomFacialHairs();
-                  if (customFacials.length === 0) return null;
-                  return (
-                    <div className="grid grid-cols-3 gap-1 pt-0.5">
-                      {customFacials.map((cf) => (
-                        <button
-                          key={cf.id}
-                          type="button"
-                          onClick={() => setSetupFacial(cf.id)}
-                          className={`h-7 truncate border px-1.5 text-[10px] ${setupFacial === cf.id ? 'border-[#d6a754] bg-[#211a10] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'}`}
-                        >
-                          {cf.name}
-                        </button>
-                      ))}
-                    </div>
-                  );
-                })()}
-              </div>
-            )}
-
-            <div className="space-y-1.5 sm:col-span-2">
-              <span className="text-[11px] text-[#9896a3]">Face &amp; expression</span>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                <div className="space-y-1">
-                  <div className="text-[9px] uppercase tracking-wider text-[#6c6a76]">Eyes</div>
-                  <div className="grid grid-cols-5 gap-1">
-                    {EYE_EXPR_OPTIONS.map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => setSetupEyeExpr(opt.id)}
-                        className={`h-8 border text-[9px] ${
-                          resolvedFace.eyeExpr === opt.id ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div className="space-y-1">
-                  <div className="text-[9px] uppercase tracking-wider text-[#6c6a76]">Brows</div>
-                  <div className="grid grid-cols-5 gap-1">
-                    {BROW_STYLE_OPTIONS.map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => setSetupBrowStyle(opt.id)}
-                        className={`h-8 border text-[9px] ${
-                          resolvedFace.browStyle === opt.id ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div className="space-y-1">
-                  <div className="text-[9px] uppercase tracking-wider text-[#6c6a76]">Mouth</div>
-                  <div className="grid grid-cols-5 gap-1">
-                    {MOUTH_EXPR_OPTIONS.map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => setSetupMouthExpr(opt.id)}
-                        className={`h-8 border text-[9px] ${
-                          resolvedFace.mouthExpr === opt.id ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div className="space-y-2 sm:col-span-2">
-              <span className="text-[11px] text-[#9896a3]">Hair style</span>
-              <div className="space-y-2">
-                {setupGender !== 'woman' && (
-                  <div>
-                    <div className="mb-1 text-[9px] uppercase tracking-wider text-[#6c6a76]">Masculine</div>
-                    <div className="grid grid-cols-5 gap-1.5">
-                      {MALE_HAIR_STYLES.map((h) => (
-                        <button
-                          key={h}
-                          type="button"
-                          onClick={() => setSetupHair(h)}
-                          className={`h-8 border text-[10px] capitalize ${setupHair === h ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'}`}
-                        >
-                          {h}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-                <div>
-                  <div className="mb-1 text-[9px] uppercase tracking-wider text-[#6c6a76]">Unisex</div>
-                  <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
-                    {UNISEX_HAIR_STYLES.map((h) => (
-                      <button
-                        key={h}
-                        type="button"
-                        onClick={() => setSetupHair(h)}
-                        className={`h-8 border text-[10px] capitalize ${setupHair === h ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'}`}
-                      >
-                        {h}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                {setupGender !== 'man' && (
-                  <div>
-                    <div className="mb-1 text-[9px] uppercase tracking-wider text-[#6c6a76]">Feminine</div>
-                    <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-7">
-                      {FEMALE_HAIR_STYLES.map((h) => (
-                        <button
-                          key={h}
-                          type="button"
-                          onClick={() => setSetupHair(h)}
-                          className={`h-8 border text-[10px] capitalize ${setupHair === h ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'}`}
-                        >
-                          {h}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-                {(() => {
-                  const customList = customHairsForGender(setupGender);
-                  if (customList.length === 0) return null;
-                  return (
-                    <div>
-                      <div className="mb-1 text-[9px] uppercase tracking-wider text-[#d6a754]">Custom</div>
-                      <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-5">
-                        {customList.map((c) => (
+              <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
+                {setupTab === 'face' && (
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <span className="text-[11px] text-[#9896a3]">Skin tone</span>
+                      <div className="grid grid-cols-6 gap-1.5">
+                        {SKIN_TONES.map((t) => (
                           <button
-                            key={c.id}
+                            key={t}
                             type="button"
-                            onClick={() => setSetupHair(c.id)}
-                            className={`h-8 truncate border px-1.5 text-[10px] ${setupHair === c.id ? 'border-[#d6a754] bg-[#211a10] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'}`}
+                            onClick={() => setSetupSkin(t)}
+                            style={{ backgroundColor: t }}
+                            className={`h-9 border ${setupSkin === t ? 'border-[#ecebe4] ring-1 ring-[#ecebe4]' : 'border-[#262632] opacity-80'}`}
+                          />
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-[#9896a3]">Eye color</span>
+                        <span className="text-[10px] text-[#d8d4c8]">
+                          {EYE_COLOR_OPTIONS.find((ec) => ec.id === resolvedFace.iris.id)?.label ?? 'Espresso'}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-6 gap-1.5">
+                        {EYE_COLOR_OPTIONS.map((ec) => (
+                          <button
+                            key={ec.id}
+                            type="button"
+                            title={ec.label}
+                            onClick={() => setSetupEyeColor(ec.id)}
+                            style={{ backgroundColor: ec.hex }}
+                            className={`h-9 border ${resolvedFace.iris.id === ec.id ? 'border-[#ecebe4] ring-1 ring-[#ecebe4]' : 'border-[#262632] opacity-85 hover:opacity-100'}`}
+                          />
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5 sm:col-span-2">
+                      <span className="text-[11px] text-[#9896a3]">Face &amp; expression</span>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                        <div className="space-y-1">
+                          <div className="text-[9px] uppercase tracking-wider text-[#6c6a76]">Eyes</div>
+                          <div className="grid grid-cols-5 gap-1">
+                            {EYE_EXPR_OPTIONS.map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => setSetupEyeExpr(opt.id)}
+                                className={`h-8 border text-[9px] ${
+                                  resolvedFace.eyeExpr === opt.id ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="space-y-1">
+                          <div className="text-[9px] uppercase tracking-wider text-[#6c6a76]">Brows</div>
+                          <div className="grid grid-cols-5 gap-1">
+                            {BROW_STYLE_OPTIONS.map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => setSetupBrowStyle(opt.id)}
+                                className={`h-8 border text-[9px] ${
+                                  resolvedFace.browStyle === opt.id ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="space-y-1">
+                          <div className="text-[9px] uppercase tracking-wider text-[#6c6a76]">Mouth</div>
+                          <div className="grid grid-cols-5 gap-1">
+                            {MOUTH_EXPR_OPTIONS.map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => setSetupMouthExpr(opt.id)}
+                                className={`h-8 border text-[9px] ${
+                                  resolvedFace.mouthExpr === opt.id ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className={`space-y-1.5 ${setupGender === 'man' ? '' : 'sm:col-span-2'}`}>
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-[#9896a3]">Hair color</span>
+                        <span className="text-[10px] text-[#d8d4c8]">
+                          {HAIR_COLORS.find((c) => c.hex === setupHairColor)?.label ?? 'Jet Black'}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-7 gap-1.5">
+                        {HAIR_COLORS.map((hc) => (
+                          <button
+                            key={hc.id}
+                            type="button"
+                            title={hc.label}
+                            onClick={() => {
+                              setSetupHairColor(hc.hex);
+                              setSetupHairDyed(hc.dyed);
+                            }}
+                            style={{ background: getHairSwatchBackground(hc) }}
+                            className={`h-7 border ${setupHairColor === hc.hex ? 'border-[#ecebe4] ring-1 ring-[#ecebe4]' : 'border-[#262632] opacity-90 hover:opacity-100'}`}
+                          />
+                        ))}
+                      </div>
+                    </div>
+
+                    {setupGender === 'man' && (
+                      <div className="space-y-1.5">
+                        <span className="text-[11px] text-[#9896a3]">Facial hair</span>
+                        <div className="grid grid-cols-5 gap-1">
+                          {FACIAL_HAIRS.map((f) => (
+                            <button
+                              key={f}
+                              type="button"
+                              onClick={() => setSetupFacial(f)}
+                              className={`h-8 border text-[10px] capitalize ${setupFacial === f ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'}`}
+                            >
+                              {f}
+                            </button>
+                          ))}
+                        </div>
+                        {(() => {
+                          const customFacials = loadCustomFacialHairs();
+                          if (customFacials.length === 0) return null;
+                          return (
+                            <div className="grid grid-cols-3 gap-1 pt-0.5">
+                              {customFacials.map((cf) => (
+                                <button
+                                  key={cf.id}
+                                  type="button"
+                                  onClick={() => setSetupFacial(cf.id)}
+                                  className={`h-7 truncate border px-1.5 text-[10px] ${setupFacial === cf.id ? 'border-[#d6a754] bg-[#211a10] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'}`}
+                                >
+                                  {cf.name}
+                                </button>
+                              ))}
+                            </div>
+                          );
+                        })()}
+                      </div>
+                    )}
+
+                    <div className="space-y-2 sm:col-span-2">
+                      <span className="text-[11px] text-[#9896a3]">Hair style</span>
+                      <div className="space-y-2">
+                        {setupGender !== 'woman' && (
+                          <div>
+                            <div className="mb-1 text-[9px] uppercase tracking-wider text-[#6c6a76]">Masculine</div>
+                            <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-5">
+                              {MALE_HAIR_STYLES.map((h) => (
+                                <button
+                                  key={h}
+                                  type="button"
+                                  onClick={() => setSetupHair(h)}
+                                  className={`h-8 border text-[10px] capitalize ${setupHair === h ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'}`}
+                                >
+                                  {h}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                        <div>
+                          <div className="mb-1 text-[9px] uppercase tracking-wider text-[#6c6a76]">Unisex</div>
+                          <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
+                            {UNISEX_HAIR_STYLES.map((h) => (
+                              <button
+                                key={h}
+                                type="button"
+                                onClick={() => setSetupHair(h)}
+                                className={`h-8 border text-[10px] capitalize ${setupHair === h ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'}`}
+                              >
+                                {h}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        {setupGender !== 'man' && (
+                          <div>
+                            <div className="mb-1 text-[9px] uppercase tracking-wider text-[#6c6a76]">Feminine</div>
+                            <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-7">
+                              {FEMALE_HAIR_STYLES.map((h) => (
+                                <button
+                                  key={h}
+                                  type="button"
+                                  onClick={() => setSetupHair(h)}
+                                  className={`h-8 border text-[10px] capitalize ${setupHair === h ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'}`}
+                                >
+                                  {h}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                        {(() => {
+                          const customList = customHairsForGender(setupGender);
+                          if (customList.length === 0) return null;
+                          return (
+                            <div>
+                              <div className="mb-1 text-[9px] uppercase tracking-wider text-[#d6a754]">Custom</div>
+                              <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-5">
+                                {customList.map((c) => (
+                                  <button
+                                    key={c.id}
+                                    type="button"
+                                    onClick={() => setSetupHair(c.id)}
+                                    className={`h-8 truncate border px-1.5 text-[10px] ${setupHair === c.id ? 'border-[#d6a754] bg-[#211a10] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'}`}
+                                  >
+                                    {c.name}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          );
+                        })()}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {setupTab === 'style' && (
+                  <div className="grid grid-cols-1 gap-4">
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-[#9896a3]">Outfit style</span>
+                        <span className="text-[10px] text-[#6c6a76]">
+                          {OUTFIT_COLORS.find((c) => c.hex === setupShirtColor)?.label ?? 'Charcoal'}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
+                        {OUTFIT_STYLES.map((o) => (
+                          <button
+                            key={o.id}
+                            type="button"
+                            onClick={() => setSetupOutfit(o.id)}
+                            className={`h-8 whitespace-nowrap border text-[10px] ${
+                              setupOutfit === o.id ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
+                            }`}
                           >
-                            {c.name}
+                            {o.label}
+                          </button>
+                        ))}
+                      </div>
+                      {(() => {
+                        const customOutfits = loadCustomOutfits();
+                        if (customOutfits.length === 0) return null;
+                        return (
+                          <div className="flex flex-wrap gap-1.5">
+                            {customOutfits.map((co) => (
+                              <button
+                                key={co.id}
+                                type="button"
+                                onClick={() => setSetupOutfit(co.id)}
+                                className={`h-8 whitespace-nowrap border px-2.5 text-[10px] ${
+                                  setupOutfit === co.id
+                                    ? 'border-[#d6a754] bg-[#211a10] text-[#ecebe4]'
+                                    : 'border-[#262632] bg-[#0a0a0c] text-[#d6a754] hover:border-[#d6a754]'
+                                }`}
+                              >
+                                {co.name}
+                              </button>
+                            ))}
+                          </div>
+                        );
+                      })()}
+                      <div className="grid grid-cols-8 gap-1.5">
+                        {OUTFIT_COLORS.map((oc) => (
+                          <button
+                            key={oc.id}
+                            type="button"
+                            title={oc.label}
+                            onClick={() => setSetupShirtColor(oc.hex)}
+                            style={{ backgroundColor: oc.hex }}
+                            className={`h-7 border ${setupShirtColor === oc.hex ? 'border-[#ecebe4] ring-1 ring-[#ecebe4]' : 'border-[#262632] opacity-85 hover:opacity-100'}`}
+                          />
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <span className="text-[11px] text-[#9896a3]">Accessories &amp; Ink</span>
+                      <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                        <button
+                          type="button"
+                          onClick={() => setSetupEarrings((v) => !v)}
+                          className={`h-9 border text-[10px] ${
+                            setupEarrings ? 'border-[#d6a754] bg-[#211a10] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
+                          }`}
+                        >
+                          Ears: {setupEarrings ? 'On' : 'Off'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSetupGoldChain((v) => !v)}
+                          className={`h-9 border text-[10px] ${
+                            setupGoldChain ? 'border-[#d6a754] bg-[#211a10] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
+                          }`}
+                        >
+                          Chain: {setupGoldChain ? 'On' : 'Off'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSetupGlasses((v) => !v)}
+                          className={`h-9 border text-[10px] ${
+                            setupGlasses ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
+                          }`}
+                        >
+                          Glasses: {setupGlasses ? 'On' : 'Off'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSetupTattoo((v) => !v)}
+                          className={`h-9 border text-[10px] ${
+                            setupTattoo ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
+                          }`}
+                        >
+                          Ink: {setupTattoo ? 'On' : 'Off'}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-[#9896a3]">Gang rep accessory</span>
+                        <span className="text-[10px] text-[#6c6a76]">
+                          {selectedOriginDef.allowsStartCrew && setupStartGang ? 'Live preview' : 'Shows when repping a gang'}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-5">
+                        {GANG_ACCESSORIES.map((ga) => (
+                          <button
+                            key={ga.id}
+                            type="button"
+                            onClick={() => setSetupGangAccessory(ga.id)}
+                            className={`h-8 whitespace-nowrap border text-[10px] ${
+                              setupGangAccessory === ga.id ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
+                            }`}
+                          >
+                            {ga.label}
                           </button>
                         ))}
                       </div>
                     </div>
-                  );
-                })()}
-              </div>
-            </div>
+                  </div>
+                )}
 
-            <div className="space-y-1.5 sm:col-span-2">
-              <span className="text-[11px] text-[#9896a3]">Household origin</span>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                {ORIGINS.map((o) => (
-                  <button
-                    key={o.id}
-                    type="button"
-                    onClick={() => {
-                      setSetupOrigin(o.id);
-                      if (!o.allowsStartCrew) setSetupStartGang(null);
-                    }}
-                    className={`flex flex-col items-start gap-0.5 border p-2.5 text-left ${setupOrigin === o.id ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'}`}
-                  >
-                    <span className="text-xs font-semibold">{o.label}</span>
-                    <span className="text-[10px] leading-snug text-[#9896a3]">{o.blurb}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
+                {setupTab === 'identity' && (
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <label className="text-[11px] text-[#9896a3]">Your name</label>
+                      <div className="flex gap-2">
+                        <input
+                          value={setupName}
+                          onChange={(e) => setSetupName(e.target.value)}
+                          maxLength={24}
+                          className="h-10 min-w-0 flex-1 border border-[#262632] bg-[#0a0a0c] px-3 text-xs text-[#ecebe4]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const rng = createRng(Date.now());
+                            const h = generateHeritage(rng);
+                            const n = nameFromHeritage(h, rng, setupGender);
+                            setSetupName(n.name);
+                            setSetupSkin(n.skinTone);
+                          }}
+                          className="h-10 border border-[#262632] bg-[#18181f] px-3 text-[11px] text-[#d8d4c8]"
+                        >
+                          Roll
+                        </button>
+                      </div>
+                    </div>
 
-            {selectedOriginDef.allowsStartCrew && (
-              <div className="space-y-1.5 sm:col-span-2">
-                <span className="text-[11px] text-[#9896a3]">Starting street tie (unlocked by {selectedOriginDef.label})</span>
-                <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-7">
-                  <button
-                    type="button"
-                    onClick={() => setSetupStartGang(null)}
-                    className={`h-8 border text-[10px] ${setupStartGang === null ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'}`}
-                  >
-                    Solo
-                  </button>
-                  {setupGangs.map((g) => (
-                    <button
-                      key={g.id}
-                      type="button"
-                      onClick={() => setSetupStartGang(g.id)}
-                      className="flex h-8 items-center justify-center gap-1 border text-[10px]"
-                      style={{
-                        borderColor: setupStartGang === g.id ? g.color : '#262632',
-                        backgroundColor: setupStartGang === g.id ? '#18181f' : '#0a0a0c',
-                        color: setupStartGang === g.id ? '#ecebe4' : '#9896a3',
-                      }}
-                    >
-                      <span className="h-2 w-2" style={{ backgroundColor: g.color }} /> {g.tag}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
+                    <div className="space-y-1.5">
+                      <span className="text-[11px] text-[#9896a3]">Gender &amp; pronouns</span>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {GENDERS.map((g) => (
+                          <button
+                            key={g.id}
+                            type="button"
+                            onClick={() => {
+                              const nextG = g.id;
+                              setSetupGender(nextG);
+                              const valid = hairPoolForGender(nextG);
+                              if (!valid.includes(setupHair)) setSetupHair(valid[0]);
+                              if (nextG !== 'man') setSetupFacial('none');
+                              const rng = createRng(Date.now() + nextG.length * 17);
+                              const parts = setupName.trim().split(/\s+/);
+                              const last = parts.length >= 2 ? parts.slice(1).join(' ') : '';
+                              const nextFirst = firstNameForGender(state.player.heritage, nextG, rng);
+                              setSetupName(last ? `${nextFirst} ${last}` : nextFirst);
+                            }}
+                            className={`h-10 border text-[11px] ${
+                              setupGender === g.id ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
+                            }`}
+                          >
+                            {g.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
 
-            <div className="space-y-2 sm:col-span-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowGangEditor((v) => !v)}
-                  className="h-9 border border-[#262632] bg-[#0a0a0c] px-3 text-[11px] text-[#d8d4c8] hover:border-[#d8d4c8]"
-                >
-                  {showGangEditor ? 'Hide Crew Customizer' : `Customize City Gangs (${setupGangs.length})`}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openSettingsModal('custom')}
-                  className="flex h-9 items-center gap-1.5 border border-[#4a7ba7] bg-[#141d26] px-3 text-[11px] text-[#cfe4f7] hover:border-[#7fb1de]"
-                >
-                  <Sparkles className="h-3.5 w-3.5 text-[#c8963e]" />
-                  Name / City Pools &amp; Packs
-                </button>
+                    <div className="space-y-1.5">
+                      <label className="text-[11px] text-[#9896a3]">City name</label>
+                      <div className="flex gap-2">
+                        <input
+                          value={setupCityName}
+                          onChange={(e) => setSetupCityName(e.target.value)}
+                          maxLength={22}
+                          className="h-10 min-w-0 flex-1 border border-[#262632] bg-[#0a0a0c] px-3 text-xs text-[#ecebe4]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const presets = getEffectiveCityNamePresets();
+                            setSetupCityName(presets[Math.floor(Math.random() * presets.length)] ?? CITY_NAME_PRESETS[0]);
+                          }}
+                          className="h-10 border border-[#262632] bg-[#18181f] px-3 text-[11px] text-[#d8d4c8]"
+                        >
+                          Roll
+                        </button>
+                      </div>
+                      <div className="mt-1.5 flex items-center gap-1">
+                        {(['auto', 'landlocked', 'watered'] as const).map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => setSetupGeoMode(m)}
+                            className={`h-7 flex-1 border px-1.5 text-[10px] font-medium transition-colors ${
+                              setupGeoMode === m
+                                ? 'border-[#d6a754] bg-[#211a10] text-[#ecebe4]'
+                                : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3] hover:text-[#ecebe4]'
+                            }`}
+                          >
+                            {m === 'auto' ? 'Auto (~25% Dry)' : m === 'landlocked' ? 'Landlocked' : 'Watered'}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="text-[11px] text-[#9896a3]">Starting year</label>
+                      <div className="flex gap-2">
+                        <input
+                          type="number"
+                          min={1920}
+                          max={2100}
+                          value={setupYear}
+                          onChange={(e) => setSetupYear(e.target.value)}
+                          className="h-10 w-32 border border-[#262632] bg-[#0a0a0c] px-3 text-xs text-[#ecebe4] tabular-nums"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setSetupYear(String(1980 + Math.floor(Math.random() * 30)))}
+                          className="h-10 flex-1 border border-[#262632] bg-[#18181f] px-3 text-[11px] text-[#d8d4c8] hover:border-[#d8d4c8]"
+                        >
+                          Roll (80s–2000s)
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5 sm:col-span-2">
+                      <span className="text-[11px] text-[#9896a3]">Household origin</span>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                        {ORIGINS.map((o) => (
+                          <button
+                            key={o.id}
+                            type="button"
+                            onClick={() => {
+                              setSetupOrigin(o.id);
+                              if (!o.allowsStartCrew) setSetupStartGang(null);
+                            }}
+                            className={`flex flex-col items-start gap-0.5 border p-2.5 text-left ${setupOrigin === o.id ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'}`}
+                          >
+                            <span className="text-xs font-semibold">{o.label}</span>
+                            <span className="text-[10px] leading-snug text-[#9896a3]">{o.blurb}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {selectedOriginDef.allowsStartCrew && (
+                      <div className="space-y-1.5 sm:col-span-2">
+                        <span className="text-[11px] text-[#9896a3]">Starting street tie (unlocked by {selectedOriginDef.label})</span>
+                        <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-7">
+                          <button
+                            type="button"
+                            onClick={() => setSetupStartGang(null)}
+                            className={`h-8 border text-[10px] ${setupStartGang === null ? 'border-[#d8d4c8] bg-[#18181f] text-[#ecebe4]' : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'}`}
+                          >
+                            Solo
+                          </button>
+                          {setupGangs.map((g) => (
+                            <button
+                              key={g.id}
+                              type="button"
+                              onClick={() => setSetupStartGang(g.id)}
+                              className="flex h-8 items-center justify-center gap-1 border text-[10px]"
+                              style={{
+                                borderColor: setupStartGang === g.id ? g.color : '#262632',
+                                backgroundColor: setupStartGang === g.id ? '#18181f' : '#0a0a0c',
+                                color: setupStartGang === g.id ? '#ecebe4' : '#9896a3',
+                              }}
+                            >
+                              <span className="h-2 w-2" style={{ backgroundColor: g.color }} /> {g.tag}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="space-y-2 sm:col-span-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowGangEditor((v) => !v)}
+                          className="h-9 border border-[#262632] bg-[#0a0a0c] px-3 text-[11px] text-[#d8d4c8] hover:border-[#d8d4c8]"
+                        >
+                          {showGangEditor ? 'Hide Crew Customizer' : `Customize City Gangs (${setupGangs.length})`}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openSettingsModal('custom')}
+                          className="flex h-9 items-center gap-1.5 border border-[#4a7ba7] bg-[#141d26] px-3 text-[11px] text-[#cfe4f7] hover:border-[#7fb1de]"
+                        >
+                          <Sparkles className="h-3.5 w-3.5 text-[#c8963e]" />
+                          Name / City Pools &amp; Packs
+                        </button>
+                      </div>
+                      {showGangEditor && (
+                        <GangCustomizerPanel
+                          gangs={setupGangs}
+                          compact
+                          onChange={setSetupGangs}
+                          onSaveAsDefaultPack={(gangsToSave) => {
+                            const currentPacks = loadCustomPacks();
+                            saveCustomPacks({
+                              ...currentPacks,
+                              gangPools: { ...currentPacks.gangPools, rosterMode: 'fixed' },
+                              customGangs: gangsToTemplates(gangsToSave),
+                            });
+                          }}
+                          onOpenPackSettings={() => openSettingsModal('custom')}
+                        />
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
-              {showGangEditor && (
-                <GangCustomizerPanel
-                  gangs={setupGangs}
-                  compact
-                  onChange={setSetupGangs}
-                  onSaveAsDefaultPack={(gangsToSave) => {
-                    const currentPacks = loadCustomPacks();
-                    saveCustomPacks({
-                      ...currentPacks,
-                      gangPools: { ...currentPacks.gangPools, rosterMode: 'fixed' },
-                      customGangs: gangsToTemplates(gangsToSave),
-                    });
-                  }}
-                  onOpenPackSettings={() => openSettingsModal('custom')}
-                />
-              )}
             </div>
           </div>
 
-          <div className="mt-6 flex flex-wrap items-center justify-between gap-2.5 border-t border-[#262632] pt-4">
+          {/* Sticky Bottom Action Bar */}
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[#262632] bg-[#0d0d11] px-4 py-3 sm:px-6">
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={handleWipeNewCity}
-                className="h-11 border border-[#262632] bg-[#0a0a0c] px-4 text-xs text-[#9896a3] hover:text-[#ecebe4]"
+                className="h-10 border border-[#262632] bg-[#0a0a0c] px-3 text-[11px] text-[#9896a3] hover:text-[#ecebe4]"
               >
                 Fresh Seed
               </button>
               <button
                 type="button"
                 onClick={handleSurpriseMe}
-                className="flex h-11 items-center gap-1.5 border border-[#d6a754] bg-[#211a10] px-4 text-xs font-semibold text-[#ecebe4] hover:border-[#ecebe4]"
+                className="flex h-10 items-center gap-1.5 border border-[#d6a754] bg-[#211a10] px-3 text-[11px] font-semibold text-[#ecebe4] hover:border-[#ecebe4]"
               >
                 <Dices className="h-3.5 w-3.5 text-[#d6a754]" />
                 Surprise Me
@@ -2904,7 +3166,7 @@ export default function App() {
             <button
               type="button"
               onClick={handleStartNewLife}
-              className="h-11 flex-1 border border-[#d8d4c8] bg-[#d8d4c8] px-6 text-sm font-semibold text-[#0a0a0c] hover:bg-[#ecebe4] sm:flex-none"
+              className="h-10 flex-1 border border-[#d8d4c8] bg-[#d8d4c8] px-5 text-xs font-semibold text-[#0a0a0c] hover:bg-[#ecebe4] sm:flex-none sm:text-sm"
             >
               Enter {setupCityName.trim() || 'City'}
             </button>
@@ -5452,6 +5714,11 @@ export default function App() {
                               <span className="text-[#d96363]"> · Grieving</span>
                             )}
                           </p>
+                          {selectedNpc.alive && selectedNpc.age >= 6 && selectedNpc.rumor && (
+                            <p className="mt-1 max-w-md border-l-2 border-[#d6a754]/50 pl-2 text-[10px] italic text-[#b5b3bf]">
+                              Heard: “{selectedNpc.rumor}”
+                            </p>
+                          )}
                           {selectedNpc.alive && isTrackedNpc(selectedNpc) && (() => {
                             const sStats = ensureTrackedNpcStats(selectedNpc);
                             const sSummary = getNpcStatusSummary(selectedNpc, state.turn);

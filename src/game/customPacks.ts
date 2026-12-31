@@ -52,6 +52,19 @@ export interface CustomGangTemplate {
   leaderName?: string;
 }
 
+export interface CustomDialoguePools {
+  mode: PoolMode;
+  quotes: string[];
+  rumors: string[];
+  memories: string[];
+  slangBro: string[];
+  slangMoney: string[];
+  slangCops: string[];
+  slangBlock: string[];
+  slangFight: string[];
+  slangRespect: string[];
+}
+
 export interface CustomPacksBundle {
   version: 1;
   packName: string;
@@ -59,6 +72,7 @@ export interface CustomPacksBundle {
   namePools: CustomNamePools;
   cityPools: CustomCityPools;
   gangPools: CustomGangPools;
+  dialoguePools?: CustomDialoguePools;
   customGangs: CustomGangTemplate[] | null;
 }
 
@@ -429,6 +443,27 @@ export function sanitizeWordList(input: unknown, maxItems = 250, maxLen = 40): s
   return out;
 }
 
+export function sanitizeLineList(input: unknown, maxItems = 200, maxLen = 160): string[] {
+  const rawArr = Array.isArray(input)
+    ? input
+    : typeof input === 'string'
+      ? input.split(/\r?\n/)
+      : [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of rawArr) {
+    if (typeof item !== 'string') continue;
+    const cleaned = item.replace(/\s+/g, ' ').trim().slice(0, maxLen);
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(cleaned);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
 export function defaultCustomPacks(): CustomPacksBundle {
   return {
     version: 1,
@@ -461,6 +496,18 @@ export function defaultCustomPacks(): CustomPacksBundle {
       prefixes: [],
       suffixes: [],
       vibes: [],
+    },
+    dialoguePools: {
+      mode: 'merge',
+      quotes: [],
+      rumors: [],
+      memories: [],
+      slangBro: [],
+      slangMoney: [],
+      slangCops: [],
+      slangBlock: [],
+      slangFight: [],
+      slangRespect: [],
     },
     customGangs: null,
   };
@@ -578,6 +625,18 @@ export function normalizeCustomPacks(raw: unknown): CustomPacksBundle {
       suffixes: sanitizeWordList(r.gangPools?.suffixes, 150, 20),
       vibes: sanitizeWordList(r.gangPools?.vibes, 120, 70),
     },
+    dialoguePools: {
+      mode: r.dialoguePools?.mode === 'override' ? 'override' : 'merge',
+      quotes: sanitizeLineList(r.dialoguePools?.quotes, 200, 140),
+      rumors: sanitizeLineList(r.dialoguePools?.rumors, 200, 150),
+      memories: sanitizeLineList(r.dialoguePools?.memories, 100, 150),
+      slangBro: sanitizeWordList(r.dialoguePools?.slangBro, 40, 24),
+      slangMoney: sanitizeWordList(r.dialoguePools?.slangMoney, 40, 24),
+      slangCops: sanitizeWordList(r.dialoguePools?.slangCops, 40, 24),
+      slangBlock: sanitizeWordList(r.dialoguePools?.slangBlock, 40, 24),
+      slangFight: sanitizeWordList(r.dialoguePools?.slangFight, 40, 24),
+      slangRespect: sanitizeWordList(r.dialoguePools?.slangRespect, 40, 24),
+    },
     customGangs,
   };
 }
@@ -654,7 +713,19 @@ export function summarizeCustomPacks(bundle: CustomPacksBundle): string {
     cp.aptLabels.length;
   const gangPoolCount = gp.fullNames.length + gp.prefixes.length + gp.suffixes.length + gp.vibes.length;
   const gangCount = bundle.customGangs ? bundle.customGangs.length : 0;
-  return `${bundle.packName}: ${gangCount} fixed gangs · ${gangPoolCount} gang pool entries · ${nameCount} names · ${cityCount} city entries`;
+  const dp = bundle.dialoguePools;
+  const dialogueCount = dp
+    ? dp.quotes.length +
+      dp.rumors.length +
+      dp.memories.length +
+      dp.slangBro.length +
+      dp.slangMoney.length +
+      dp.slangCops.length +
+      dp.slangBlock.length +
+      dp.slangFight.length +
+      dp.slangRespect.length
+    : 0;
+  return `${bundle.packName}: ${gangCount} fixed gangs · ${gangPoolCount} gang pool entries · ${nameCount} names · ${cityCount} city entries${dialogueCount > 0 ? ` · ${dialogueCount} dialogue lines` : ''}`;
 }
 
 export function importCustomPacksJson(
@@ -671,12 +742,13 @@ export function importCustomPacksJson(
       'namePools' in parsed ||
       'cityPools' in parsed ||
       'gangPools' in parsed ||
+      'dialoguePools' in parsed ||
       'customGangs' in parsed ||
       'packName' in parsed;
     if (!looksLikePack) {
       return {
         ok: false,
-        error: 'JSON does not contain namePools, cityPools, gangPools, or customGangs fields.',
+        error: 'JSON does not contain namePools, cityPools, gangPools, dialoguePools, or customGangs fields.',
       };
     }
     const bundle = saveCustomPacks(normalizeCustomPacks(parsed));

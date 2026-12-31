@@ -5,6 +5,7 @@ import {
   getNeighbors,
   getTurfValueScore,
 } from './cityGenerator';
+import { getActiveSectorKey } from './region';
 import {
   deriveGangTag,
   generateDistrictAnchoredGangName,
@@ -970,7 +971,7 @@ export function foundPlayerGang(
       20 + k * 4,
       36 - k * 8,
       rng,
-      { crewRank: k === 0 ? 4 : 2, goldChain: k === 0 }
+      { crewRank: k === 0 ? 4 : 2, goldChain: k === 0, sectorKey: getActiveSectorKey(next), homeSectorKey: getActiveSectorKey(next) }
     );
     next.npcs.unshift(npc);
   }
@@ -1150,7 +1151,7 @@ function triggerSplinterSet(
         21 + Math.floor(rng() * 8),
         isBetrayal ? -20 : 4,
         rng,
-        { crewRank: 3 }
+        { crewRank: 3, sectorKey: getActiveSectorKey(state), homeSectorKey: getActiveSectorKey(state) }
       )
     );
   }
@@ -1312,7 +1313,7 @@ function tryVacuumFillSpawn(
       23 + Math.floor(rng() * 11),
       2,
       rng,
-      { crewRank: 5, goldChain: true }
+      { crewRank: 5, goldChain: true, sectorKey: getActiveSectorKey(state), homeSectorKey: getActiveSectorKey(state) }
     );
     newCrew.leaderName = bossNpc.name;
     state.npcs.push(bossNpc);
@@ -1327,7 +1328,7 @@ function tryVacuumFillSpawn(
           19 + Math.floor(rng() * 7),
           0,
           rng,
-          { crewRank: k === 0 ? 3 : 1 }
+          { crewRank: k === 0 ? 3 : 1, sectorKey: getActiveSectorKey(state), homeSectorKey: getActiveSectorKey(state) }
         )
       );
     }

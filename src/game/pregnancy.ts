@@ -2,6 +2,7 @@ import type { CreateNpcFn } from './gangOps';
 import { upgradeGrudge } from './heritage';
 import { getPrimaryCommittedPartner } from './lifeSim';
 import { areNpcsRelated, isBiologicalKin, playerEntityId } from './lineage';
+import { getActiveSectorKey } from './region';
 import type {
   FeedEntry,
   GameState,
@@ -354,6 +355,8 @@ export function tickPregnancies(
           fatherNpcId: bioFatherId,
           parentNpcId: other?.id ?? myGenId,
           otherParentNpcId: other?.id ? myGenId : undefined,
+          sectorKey: other?.sectorKey ?? getActiveSectorKey(state),
+          homeSectorKey: other?.homeSectorKey ?? other?.sectorKey ?? getActiveSectorKey(state),
         },
         useMotherSurname
       );
@@ -802,6 +805,8 @@ export function tickWorldNpcPregnancies(
           otherParentNpcId: coParent?.id,
           motherNpcId: mother?.id ?? (anchor.gender === 'woman' ? anchor.id : coParent?.id ?? null),
           fatherNpcId: father?.id ?? (anchor.gender === 'man' ? anchor.id : coParent?.id ?? null),
+          sectorKey: anchor.sectorKey ?? getActiveSectorKey(state),
+          homeSectorKey: anchor.homeSectorKey ?? anchor.sectorKey ?? getActiveSectorKey(state),
         },
         childSurname
       );

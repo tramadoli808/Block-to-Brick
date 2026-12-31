@@ -1994,7 +1994,7 @@ export function finalizeSectorArrival(
       name: target.name,
       seed: target.seed,
       biome: generated.biome,
-      railLine: target.snapshot.city.railLine !== undefined ? target.snapshot.city.railLine : generated.railLine ?? null,
+      railLine: generated.railLine ?? null,
       economy: target.economy,
       heatLevel: target.heatLevel,
       policeSweepActive: target.policeSweepActive,
@@ -3243,4 +3243,68 @@ export function getSectorSummaryLine(sector: RegionSector): string {
   const biomeLabel = sector.biome ? sector.biome.charAt(0).toUpperCase() + sector.biome.slice(1) : 'Temperate';
   const status = sector.policeSweepActive ? 'Sweep' : sector.crisisHint ? 'Alert' : 'Calm';
   return `${biomeLabel} ${type} · Heat ${sector.heatLevel} · Econ ${sector.economy} · ${status}`;
+}
+
+/**
+ * Safely consolidates player state and regional NPCs back into the main city ('C')
+ * when the Neighborhood Region plugin is toggled off.
+ */
+export function consolidateRegionOnDisable(
+  state: GameState,
+  npcFactory?: SectorNpcFactory
+): GameState {
+  const next = state;
+  next.pendingCheckpoint = null;
+
+  const region = next.region;
+  if (!region) {
+    // Still normalize stray NPC sector tags so nothing stays hidden or mismatched
+    for (const npc of next.npcs) {
+      npc.sectorKey = 'C';
+      npc.homeSectorKey = 'C';
+    }
+    return next;
+  }
+
+  const activeKey = region.activeSectorKey ?? 'C';
+  if (activeKey !== 'C' && region.sectors.C) {
+    // Restore main city C via standard travel flow without charging fare or triggering checkpoints
+    const res = travelToNeighborSector(next, 'C', 'drive', undefined, {
+      interactiveCheckpoint: false,
+      createNpcFn: npcFactory,
+    });
+    const base = res.ok ? res.state : next;
+    base.pendingCheckpoint = null;
+    if (base.region) {
+      base.region.activeSectorKey = 'C';
+    }
+    const validTileIds = new Set(base.tiles.map((t) => t.id));
+    const fallbackTileId =
+      base.tiles.find((t) => t.isHome)?.id ??
+      base.tiles.find((t) => !t.isRoad && !t.isWater)?.id ??
+      base.player.homeTileId;
+    for (const npc of base.npcs) {
+      npc.sectorKey = 'C';
+      npc.homeSectorKey = 'C';
+      npc.travelState = undefined;
+      if (!validTileIds.has(npc.tileId)) npc.tileId = fallbackTileId;
+    }
+    return base;
+  }
+
+  const validTileIds = new Set(next.tiles.map((t) => t.id));
+  const fallbackTileId =
+    next.tiles.find((t) => t.isHome)?.id ??
+    next.tiles.find((t) => !t.isRoad && !t.isWater)?.id ??
+    next.player.homeTileId;
+  for (const npc of next.npcs) {
+    if (npc.sectorKey !== 'C' || npc.homeSectorKey !== 'C' || npc.travelState) {
+      npc.sectorKey = 'C';
+      npc.homeSectorKey = 'C';
+      npc.travelState = undefined;
+      if (!validTileIds.has(npc.tileId)) npc.tileId = fallbackTileId;
+    }
+  }
+  region.activeSectorKey = 'C';
+  return next;
 }

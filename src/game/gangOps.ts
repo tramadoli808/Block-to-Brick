@@ -87,6 +87,8 @@ export function ensureGangRoster(prev: GameState, createNpcFn: CreateNpcFn, minM
           crewRank: useLeaderName ? 5 : template.rank,
           hairColor: pick(NATURAL_HAIR_COLORS, rng),
           goldChain: template.rank >= 3 || rng() < 0.35,
+          sectorKey: getActiveSectorKey(next),
+          homeSectorKey: getActiveSectorKey(next),
           ...(useLeaderName ? { name: gang.leaderName } : {}),
         }
       );
@@ -125,12 +127,15 @@ export function meetNewGangMember(prev: GameState, createNpcFn: CreateNpcFn): { 
   const role = `${gang.tag} ${getRankLabel(gang, startRank)}`;
   const usedNames = getUsedGangNames(next, gang);
   let npc: Npc | null = null;
+  const activeSec = getActiveSectorKey(next);
   for (let attempt = 0; attempt < 8; attempt++) {
     const candidate = createNpcFn(uid('crew'), role, 'crew', gId, tile, memberAge, 16, rng, {
       gender: g,
       crewRank: startRank,
       hairColor: pick(NATURAL_HAIR_COLORS, rng),
       goldChain: memberAge >= 18 && rng() < 0.3,
+      sectorKey: activeSec,
+      homeSectorKey: activeSec,
     });
     if (!usedNames.has(candidate.name.trim().toLowerCase())) {
       npc = candidate;
@@ -146,6 +151,7 @@ export function meetNewGangMember(prev: GameState, createNpcFn: CreateNpcFn): { 
     month: next.month,
     year: next.timeline_year,
     category: 'gang',
+    sectorKey: isRegionActive(next) ? activeSec : undefined,
     location: `${gang.name} Spot`,
     title: `Linked Up With ${npc.name}`,
     body: `Dapped up ${npc.name} (${npc.role}) on the block. They’re now listed in People & Crew.`,

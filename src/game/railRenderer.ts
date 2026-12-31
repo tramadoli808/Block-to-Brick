@@ -33,19 +33,103 @@ export function edgeMidOffset(edge: RailEdge): [number, number] {
   }
 }
 
+function rebuildWaypointsFromRailTiles(tiles: Tile[]): RailWaypoint[] {
+  const railTiles = tiles.filter((t) => Boolean(t.rail));
+  if (railTiles.length < 2) return [];
+  const byCoord = new Map<string, Tile>();
+  for (const t of railTiles) byCoord.set(`${t.col},${t.row}`, t);
+
+  const neighborOf = (t: Tile, edge: RailEdge): Tile | undefined => {
+    const dc = edge === 'e' ? 1 : edge === 'w' ? -1 : 0;
+    const dr = edge === 's' ? 1 : edge === 'n' ? -1 : 0;
+    return byCoord.get(`${t.col + dc},${t.row + dr}`);
+  };
+  const oppositeEdge = (edge: RailEdge): RailEdge =>
+    edge === 'n' ? 's' : edge === 's' ? 'n' : edge === 'e' ? 'w' : 'e';
+
+  const startTile =
+    railTiles.find((t) => t.railPortal === 'start') ??
+    railTiles.find((t) => {
+      const e0 = t.railEntry ?? (t.railAxis === 'col' ? 'n' : 'w');
+      return !neighborOf(t, e0);
+    }) ??
+    railTiles[0];
+
+  const visited = new Set<string>();
+  const out: RailWaypoint[] = [];
+  let cur: Tile | undefined = startTile;
+  let incoming: RailEdge | null = null;
+
+  while (cur && !visited.has(cur.id)) {
+    visited.add(cur.id);
+    const rawEntry: RailEdge = cur.railEntry ?? (cur.railAxis === 'col' ? 'n' : 'w');
+    const rawExit: RailEdge = cur.railExit ?? (cur.railAxis === 'col' ? 's' : 'e');
+    let entry: RailEdge = rawEntry;
+    let exit: RailEdge = rawExit;
+    if (incoming && rawExit === incoming) {
+      entry = rawExit;
+      exit = rawEntry;
+    } else if (incoming && rawEntry !== incoming) {
+      entry = incoming;
+      exit = rawExit === incoming ? rawEntry : rawExit;
+    }
+    const curve = !((entry === 'w' && exit === 'e') || (entry === 'e' && exit === 'w') || (entry === 'n' && exit === 's') || (entry === 's' && exit === 'n'));
+    out.push({
+      col: cur.col,
+      row: cur.row,
+      entry,
+      exit,
+      curve,
+      crossing: Boolean(cur.railCrossing || cur.isRoad),
+      trestle: Boolean(cur.railTrestle || (cur.isWater && !cur.bridgeOverWater)),
+      ...(out.length === 0 ? { portal: 'start' as const } : {}),
+    });
+    const nextTile = neighborOf(cur, exit);
+    if (!nextTile || visited.has(nextTile.id)) break;
+    incoming = oppositeEdge(exit);
+    cur = nextTile;
+  }
+
+  if (out.length >= 2) {
+    out[out.length - 1].portal = 'end';
+    return out;
+  }
+  return [];
+}
+
 export function buildNormalizedWaypoints(
   railLine: CityRailLine | null | undefined,
   gridSize: number,
   tiles?: Tile[]
 ): RailWaypoint[] {
   if (!railLine) return [];
-  if (railLine.waypoints && railLine.waypoints.length >= 2) {
-    return railLine.waypoints;
-  }
   const byCoord = new Map<string, Tile>();
-  if (tiles) {
-    for (const t of tiles) byCoord.set(`${t.col},${t.row}`, t);
+  let hasAnyRailTile = false;
+  if (tiles && tiles.length > 0) {
+    for (const t of tiles) {
+      byCoord.set(`${t.col},${t.row}`, t);
+      if (t.rail) hasAnyRailTile = true;
+    }
   }
+
+  if (railLine.waypoints && railLine.waypoints.length >= 2) {
+    if (!tiles || tiles.length === 0) return railLine.waypoints;
+    const allMatch =
+      hasAnyRailTile &&
+      railLine.waypoints.every((wp) => Boolean(byCoord.get(`${wp.col},${wp.row}`)?.rail));
+    if (allMatch) return railLine.waypoints;
+    return hasAnyRailTile ? rebuildWaypointsFromRailTiles(tiles) : [];
+  }
+
+  if (tiles && tiles.length > 0) {
+    if (hasAnyRailTile) {
+      const rebuilt = rebuildWaypointsFromRailTiles(tiles);
+      if (rebuilt.length >= 2) return rebuilt;
+    } else {
+      return [];
+    }
+  }
+
   const out: RailWaypoint[] = [];
   for (let k = 0; k < gridSize; k++) {
     const col = railLine.axis === 'row' ? k : railLine.index;
