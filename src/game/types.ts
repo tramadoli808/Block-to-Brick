@@ -765,10 +765,45 @@ export interface Npc {
 }
 
 export type MusicReleaseFormat = 'single' | 'mixtape' | 'ep';
+export type MusicLabelId = 'local_imprint' | 'regional_syndicate' | 'metro_major';
+export type MusicGigTier = 'club' | 'venue' | 'tour';
+
+export interface MusicLabelContract {
+  labelId: MusicLabelId;
+  labelName: string;
+  tier: 1 | 2 | 3;
+  advanceTotal: number;
+  advanceRemaining: number;
+  royaltyPct: number;
+  promoBoostPct: number;
+  releasesRequired: number;
+  releasesDelivered: number;
+  signedTurn: number;
+  expiryTurn: number;
+}
+
+export interface BoxerStats {
+  wins: number;
+  losses: number;
+  kos: number;
+  beltRank: 'unranked' | 'contender' | 'city_champ';
+  campReady: boolean;
+  lastBoutTurn?: number;
+}
+
+export interface ChefStats {
+  kitchenStars: 0 | 1 | 2 | 3;
+  signatureDish: string;
+  servicesRun: number;
+  cateringCount: number;
+  criticPassed: number;
+}
 
 export interface MusicRelease {
   id: string;
   title: string;
+  artistName?: string;
+  labelName?: string;
   format: MusicReleaseFormat;
   quality: number; // 1..100
   buzz: number; // 0..100
@@ -1141,12 +1176,25 @@ export interface PlayerState {
   /** City-exclusive label distribution deal paying monthly royalties. */
   labelDealActive?: boolean;
   labelDealAdvanceTurn?: number;
+  /** Custom artist/stage alias used for music drops, City Rag & label contracts. */
+  artistName?: string;
+  /** Active record label deal (null = Independent 100% royalties). */
+  musicLabel?: MusicLabelContract | null;
+  musicToursCount?: number;
+  /** Boxing division & bout progression. */
+  boxerStats?: BoxerStats;
+  /** Culinary specialization stars & signature menu. */
+  chefStats?: ChefStats;
   /** Up to 4 automatic monthly focus / grind slots (working-memory cap). */
   focus?: PlayerFocusState;
   /** Per-job turn number when the player can re-apply after failing an interview. */
   jobInterviews?: Record<string, number>;
   /** Consecutive months worked at the current job (drives automatic tenure raises). */
   jobTenureMonths?: number;
+  /** Job performance/mastery rating (0..100) boosted by career moves & overtime. */
+  jobPerformance?: number;
+  /** Total career moves executed across runs. */
+  jobMovesCount?: number;
   /** Region sector where a local job is anchored (null/undefined lazily binds to active sector). */
   jobSectorKey?: RegionSectorKey | null;
   /** Consecutive months spent outside jobSectorKey while holding a local job (3m safe pause). */

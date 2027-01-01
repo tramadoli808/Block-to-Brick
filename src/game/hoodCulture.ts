@@ -8,6 +8,7 @@ import { killNpc } from './mortality';
 import { ensureTrackedNpcStats, shiftNpcStats } from './npcStats';
 import { buildTrialFromCrimes, recordPlayerCrime } from './prisonAndCourt';
 import { getActiveSectorKey, isNpcInActiveSector, isRecordInActiveSector, isRegionActive } from './region';
+import { getPlayerArtistName } from './careers';
 import type {
   DrugStashMap,
   DrugTierId,
@@ -190,6 +191,8 @@ export function recordMusicRelease(
   const release: MusicRelease = {
     id: uid('rel'),
     title,
+    artistName: getPlayerArtistName(next),
+    labelName: p.musicLabel?.labelName,
     format: opts.format,
     quality,
     buzz,
@@ -203,6 +206,9 @@ export function recordMusicRelease(
   };
   p.musicReleases!.unshift(release);
   p.musicReleases = p.musicReleases!.slice(0, 12);
+  if (p.musicLabel) {
+    p.musicLabel.releasesDelivered += 1;
+  }
 
   const cloutGain = spec.cloutGain + (quality >= 80 ? 5 : 0) + dissClout;
   const skillGain = opts.format === 'ep' ? 5 : opts.format === 'mixtape' ? 4 : 3;
@@ -225,8 +231,8 @@ export function recordMusicRelease(
     year: next.timeline_year,
     category: dissTargetName ? 'conflict' : 'milestone',
     location: 'Midnight Sound Studio',
-    title: `Dropped ${spec.label}: "${title}"`,
-    body: `Mastered at ${quality}/100 quality${featuredName ? ` featuring ${featuredName}` : ''}${dissTargetName ? ` taking direct shots at ${dissTargetName}` : ''}. Streaming & street checks run ${spec.durationMonths} months.`,
+    title: `${release.artistName} Dropped ${spec.label}: "${title}"`,
+    body: `Mastered at ${quality}/100 quality${featuredName ? ` featuring ${featuredName}` : ''}${release.labelName ? ` via ${release.labelName}` : ''}${dissTargetName ? ` taking direct shots at ${dissTargetName}` : ''}. Streaming & street checks run ${spec.durationMonths} months.`,
     deltas,
   });
 
@@ -331,18 +337,31 @@ export function tickMusicCatalogMonthly(
   let activeCount = 0;
   const studioMod = state.city.activeModifier === 'studio_boom' ? 1.32 : state.city.activeModifier === 'recession' ? 0.86 : 1;
 
-  const labelMult = p.labelDealActive ? 1.45 : 1;
+  const promoMult = p.musicLabel
+    ? 1 + p.musicLabel.promoBoostPct / 100
+    : p.labelDealActive
+      ? 1.45
+      : 1;
+  const artistSplit = p.musicLabel ? p.musicLabel.royaltyPct / 100 : 1;
 
   for (const rel of releases) {
     if (rel.monthsLeft <= 0) continue;
     activeCount += 1;
     const dissBoost = rel.dissTargetName ? 1.25 : 1;
     const buzzFactor = 0.45 + rel.buzz / 105;
-    const payout = Math.max(12, Math.round(rel.monthlyBase * buzzFactor * studioMod * dissBoost * labelMult));
+    const gross = Math.max(12, Math.round(rel.monthlyBase * buzzFactor * studioMod * dissBoost * promoMult));
+    const payout = Math.max(8, Math.round(gross * artistSplit));
     totalRoyalty += payout;
     rel.totalEarned += payout;
     rel.monthsLeft -= 1;
     rel.buzz = clamp(rel.buzz - (9 + Math.floor(rng() * 8)), 6, 100);
+  }
+
+  let recoupedAmt = 0;
+  if (totalRoyalty > 0 && p.musicLabel && p.musicLabel.advanceRemaining > 0) {
+    recoupedAmt = Math.min(p.musicLabel.advanceRemaining, Math.round(totalRoyalty * 0.5));
+    p.musicLabel.advanceRemaining -= recoupedAmt;
+    totalRoyalty -= recoupedAmt;
   }
 
   if (totalRoyalty > 0) {
@@ -352,9 +371,47 @@ export function tickMusicCatalogMonthly(
       category: 'money',
       location: 'Streaming & Royalties',
       title: `Music Checks Cleared (+$${totalRoyalty})`,
-      body: `Collected royalties across ${activeCount} charting release${activeCount === 1 ? '' : 's'}${jailed ? ' while locked down' : ''}.`,
+      body: `Collected royalties across ${activeCount} charting release${activeCount === 1 ? '' : 's'}${p.musicLabel ? ` (${p.musicLabel.royaltyPct}% split${recoupedAmt > 0 ? `, $${recoupedAmt} recouped` : ''})` : ' (100% Indie)'}${jailed ? ' while locked down' : ''}.`,
       deltas: [{ label: `+$${totalRoyalty} bank`, tone: 'blue' }],
     });
+  } else if (recoupedAmt > 0) {
+    addFeed({
+      category: 'money',
+      location: p.musicLabel?.labelName ?? 'Record Label',
+      title: `Advance Recoupment ($${recoupedAmt})`,
+      body: `Applied $${recoupedAmt} in streaming checks toward your remaining label advance ($${p.musicLabel?.advanceRemaining ?? 0} left).`,
+      deltas: [{ label: `$${recoupedAmt} recouped`, tone: 'neutral' }],
+    });
+  }
+
+  // Handle label contract completion or expiration
+  if (p.musicLabel && state.turn >= p.musicLabel.expiryTurn) {
+    const expired = p.musicLabel;
+    const metQuota = expired.releasesDelivered >= expired.releasesRequired;
+    p.musicLabel = null;
+    p.labelDealActive = false;
+    if (metQuota) {
+      const completionBonus = Math.round(250 + expired.tier * 220);
+      p.bank += completionBonus;
+      p.clout += 10;
+      addBanner({ title: `${expired.labelName} Deal Complete!`, detail: `+$${completionBonus} bonus · Free agent`, tone: 'gold' });
+      addFeed({
+        category: 'milestone',
+        location: expired.labelName,
+        title: `Completed ${expired.labelName} Contract`,
+        body: `Delivered ${expired.releasesDelivered}/${expired.releasesRequired} releases on time and cleared a $${completionBonus} completion bonus. You're now a free agent.`,
+        deltas: [{ label: `+$${completionBonus} bank`, tone: 'gold' }],
+      });
+    } else {
+      p.clout = Math.max(0, p.clout - 6);
+      addFeed({
+        category: 'life',
+        location: expired.labelName,
+        title: `Dropped by ${expired.labelName}`,
+        body: `Contract expired at ${expired.releasesDelivered}/${expired.releasesRequired} required drops. Back to indie distribution.`,
+        deltas: [{ label: '-6 clout', tone: 'neg' }],
+      });
+    }
   }
 
   // Rival response track in active music beefs

@@ -4,8 +4,9 @@ import { getPoiTile } from './cityGenerator';
 import { JOBS, PRISON_JOBS, STREET_RANKS, WORLD_NEWS_POOL } from './data';
 import { getGangTreatyStatus, rollAutoProgressionEvent } from './worldDrama';
 import { tickWeaponCoolingAndStashes } from './economy';
+import { getCareerPerformanceBonus, getPlayerArtistName } from './careers';
 import { getLegalSpec, getSecuritySpec } from './empire';
-import { getJobTenureBonus, getJobWorkMode, JOB_AWAY_GRACE_MONTHS } from './interviews';
+import { getInterviewFamily, getJobRegionStatus, getJobTenureBonus, getJobWorkMode, JOB_AWAY_GRACE_MONTHS } from './interviews';
 import {
   attachCellmateToPrison,
   buildTrialFromCrimes,
@@ -257,10 +258,14 @@ export const economyPlugin: GamePlugin = {
           }
           const crisisJobMod = crisis?.kind === 'blackout' ? 0.65 : crisis?.kind === 'armageddon' ? 0.72 : 1;
           const boomMod = activeMod === 'studio_boom' && (job.id === 'producer' || job.id === 'dj') ? 1.25 : 1;
-          jobPay = Math.round(job.pay * boomMod * crisisJobMod * tenureInfo.mult);
+          const perfInfo = getCareerPerformanceBonus(p.jobPerformance);
+          jobPay = Math.round(job.pay * boomMod * crisisJobMod * tenureInfo.mult * perfInfo.mult);
           jobName = job.title;
           p.bank += jobPay;
           p.stress = clamp(p.stress + 4, 0, 100);
+          const curPerf = p.jobPerformance ?? 50;
+          if (curPerf > 52) p.jobPerformance = curPerf - 1;
+          else if (curPerf < 48) p.jobPerformance = curPerf + 1;
         }
       }
     }
@@ -1152,9 +1157,10 @@ export const eventsPlugin: GamePlugin = {
       });
     }
 
-    // Career / Property / Lifestyle events
-    if (job) {
-      push(1.4, {
+    // Career / Specialty Job / Music / Property events
+    if (job && !getJobRegionStatus(state, job).paused) {
+      const jobFam = getInterviewFamily(job);
+      push(1.25, {
         id: `legit_promotion_offer_${state.turn}`,
         templateId: 'legit_promotion_offer',
         title: 'Overtime & Promotion Talk',
@@ -1164,8 +1170,196 @@ export const eventsPlugin: GamePlugin = {
         quote: 'Keep your heat down and the next chair is yours.',
         speakerName: 'Supervisor',
         choices: [
-          { id: 'grind', label: 'Take Overtime Shifts', preview: '+$140 bank · +8 stress', risk: 'low' },
+          { id: 'grind', label: 'Take Overtime Shifts', preview: '+$140 bank · +10 perf · +8 stress', risk: 'low' },
           { id: 'pass', label: 'Keep Regular Hours', preview: '-6 stress', risk: 'low' },
+        ],
+      });
+
+      if (jobFam === 'kitchen') {
+        const dish = p.chefStats?.signatureDish ?? 'Blackened Ribeye & Grits';
+        push(2.3, {
+          id: `job_kitchen_critic_${state.turn}`,
+          templateId: 'job_kitchen_critic',
+          title: 'Anonymous Critic at Corner Table',
+          location: job.title,
+          category: 'life',
+          body: `Your host spots the city paper's dining critic seated solo at Table 4 during Friday dinner rush.`,
+          quote: 'Send the absolute cleanest plate off the pass.',
+          speakerName: 'Expo Runner',
+          choices: [
+            { id: 'signature', label: `Send ${dish}`, preview: 'Biz/perf check · +Star & +$260 tips', risk: 'med' },
+            { id: 'comp', label: 'Comp Dessert & Wine', preview: '-$45 · +karma · +8 perf', risk: 'low' },
+            { id: 'steady', label: 'Run Normal Ticket', preview: '+$80 tips · low stress', risk: 'low' },
+          ],
+        });
+        push(1.8, {
+          id: `job_kitchen_walkout_${state.turn}`,
+          templateId: 'job_kitchen_walkout',
+          title: 'Friday Dish Pit Walkout',
+          location: job.title,
+          category: 'life',
+          body: 'Two line hands walked out twenty minutes before the theater crowd hit.',
+          quote: 'Ticket rail is stacking to the floor—what are we doing?',
+          speakerName: 'Sous Cook',
+          choices: [
+            { id: 'double_station', label: 'Cover Both Stations', preview: '+$190 bank · +10 perf · +12 stress', risk: 'med' },
+            { id: 'hire_cash', label: 'Call Cousin for $70 Cash', preview: '-$70 cash · +6 clout · -4 stress', risk: 'low' },
+          ],
+        });
+      }
+
+      if (jobFam === 'combat') {
+        if (job.id === 'boxer') {
+          push(2.5, {
+            id: `job_boxer_shortnotice_${state.turn}`,
+            templateId: 'job_boxer_shortnotice',
+            title: 'Short-Notice Co-Main Offer',
+            location: 'Metro Boxing Gym',
+            category: 'conflict',
+            body: 'An undefeated out-of-town contender lost his opponent at weigh-ins. Promoters want you on 48 hours notice.',
+            quote: 'Double purse if you make weight tonight.',
+            speakerName: 'Fight Promoter',
+            choices: [
+              { id: 'take_fight', label: 'Sign the Bout Tonight', preview: 'Str/street test · +$720+ purse · HP risk', risk: 'high' },
+              { id: 'spar_instead', label: 'Stay in Gym Camp', preview: '+3 str · +6 perf · campReady', risk: 'low' },
+            ],
+          });
+        } else {
+          push(2.1, {
+            id: `job_security_vip_${state.turn}`,
+            templateId: 'job_security_vip',
+            title: 'VIP Entourage at Side Door',
+            location: job.title,
+            category: 'law',
+            body: 'An armed entourage presses past the velvet rope waving folded fifties to skip the wand check.',
+            quote: 'Look the other way—we stay twenty minutes tops.',
+            speakerName: 'VIP Handler',
+            choices: [
+              { id: 'bounce', label: 'Hold Line & Turn Away', preview: '+10 perf · +6 clout · -6 heat', risk: 'med' },
+              { id: 'bribe', label: 'Pocket $160 & Look Away', preview: '+$160 cash · +10 heat', risk: 'high' },
+            ],
+          });
+        }
+      }
+
+      if (jobFam === 'tech') {
+        push(2.2, {
+          id: `job_tech_ransom_${state.turn}`,
+          templateId: 'job_tech_ransom',
+          title: '2AM Staging Breach Ping',
+          location: job.title,
+          category: 'money',
+          body: 'Alert monitors light up—someone left an unpatched API token exposed on staging.',
+          quote: 'Lock the cluster before morning standup.',
+          speakerName: 'On-Call Pager',
+          choices: [
+            { id: 'patch_clean', label: 'Pull All-Nighter Hotfix', preview: '+$320 bank · +3 tech · +10 perf · +10 stress', risk: 'med' },
+            { id: 'escalate', label: 'Escalate & Rotate Keys', preview: '+6 perf · -4 heat · low stress', risk: 'low' },
+          ],
+        });
+      }
+
+      if (jobFam === 'law') {
+        push(2.2, {
+          id: `job_law_witness_${state.turn}`,
+          templateId: 'job_law_witness',
+          title: 'Key Witness Flips Pre-Docket',
+          location: job.title,
+          category: 'law',
+          body: 'Your morning docket witness stops answering calls right before opening motions.',
+          quote: 'Judge wants our motion papers by nine sharp.',
+          speakerName: 'Senior Partner',
+          choices: [
+            { id: 'motion_suppress', label: 'File Suppression Brief', preview: '+3 law · +$340 bank · +10 perf', risk: 'med' },
+            { id: 'plea_deal', label: 'Cut Quiet Settlement', preview: '-6 heat · +5 karma · +$150 bank', risk: 'low' },
+          ],
+        });
+      }
+
+      if (jobFam === 'trade') {
+        push(2.2, {
+          id: `job_trade_contraband_${state.turn}`,
+          templateId: 'job_trade_contraband',
+          title: 'Unmarked Crate on Manifest',
+          location: job.title,
+          category: 'gang',
+          body: 'Late-shift crew rolls an unnumbered wooden crate off the flatbed with an envelope taped on top.',
+          quote: 'Lose the barcode and it never hit your bay.',
+          speakerName: 'Night Dispatcher',
+          choices: [
+            { id: 'refuse_log', label: 'Log Clean & Reject Crate', preview: '+10 perf · -6 heat · +6 karma', risk: 'low' },
+            { id: 'look_away', label: 'Pocket $280 & Look Away', preview: '+$280 cash · +12 heat · +6 clout', risk: 'high' },
+          ],
+        });
+      }
+
+      if (jobFam === 'business') {
+        push(2.2, {
+          id: `job_biz_insider_${state.turn}`,
+          templateId: 'job_biz_insider',
+          title: 'Early Rezoning Whisper',
+          location: job.title,
+          category: 'money',
+          body: 'A city planner slips a draft parcel map across the conference table before public bidding opens.',
+          quote: 'Corner blocks near the rail line triple next quarter.',
+          speakerName: 'Board Contact',
+          choices: [
+            { id: 'buy_note', label: 'Acquire Option Note ($180)', preview: '-$180 · +$430 bank · +8 clout · +8 heat', risk: 'med' },
+            { id: 'file_clean', label: 'Decline & Log Disclosure', preview: '+10 perf · +8 karma · -6 heat', risk: 'low' },
+          ],
+        });
+      }
+
+      if (jobFam === 'general') {
+        push(2.0, {
+          id: `job_general_regular_${state.turn}`,
+          templateId: 'job_general_regular',
+          title: 'Envelope Left on the Counter',
+          location: job.title,
+          category: 'life',
+          body: 'Closing up alone, you spot a fat unsealed bank envelope dropped under the waiting bench.',
+          quote: 'No name on the flap—just $220 in twenties.',
+          speakerName: 'Night Shift',
+          choices: [
+            { id: 'return_it', label: 'Hold in Safe for Regular', preview: '+12 karma · +10 perf · +$65 reward', risk: 'low' },
+            { id: 'keep_cash', label: 'Slide It in Your Pocket', preview: '+$220 cash · -8 karma · +6 heat', risk: 'med' },
+          ],
+        });
+      }
+    }
+
+    // Music / Label Monthly Drama (runs whether music job or active catalog)
+    const hasMusicCareer =
+      (p.musicReleases?.length ?? 0) > 0 || Boolean(p.musicLabel) || (job ? getInterviewFamily(job) === 'music' : false);
+    if (hasMusicCareer) {
+      const stageName = getPlayerArtistName(state);
+      push(p.musicLabel ? 2.1 : 1.5, {
+        id: `job_music_sample_${state.turn}`,
+        templateId: 'job_music_sample',
+        title: 'Uncleared Loop Legal Notice',
+        location: p.musicLabel?.labelName ?? 'Midnight Sound Studio',
+        category: 'money',
+        body: `An old session guitarist claims your hottest hook lifts four bars of his 1998 tape. ${stageName}'s streams are climbing fast.`,
+        quote: 'Clear the split cleanly or watch the distributor freeze payouts.',
+        speakerName: p.musicLabel ? 'Label A&R' : 'Indie Distro',
+        choices: [
+          { id: 'clear_fee', label: 'Pay Clearance ($160)', preview: '-$160 · +18 buzz · +5 music', risk: 'low' },
+          { id: 're_record', label: 'Re-Cut Instrumentation', preview: '+4 music · +8 stress · keeps rights', risk: 'low' },
+          { id: 'duck', label: 'Push Leak & Stall', preview: '+10 clout · +10 heat · buzz swing', risk: 'high' },
+        ],
+      });
+      push(1.7, {
+        id: `job_music_festival_${state.turn}`,
+        templateId: 'job_music_festival',
+        title: 'Last-Minute Showcase Slot',
+        location: `${state.city.name} Amphitheater`,
+        category: 'social',
+        body: `An opener missed their flight—promoters offer ${stageName} twenty minutes in front of 900 heads tonight.`,
+        quote: 'Bring crisp stems and zero dead air.',
+        speakerName: 'Stage Manager',
+        choices: [
+          { id: 'headline_set', label: 'Play Live Set', preview: 'Music test · +$340+ · +10 clout · +16 buzz', risk: 'med' },
+          { id: 'pass_rest', label: 'Save Voice & Stay Home', preview: '-8 stress', risk: 'low' },
         ],
       });
     }

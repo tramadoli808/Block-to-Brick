@@ -259,15 +259,16 @@ export function buildCityRagEdition(state: GameState): CityRagEdition {
 
   const topRelease = (state.player.musicReleases ?? []).find((r) => r.monthsLeft > 0);
   const topBeef = (state.player.musicBeefs ?? [])[0];
+  const stageName = (state.player.artistName ?? '').trim() || state.player.nickname || state.player.name;
   if (topBeef) {
     blotter.push({
       tag: 'WAX',
-      text: `Diss battle heating up between ${state.player.nickname || state.player.name} and ${topBeef.artistName}.`,
+      text: `Diss battle heating up between ${stageName} and ${topBeef.artistName}.`,
     });
   } else if (topRelease) {
     blotter.push({
       tag: 'SOUND',
-      text: `"${topRelease.title}" (${topRelease.format.toUpperCase()}) making noise on local speakers.`,
+      text: `${stageName}'s "${topRelease.title}" (${topRelease.format.toUpperCase()}) making noise on local speakers.`,
     });
   }
 

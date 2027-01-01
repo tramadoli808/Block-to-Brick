@@ -54,11 +54,25 @@ import {
   getEffectivePropertyPrice,
   getMealActionCost,
   syncStatsFromStateTransition,
+  resolveEventChoiceState,
+  executeCareerMove,
+  workOvertimeAction,
+  triggerVenueWorkBonus,
+  setArtistAlias,
+  setChefSignatureDish,
+  signMusicLabel,
+  buyoutMusicLabel,
+  performMusicGig,
+  getCareerPerformanceBonus,
+  getJobFamilyMoves,
+  getPlayerArtistName,
 } from '../src/game/engine';
 import { ASSET_REGISTRY } from '../src/game/assetRegistry';
 import { pickCityBiome } from '../src/game/biomeGen';
 import { generateProceduralCity } from '../src/game/cityGenerator';
-import { BIOME_META, GRID_SIZE, WEAPON_CATALOG } from '../src/game/data';
+import { BIOME_META, GRID_SIZE, JOBS, WEAPON_CATALOG } from '../src/game/data';
+import { ensureLifeFields } from '../src/game/lifeSim';
+import { recordMusicRelease } from '../src/game/hoodCulture';
 import type { CityBiome } from '../src/game/types';
 import {
   eliminateGangLeader,
@@ -5027,6 +5041,160 @@ test('47. Lifetime achievements, capped perks, perk toggle & stat tracking', () 
 
   const unperkedPlayer = applyLifetimePerksToPlayer(freshBase, { ...prof, perksEnabled: false });
   assert.equal(unperkedPlayer.cash, freshBase.cash);
+});
+
+test('48. Deep careers (8 families, Boxing, Chef), overtime, venue bonuses, Music alias/labels/tours, and career events', () => {
+  // 1) All 8 job families can execute both monthly career moves cleanly and enforce 1/mo + stress guards
+  const familySampleJobs = ['dishwasher', 'boxer', 'dj', 'it', 'paralegal', 'mechanic', 'accountant', 'clerk'];
+  for (const jobId of familySampleJobs) {
+    const jDef = JOBS.find((j) => j.id === jobId)!;
+    assert.ok(jDef, `Expected job ${jobId} in JOBS`);
+    const moves = getJobFamilyMoves(jDef);
+    assert.equal(moves.length, 2);
+    for (const m of moves) {
+      let s = createNewGameState(8080);
+      s.player.jobId = jobId;
+      s.player.cash = 1500;
+      s.player.bank = 1500;
+      s.player.stress = 20;
+      const res = executeCareerMove(s, m.id);
+      assert.equal(res.ok, true, `${jobId}/${m.id} failed: ${res.msg}`);
+      assert.equal(executeCareerMove(res.state, m.id).ok, false, `${jobId}/${m.id} must enforce 1/mo limit`);
+    }
+  }
+
+  // 2) Overtime works under stress < 92 and blocks at >= 92
+  let otState = createNewGameState(8081);
+  otState.player.jobId = 'boxer';
+  otState.player.stress = 93;
+  assert.equal(workOvertimeAction(otState).ok, false, 'Overtime must block when stress >= 92');
+  otState.player.stress = 30;
+  const otRes = workOvertimeAction(otState);
+  assert.equal(otRes.ok, true, otRes.msg);
+  assert.ok(otRes.state.player.bank > otState.player.bank);
+  assert.equal(workOvertimeAction(otRes.state).ok, false, 'Overtime capped 1/mo');
+
+  // 3) Boxer camp + fight card win -> record & contender promotion
+  let boxState = createNewGameState(8082);
+  boxState.player.jobId = 'boxer';
+  boxState.player.body.arms = 95;
+  boxState.player.body.chest = 95;
+  boxState.player.body.legs = 95;
+  boxState.player.body.core = 90;
+  if (boxState.player.skills) boxState.player.skills.street = 85;
+  boxState.player.boxerStats = { wins: 2, losses: 0, kos: 1, beltRank: 'unranked', campReady: false };
+  const campRes = executeCareerMove(boxState, 'camp');
+  assert.equal(campRes.ok, true);
+  assert.equal(campRes.state.player.boxerStats?.campReady, true);
+  if (campRes.state.turnActions) delete campRes.state.turnActions['career:move'];
+  const boutRes = executeCareerMove(campRes.state, 'bout');
+  assert.equal(boutRes.ok, true);
+  assert.equal(boutRes.state.player.boxerStats?.wins, 3);
+  assert.equal(boutRes.state.player.boxerStats?.beltRank, 'contender');
+
+  // 4) Chef service -> Kitchen Star 1 + custom signature dish
+  let chefState = createNewGameState(8083);
+  chefState.player.jobId = 'line_cook';
+  const dishRes = setChefSignatureDish(chefState, 'Smoke House Lamb');
+  assert.equal(dishRes.ok, true);
+  assert.equal(dishRes.state.player.chefStats?.signatureDish, 'Smoke House Lamb');
+  let csState = dishRes.state;
+  const s1 = executeCareerMove(csState, 'service');
+  assert.equal(s1.ok, true);
+  if (s1.state.turnActions) delete s1.state.turnActions['career:move'];
+  const s2 = executeCareerMove(s1.state, 'service');
+  assert.equal(s2.ok, true);
+  assert.equal(s2.state.player.chefStats?.servicesRun, 2);
+  assert.equal(s2.state.player.chefStats?.kitchenStars, 1);
+
+  // 5) Venue on-site bonus matches job.tileLandmark only
+  let vState = createNewGameState(8084);
+  vState.player.jobId = 'line_cook'; // tileLandmark: 'diner'
+  assert.equal(triggerVenueWorkBonus(vState, 'studio').ok, false, 'Wrong landmark must fail');
+  const vOk = triggerVenueWorkBonus(vState, 'diner');
+  assert.equal(vOk.ok, true, vOk.msg);
+  assert.ok(vOk.state.player.bank > vState.player.bank);
+  assert.equal(triggerVenueWorkBonus(vOk.state, 'diner').ok, false, 'Venue bonus capped 1/mo');
+
+  // 6) Performance multiplier scales monthly payroll
+  assert.equal(getCareerPerformanceBonus(90).mult, 1.16);
+  assert.equal(getCareerPerformanceBonus(25).mult, 0.94);
+
+  // 7) Music alias, label deals (including City Hub gate & buyout), catalog quota, recoupment, legacy migration & tours
+  let mState = createNewGameState(8085);
+  mState.player.cash = 3000;
+  mState.player.bank = 2000;
+  if (mState.player.skills) mState.player.skills.music = 52;
+  const aliasRes = setArtistAlias(mState, 'Lil Ledger');
+  assert.equal(aliasRes.ok, true);
+  assert.equal(getPlayerArtistName(aliasRes.state), 'Lil Ledger');
+  mState = aliasRes.state;
+
+  // Drop 1st release indie -> qualifies for Tier 1 imprint
+  const rel1 = recordMusicRelease(mState, { format: 'single', customTitle: 'Night Shift' });
+  assert.equal(rel1.ok, true);
+  assert.equal(rel1.state.player.musicReleases?.[0].artistName, 'Lil Ledger');
+  mState = rel1.state;
+
+  const sign1 = signMusicLabel(mState, 'local_imprint');
+  assert.equal(sign1.ok, true, sign1.msg);
+  assert.equal(sign1.state.player.musicLabel?.labelId, 'local_imprint');
+  assert.equal(sign1.state.player.labelDealActive, true);
+  mState = sign1.state;
+
+  // Release on label stamps labelName & increments releasesDelivered, and monthly tick recoups advance
+  if (mState.turnActions) delete mState.turnActions['music:release'];
+  const rel2 = recordMusicRelease(mState, { format: 'ep', customTitle: 'Basement Tape' });
+  assert.equal(rel2.ok, true);
+  assert.equal(rel2.state.player.musicReleases?.[0].labelName, 'Basement Tape Imprint');
+  assert.equal(rel2.state.player.musicLabel?.releasesDelivered, 1);
+  mState = rel2.state;
+  const unrecBefore = mState.player.musicLabel!.advanceRemaining;
+  tickMusicCatalogMonthly(mState, createRng(99), () => {}, () => {});
+  assert.ok(mState.player.musicLabel!.advanceRemaining < unrecBefore, 'Monthly royalty tick must recoup label advance');
+
+  // Buyout returns artist to 100% indie
+  const bo = buyoutMusicLabel(mState);
+  assert.equal(bo.ok, true, bo.msg);
+  assert.equal(bo.state.player.musicLabel, null);
+  assert.equal(bo.state.player.labelDealActive, false);
+
+  // Legacy migration: labelDealActive without musicLabel auto-populates structured contract
+  const legacyState = createNewGameState(8086);
+  legacyState.player.labelDealActive = true;
+  legacyState.player.musicLabel = null;
+  ensureLifeFields(legacyState);
+  assert.ok(legacyState.player.musicLabel, 'ensureLifeFields must migrate legacy labelDealActive into musicLabel');
+
+  // Club gig works; Regional Bus Tour requires multi-city regions
+  const clubRes = performMusicGig(bo.state, 'club');
+  assert.equal(clubRes.ok, true, clubRes.msg);
+  if (clubRes.state.turnActions) delete clubRes.state.turnActions['music:gig'];
+  const noRegionTour = performMusicGig(clubRes.state, 'tour');
+  assert.equal(noRegionTour.ok, false, 'Regional Bus Tour must require Neighboring Regions');
+  const regState = cloneGameState(clubRes.state);
+  regState.settings.enabledPlugins['neighbor_region'] = true;
+  const tourRes = performMusicGig(regState, 'tour');
+  assert.equal(tourRes.ok, true, tourRes.msg);
+  assert.equal(tourRes.state.player.musicToursCount, 1);
+
+  // 8) Career monthly events resolve cleanly via resolveEventChoiceState
+  const evBase = createNewGameState(8087);
+  evBase.player.jobId = 'line_cook';
+  evBase.player.cash = 500;
+  evBase.player.bank = 500;
+  evBase.pendingEvent = {
+    id: 'job_kitchen_critic',
+    templateId: 'job_kitchen_critic',
+    title: 'City Food Critic Walk-In',
+    body: 'Inspector at table 4.',
+    location: 'Corner Diner',
+    category: 'life',
+    choices: [{ id: 'nail', label: 'Nail Plate', preview: '+$240 · +12 perf' }],
+  };
+  const evResolved = resolveEventChoiceState(evBase, 'nail');
+  assert.equal(evResolved.pendingEvent, null);
+  assert.ok(evResolved.player.bank > evBase.player.bank);
 });
 
 console.log('\nAll simulation tests passed!');

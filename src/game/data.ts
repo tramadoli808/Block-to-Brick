@@ -843,3 +843,185 @@ export const DRUG_TIER_CATALOG: Record<
   },
 };
 
+export interface MusicLabelOfferDef {
+  id: 'local_imprint' | 'regional_syndicate' | 'metro_major';
+  name: string;
+  tier: 1 | 2 | 3;
+  minMusicSkill: number;
+  minReleases: number;
+  advanceBase: number;
+  royaltyPct: number;
+  promoBoostPct: number;
+  releasesRequired: number;
+  termMonths: number;
+  requiresCityHub: boolean;
+  vibe: string;
+}
+
+export const MUSIC_LABEL_CATALOG: MusicLabelOfferDef[] = [
+  {
+    id: 'local_imprint',
+    name: 'Basement Tape Imprint',
+    tier: 1,
+    minMusicSkill: 12,
+    minReleases: 1,
+    advanceBase: 320,
+    royaltyPct: 75,
+    promoBoostPct: 28,
+    releasesRequired: 2,
+    termMonths: 14,
+    requiresCityHub: false,
+    vibe: 'Street-level distro · light quota · keeps 75% royalties',
+  },
+  {
+    id: 'regional_syndicate',
+    name: 'Tri-City Syndicate Records',
+    tier: 2,
+    minMusicSkill: 28,
+    minReleases: 2,
+    advanceBase: 950,
+    royaltyPct: 65,
+    promoBoostPct: 50,
+    releasesRequired: 3,
+    termMonths: 18,
+    requiresCityHub: false,
+    vibe: 'Regional playlist push · bigger advance · 65% royalties',
+  },
+  {
+    id: 'metro_major',
+    name: 'Metro Gold Label Group',
+    tier: 3,
+    minMusicSkill: 45,
+    minReleases: 3,
+    advanceBase: 2400,
+    royaltyPct: 55,
+    promoBoostPct: 80,
+    releasesRequired: 4,
+    termMonths: 24,
+    requiresCityHub: true,
+    vibe: 'Major city hub machine · hefty advance · strict 4-drop quota',
+  },
+];
+
+export const MUSIC_GIG_CATALOG: Record<
+  'club' | 'venue' | 'tour',
+  {
+    id: 'club' | 'venue' | 'tour';
+    label: string;
+    cost: number;
+    minMusic: number;
+    minReleases: number;
+    basePayout: number;
+    cloutGain: number;
+    buzzGain: number;
+    stressCost: number;
+    requiresMultiCity: boolean;
+  }
+> = {
+  club: {
+    id: 'club',
+    label: 'Club Showcase',
+    cost: 60,
+    minMusic: 10,
+    minReleases: 0,
+    basePayout: 140,
+    cloutGain: 5,
+    buzzGain: 10,
+    stressCost: 7,
+    requiresMultiCity: false,
+  },
+  venue: {
+    id: 'venue',
+    label: 'City Headliner',
+    cost: 220,
+    minMusic: 25,
+    minReleases: 1,
+    basePayout: 480,
+    cloutGain: 11,
+    buzzGain: 18,
+    stressCost: 11,
+    requiresMultiCity: false,
+  },
+  tour: {
+    id: 'tour',
+    label: 'Regional Bus Tour',
+    cost: 550,
+    minMusic: 38,
+    minReleases: 2,
+    basePayout: 1250,
+    cloutGain: 20,
+    buzzGain: 28,
+    stressCost: 16,
+    requiresMultiCity: true,
+  },
+};
+
+export const BOXER_OPPONENTS: Array<{
+  name: string;
+  tier: 'unranked' | 'contender' | 'city_champ';
+  rating: number;
+  purse: number;
+  cloutGain: number;
+}> = [
+  { name: 'Glass Jaw Eddie', tier: 'unranked', rating: 22, purse: 380, cloutGain: 6 },
+  { name: 'Two-Piece Tony', tier: 'unranked', rating: 34, purse: 580, cloutGain: 8 },
+  { name: 'Iron Ribs Malik', tier: 'contender', rating: 48, purse: 980, cloutGain: 12 },
+  { name: 'Southpaw Vance', tier: 'contender', rating: 60, purse: 1450, cloutGain: 16 },
+  { name: 'Champion "Brick" Morales', tier: 'city_champ', rating: 74, purse: 2800, cloutGain: 26 },
+];
+
+export const CHEF_SIGNATURE_DISHES: string[] = [
+  'Blackened Ribeye & Grits',
+  'Miso Glazed Short Rib',
+  'Charred Snapper & Plantain',
+  'Truffle Butter Birria',
+  'Smoked Brisket Ramen',
+  'Cast-Iron Lemon Chicken',
+  'Peppercorn Duck Confit',
+];
+
+export interface CareerMoveSpec {
+  id: string;
+  label: string;
+  detail: string;
+}
+
+export const CAREER_FAMILY_MOVES: Record<
+  'kitchen' | 'combat' | 'music' | 'tech' | 'law' | 'trade' | 'business' | 'general',
+  [CareerMoveSpec, CareerMoveSpec]
+> = {
+  kitchen: [
+    { id: 'service', label: 'Run Signature Service', detail: '+tips bank · +biz · +Kitchen Stars' },
+    { id: 'catering', label: 'Private Catering Prep', detail: '+$260+ bank · +clout · +karma' },
+  ],
+  combat: [
+    { id: 'camp', label: 'Fight Camp / Heavy Bag', detail: '+str & street · readies Fight Card' },
+    { id: 'bout', label: 'Sanctioned Purse / Patrol', detail: 'Boxer purse fight or security sweep' },
+  ],
+  music: [
+    { id: 'mix', label: 'Cut Promo / Beat Pack', detail: '+music · +buzz · +bank booking' },
+    { id: 'showcase', label: 'Book Live Gig', detail: 'Stage payout · +clout · +buzz' },
+  ],
+  tech: [
+    { id: 'sprint', label: 'Ship Production Sprint', detail: '+tech · +perf · +bank bonus' },
+    { id: 'bounty', label: 'Patch & Bug Bounty', detail: '+$240–$520 bank · +tech · -heat' },
+  ],
+  law: [
+    { id: 'brief', label: 'Argue Case Motion', detail: '+law · +perf · +bank retainer' },
+    { id: 'probono', label: 'Clear Record / Aid', detail: '+karma · -heat · +clout' },
+  ],
+  trade: [
+    { id: 'haul', label: 'Double-Manifest Run', detail: '+bank bonus · +perf · +biz' },
+    { id: 'side_fix', label: 'Off-Clock Yard Fix', detail: '+cash · +street/mech edge' },
+  ],
+  business: [
+    { id: 'close', label: 'Close Client Account', detail: '+commission bank · +biz · +perf' },
+    { id: 'audit', label: 'Clean Book Audit', detail: '-heat · +karma · +perf' },
+  ],
+  general: [
+    { id: 'hustle_shift', label: 'Cover Peak Shift', detail: '+tips cash · +clout · +perf' },
+    { id: 'regulars', label: 'Build Regulars Base', detail: '+karma · -stress · +perf' },
+  ],
+};
+
+

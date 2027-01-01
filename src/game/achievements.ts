@@ -756,7 +756,7 @@ export const ACHIEVEMENT_CATALOG: AchievementDefinition[] = [
     icon: 'music',
     goal: 1,
     perk: { kind: 'startClout', amount: 2, label: '+2 start clout' },
-    progress: (s) => (s?.player.labelDealActive ? 1 : 0),
+    progress: (s) => (s?.player.labelDealActive || Boolean(s?.player.musicLabel) ? 1 : 0),
   },
 
   /* ---- STREETS & CREW ---- */

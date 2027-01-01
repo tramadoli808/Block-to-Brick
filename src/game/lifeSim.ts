@@ -98,6 +98,41 @@ export function ensureLifeFields(state: GameState): void {
   if (p.civicEndowment === undefined) p.civicEndowment = 0;
   if (p.retired === undefined) p.retired = false;
   if (p.retirementInfo === undefined) p.retirementInfo = null;
+  if (p.jobPerformance === undefined) p.jobPerformance = 50;
+  if (p.jobMovesCount === undefined) p.jobMovesCount = 0;
+  if (p.musicToursCount === undefined) p.musicToursCount = 0;
+  if (p.artistName === undefined) {
+    p.artistName = p.nickname || p.name;
+  }
+  if (!p.musicLabel && p.labelDealActive) {
+    p.musicLabel = {
+      labelId: 'regional_syndicate',
+      labelName: 'Metro Sound Collective',
+      tier: 2,
+      advanceTotal: 500,
+      advanceRemaining: 0,
+      royaltyPct: 70,
+      promoBoostPct: 45,
+      releasesRequired: 2,
+      releasesDelivered: 0,
+      signedTurn: p.labelDealAdvanceTurn ?? state.turn,
+      expiryTurn: (p.labelDealAdvanceTurn ?? state.turn) + 18,
+    };
+  } else if (p.musicLabel === undefined) {
+    p.musicLabel = null;
+  }
+  if (!p.boxerStats) {
+    p.boxerStats = { wins: 0, losses: 0, kos: 0, beltRank: 'unranked', campReady: false };
+  }
+  if (!p.chefStats) {
+    p.chefStats = {
+      kitchenStars: 0,
+      signatureDish: 'Blackened Ribeye & Grits',
+      servicesRun: 0,
+      cateringCount: 0,
+      criticPassed: 0,
+    };
+  }
   if (p.rentedTileId && p.rentedSectorKey && !p.sectorLeases[p.rentedSectorKey]) {
     const rt = state.tiles.find((t) => t.id === p.rentedTileId);
     if (rt && isValidResidentialHomeTile(rt)) {

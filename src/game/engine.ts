@@ -19,6 +19,7 @@ import {
   hairPoolForGender,
 } from './data';
 import {
+  computeStrength,
   createInjury,
   defaultBodyState,
   getPerceptionBonus,
@@ -255,6 +256,7 @@ import type {
 } from './types';
 
 export * from './achievements';
+export * from './careers';
 
 export {
   claimBlockLead,
@@ -847,6 +849,19 @@ export function createNewGameState(
       activeMission: null,
       scannerActiveTurn: 0,
       nextPropDiscountPct: 0,
+      jobPerformance: 50,
+      jobMovesCount: 0,
+      artistName: undefined,
+      musicLabel: null,
+      musicToursCount: 0,
+      boxerStats: { wins: 0, losses: 0, kos: 0, beltRank: 'unranked', campReady: false },
+      chefStats: {
+        kitchenStars: 0,
+        signatureDish: 'Blackened Ribeye & Grits',
+        servicesRun: 0,
+        cateringCount: 0,
+        criticPassed: 0,
+      },
     },
     prison: null,
     pendingTrial: null,
@@ -2944,12 +2959,257 @@ export function resolveEventChoiceState(prev: GameState, choiceId: string): Game
       if (choiceId === 'grind') {
         p.bank += 140;
         p.stress = clamp(p.stress + 8, 0, 100);
-        body = 'Pulled double shifts all week and banked a clean $140 bonus.';
-        deltas.push({ label: '+$140 bank', tone: 'blue' }, { label: '+8 stress', tone: 'neutral' });
+        p.jobPerformance = clamp((p.jobPerformance ?? 50) + 10, 0, 100);
+        body = 'Pulled double shifts all week, raised your review score, and banked $140.';
+        deltas.push({ label: '+$140 bank', tone: 'blue' }, { label: '+10 perf', tone: 'blue' }, { label: '+8 stress', tone: 'neutral' });
       } else {
         p.stress = clamp(p.stress - 6, 0, 100);
         body = 'Kept regular hours and protected your energy.';
         deltas.push({ label: '-6 stress', tone: 'pos' });
+      }
+      break;
+    case 'job_kitchen_critic': {
+      if (!p.chefStats) {
+        p.chefStats = { kitchenStars: 0, signatureDish: 'Blackened Ribeye & Grits', servicesRun: 0, cateringCount: 0, criticPassed: 0 };
+      }
+      const biz = p.skills?.business ?? 8;
+      if (choiceId === 'signature') {
+        const won = biz + (p.jobPerformance ?? 50) * 0.4 + rng() * 35 >= 48;
+        if (won) {
+          p.bank += 260;
+          p.clout += 8;
+          p.jobPerformance = clamp((p.jobPerformance ?? 50) + 12, 0, 100);
+          p.chefStats.criticPassed += 1;
+          if (p.chefStats.kitchenStars < 3) p.chefStats.kitchenStars = (p.chefStats.kitchenStars + 1) as 0 | 1 | 2 | 3;
+          body = `The critic cleaned the entire plate of ${p.chefStats.signatureDish}. Rave column doubled weekend tables (+$${260}).`;
+          deltas.push({ label: '+$260 bank', tone: 'pos' }, { label: `${p.chefStats.kitchenStars}★ Kitchen`, tone: 'gold' }, { label: '+12 perf', tone: 'blue' });
+        } else {
+          p.stress = clamp(p.stress + 10, 0, 100);
+          p.jobPerformance = clamp((p.jobPerformance ?? 50) - 5, 0, 100);
+          body = 'Pass backed up mid-plate and the sauce broke slightly. Rough write-up stung.';
+          deltas.push({ label: '-5 perf', tone: 'neg' }, { label: '+10 stress', tone: 'neutral' });
+        }
+      } else if (choiceId === 'comp') {
+        const pay = Math.min(Math.max(0, p.cash) + Math.max(0, p.bank), 45);
+        const fromBank = Math.min(Math.max(0, p.bank), pay);
+        p.bank -= fromBank;
+        p.cash -= pay - fromBank;
+        p.karma = clamp(p.karma + 6, 0, 100);
+        p.jobPerformance = clamp((p.jobPerformance ?? 50) + 8, 0, 100);
+        body = 'Sent complimentary pairing pours with a calm smile—won steady goodwill.';
+        deltas.push({ label: `-$${pay}`, tone: 'neg' }, { label: '+6 karma', tone: 'pos' }, { label: '+8 perf', tone: 'blue' });
+      } else {
+        p.bank += 80;
+        body = 'Served clean standard tickets without shaking up the rail.';
+        deltas.push({ label: '+$80 bank', tone: 'pos' });
+      }
+      break;
+    }
+    case 'job_kitchen_walkout':
+      if (choiceId === 'double_station') {
+        p.bank += 190;
+        p.jobPerformance = clamp((p.jobPerformance ?? 50) + 10, 0, 100);
+        p.stress = clamp(p.stress + 12, 0, 100);
+        body = 'Worked saute and dish solo through midnight. Management noticed every ticket cleared.';
+        deltas.push({ label: '+$190 bank', tone: 'pos' }, { label: '+10 perf', tone: 'blue' }, { label: '+12 stress', tone: 'neutral' });
+      } else {
+        const pay = Math.min(Math.max(0, p.cash), 70);
+        p.cash -= pay;
+        p.clout += 6;
+        p.stress = clamp(p.stress - 4, 0, 100);
+        body = 'Pulled a reliable cousin off the couch to knock out pans cleanly.';
+        deltas.push({ label: `-$${pay}`, tone: 'neg' }, { label: '+6 clout', tone: 'gold' }, { label: '-4 stress', tone: 'pos' });
+      }
+      break;
+    case 'job_boxer_shortnotice': {
+      if (!p.boxerStats) p.boxerStats = { wins: 0, losses: 0, kos: 0, beltRank: 'unranked', campReady: false };
+      if (!p.skills) p.skills = defaultSkills();
+      if (choiceId === 'take_fight') {
+        const str = computeStrength(p.body, p.injuries ?? []);
+        const score = str * 0.45 + (p.skills.street ?? 12) * 0.45 + (p.boxerStats.campReady ? 12 : 0) + rng() * 24;
+        if (score >= 46) {
+          const purse = 720 + p.boxerStats.wins * 140;
+          p.boxerStats.wins += 1;
+          p.boxerStats.kos += 1;
+          p.boxerStats.campReady = false;
+          p.bank += purse;
+          p.clout += 12;
+          p.hp = clamp(p.hp - 10, 15, p.maxHp);
+          p.jobPerformance = clamp((p.jobPerformance ?? 50) + 12, 0, 100);
+          body = `Stopped the undefeated visitor in round three! Took $${purse} home on live local feed.`;
+          deltas.push({ label: `+$${purse} bank`, tone: 'pos' }, { label: '+12 clout', tone: 'gold' }, { label: '-10 HP', tone: 'neg' });
+        } else {
+          p.boxerStats.losses += 1;
+          p.bank += 240;
+          p.hp = clamp(p.hp - 18, 10, p.maxHp);
+          p.stress = clamp(p.stress + 12, 0, 100);
+          body = 'Fought tough on short notice but dropped a split decision. Pocketed $240 show money.';
+          deltas.push({ label: '+$240 bank', tone: 'bone' }, { label: '-18 HP', tone: 'neg' });
+        }
+      } else {
+        p.body.arms = clamp((p.body.arms ?? 22) + 3, 0, 100);
+        p.body.chest = clamp((p.body.chest ?? 22) + 2, 0, 100);
+        p.boxerStats.campReady = true;
+        p.jobPerformance = clamp((p.jobPerformance ?? 50) + 6, 0, 100);
+        body = 'Passed the trap booking and stayed sharp in camp (+strength, ready for purse card).';
+        deltas.push({ label: '+str camp', tone: 'gold' }, { label: 'camp ready', tone: 'blue' });
+      }
+      break;
+    }
+    case 'job_security_vip':
+      if (choiceId === 'bounce') {
+        p.jobPerformance = clamp((p.jobPerformance ?? 50) + 10, 0, 100);
+        p.clout += 6;
+        p.heat = clamp(p.heat - 6, 0, 100);
+        body = 'Checked IDs calmly and walked the heavyweights straight back down the curb.';
+        deltas.push({ label: '+10 perf', tone: 'blue' }, { label: '+6 clout', tone: 'gold' }, { label: '-6 heat', tone: 'pos' });
+      } else {
+        p.cash += 160;
+        p.heat = clamp(p.heat + 10, 0, 100);
+        body = 'Slid the folded twenties into your vest pocket and unhooked the velvet rope.';
+        deltas.push({ label: '+$160', tone: 'pos' }, { label: '+10 heat', tone: 'heat' });
+      }
+      break;
+    case 'job_tech_ransom':
+      if (!p.skills) p.skills = defaultSkills();
+      if (choiceId === 'patch_clean') {
+        p.bank += 320;
+        p.skills.tech = clamp((p.skills.tech ?? 8) + 3, 0, 100);
+        p.jobPerformance = clamp((p.jobPerformance ?? 50) + 10, 0, 100);
+        p.stress = clamp(p.stress + 10, 0, 100);
+        body = 'Traced the leaked token, patched the gateway by 4AM, and scored a spot bonus.';
+        deltas.push({ label: '+$320 bank', tone: 'pos' }, { label: '+3 tech', tone: 'blue' }, { label: '+10 perf', tone: 'blue' });
+      } else {
+        p.jobPerformance = clamp((p.jobPerformance ?? 50) + 6, 0, 100);
+        p.heat = clamp(p.heat - 4, 0, 100);
+        body = 'Rotated every cluster secret cleanly with zero downtime.';
+        deltas.push({ label: '+6 perf', tone: 'blue' }, { label: '-4 heat', tone: 'pos' });
+      }
+      break;
+    case 'job_law_witness':
+      if (!p.skills) p.skills = defaultSkills();
+      if (choiceId === 'motion_suppress') {
+        p.skills.law = clamp((p.skills.law ?? 8) + 3, 0, 100);
+        p.bank += 340;
+        p.jobPerformance = clamp((p.jobPerformance ?? 50) + 10, 0, 100);
+        body = 'Built a bulletproof suppression brief overnight and carried the morning hearing.';
+        deltas.push({ label: '+$340 bank', tone: 'pos' }, { label: '+3 law', tone: 'blue' }, { label: '+10 perf', tone: 'blue' });
+      } else {
+        p.heat = clamp(p.heat - 6, 0, 100);
+        p.karma = clamp(p.karma + 5, 0, 100);
+        p.bank += 150;
+        body = 'Brokered a clean civil settlement before anyone took the stand.';
+        deltas.push({ label: '-6 heat', tone: 'pos' }, { label: '+$150 bank', tone: 'pos' });
+      }
+      break;
+    case 'job_trade_contraband':
+      if (choiceId === 'refuse_log') {
+        p.jobPerformance = clamp((p.jobPerformance ?? 50) + 10, 0, 100);
+        p.heat = clamp(p.heat - 6, 0, 100);
+        p.karma = clamp(p.karma + 6, 0, 100);
+        body = 'Put the rig back on the ramp with a clean log—inspectors praised your bay.';
+        deltas.push({ label: '+10 perf', tone: 'blue' }, { label: '-6 heat', tone: 'pos' }, { label: '+6 karma', tone: 'pos' });
+      } else {
+        p.cash += 280;
+        p.heat = clamp(p.heat + 12, 0, 100);
+        p.clout += 6;
+        body = 'Stashed the unmarked crate behind yard tarps and pocketed $280 folded under tape.';
+        deltas.push({ label: '+$280', tone: 'pos' }, { label: '+12 heat', tone: 'heat' }, { label: '+6 clout', tone: 'gold' });
+      }
+      break;
+    case 'job_biz_insider':
+      if (choiceId === 'buy_note') {
+        const totalLiq = Math.max(0, p.cash) + Math.max(0, p.bank);
+        const cost = Math.min(totalLiq, 180);
+        const fromBank = Math.min(Math.max(0, p.bank), cost);
+        p.bank -= fromBank;
+        p.cash -= cost - fromBank;
+        if (cost >= 180) {
+          p.bank += 430;
+          p.clout += 8;
+          p.heat = clamp(p.heat + 8, 0, 100);
+          body = 'Snapped up the parcel note ahead of the city release and flipped it for $430 bank (+$250 net).';
+          deltas.push({ label: '+$250 net', tone: 'pos' }, { label: '+8 clout', tone: 'gold' }, { label: '+8 heat', tone: 'heat' });
+        } else {
+          p.stress = clamp(p.stress + 6, 0, 100);
+          body = 'Came up short on liquid funds before the option window closed.';
+          deltas.push({ label: '+6 stress', tone: 'neutral' });
+        }
+      } else {
+        p.jobPerformance = clamp((p.jobPerformance ?? 50) + 10, 0, 100);
+        p.karma = clamp(p.karma + 8, 0, 100);
+        p.heat = clamp(p.heat - 6, 0, 100);
+        body = 'Flagged the conflict cleanly and kept your executive name bulletproof.';
+        deltas.push({ label: '+10 perf', tone: 'blue' }, { label: '+8 karma', tone: 'pos' }, { label: '-6 heat', tone: 'pos' });
+      }
+      break;
+    case 'job_general_regular':
+      if (choiceId === 'return_it') {
+        p.karma = clamp(p.karma + 12, 0, 100);
+        p.jobPerformance = clamp((p.jobPerformance ?? 50) + 10, 0, 100);
+        p.cash += 65;
+        body = 'Locked the envelope in the drop safe—the grateful regular pressed $65 into your palm next morning.';
+        deltas.push({ label: '+$65', tone: 'pos' }, { label: '+12 karma', tone: 'pos' }, { label: '+10 perf', tone: 'blue' });
+      } else {
+        p.cash += 220;
+        p.karma = clamp(p.karma - 8, 0, 100);
+        p.heat = clamp(p.heat + 6, 0, 100);
+        body = 'Tucked the $220 envelope under your jacket before locking the front shutter.';
+        deltas.push({ label: '+$220', tone: 'pos' }, { label: '-8 karma', tone: 'neg' }, { label: '+6 heat', tone: 'heat' });
+      }
+      break;
+    case 'job_music_sample':
+      if (!p.skills) p.skills = defaultSkills();
+      if (choiceId === 'clear_fee') {
+        const pay = Math.min(Math.max(0, p.cash) + Math.max(0, p.bank), 160);
+        const fromBank = Math.min(Math.max(0, p.bank), pay);
+        p.bank -= fromBank;
+        p.cash -= pay - fromBank;
+        p.skills.music = clamp((p.skills.music ?? 8) + 5, 0, 100);
+        for (const rel of p.musicReleases ?? []) {
+          if (rel.monthsLeft > 0) rel.buzz = clamp(rel.buzz + 18, 0, 100);
+        }
+        body = `Cleared the master rights cleanly (-$${pay}) and watched DJs spin it twice as heavy.`;
+        deltas.push({ label: `-$${pay}`, tone: 'neg' }, { label: '+18 buzz', tone: 'purple' }, { label: '+5 music', tone: 'purple' });
+      } else if (choiceId === 're_record') {
+        p.skills.music = clamp((p.skills.music ?? 8) + 4, 0, 100);
+        p.stress = clamp(p.stress + 8, 0, 100);
+        body = 'Replaced the sample with live studio synth and kept 100% of your publishing.';
+        deltas.push({ label: '+4 music', tone: 'purple' }, { label: '+8 stress', tone: 'neutral' });
+      } else {
+        p.clout += 10;
+        p.heat = clamp(p.heat + 10, 0, 100);
+        for (const rel of p.musicReleases ?? []) {
+          if (rel.monthsLeft > 0) rel.buzz = clamp(rel.buzz + (rng() < 0.55 ? 20 : -10), 0, 100);
+        }
+        body = 'Dropped a street SoundCloud link laughing off the cease-and-desist.';
+        deltas.push({ label: '+10 clout', tone: 'gold' }, { label: '+10 heat', tone: 'heat' });
+      }
+      break;
+    case 'job_music_festival':
+      if (!p.skills) p.skills = defaultSkills();
+      if (choiceId === 'headline_set') {
+        const mus = p.skills.music ?? 8;
+        const ok = mus + (p.clout ?? 0) * 0.2 + rng() * 30 >= 32;
+        if (ok) {
+          const pay = 340 + mus * 5;
+          p.bank += pay;
+          p.clout += 10;
+          for (const rel of p.musicReleases ?? []) {
+            if (rel.monthsLeft > 0) rel.buzz = clamp(rel.buzz + 16, 0, 100);
+          }
+          body = `Controlled the whole amphitheater for twenty minutes straight (+$${pay} bank, +16 buzz).`;
+          deltas.push({ label: `+$${pay} bank`, tone: 'pos' }, { label: '+10 clout', tone: 'gold' }, { label: '+16 buzz', tone: 'purple' });
+        } else {
+          p.stress = clamp(p.stress + 9, 0, 100);
+          p.skills.music = clamp(mus + 2, 0, 100);
+          body = 'Sound tech botched the monitors mid-verse, though you gained stage reps (+2 music).';
+          deltas.push({ label: '+2 music', tone: 'purple' }, { label: '+9 stress', tone: 'neutral' });
+        }
+      } else {
+        p.stress = clamp(p.stress - 8, 0, 100);
+        body = 'Turned down the rush slot and protected your voice for studio sessions.';
+        deltas.push({ label: '-8 stress', tone: 'pos' });
       }
       break;
     case 'prop_tenant_short':

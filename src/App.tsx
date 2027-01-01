@@ -98,6 +98,8 @@ import {
   INITIATION_LABELS,
   JOBS,
   MALE_HAIR_STYLES,
+  MUSIC_GIG_CATALOG,
+  MUSIC_LABEL_CATALOG,
   MUSIC_RELEASE_CATALOG,
   ORIGINS,
   OUTFIT_COLORS,
@@ -298,15 +300,21 @@ import {
   getSectorSaturation,
   getSectorUnlockInfo,
   isPlayerAtTile,
-  signCityLabelDeal,
   washAtFrontProperty,
 } from './game/presenceAndLeads';
 import { setPlayerFocusSlot } from './game/focusSlots';
 import {
   type InterviewSession,
   answerInterviewQuestion,
+  getJobRegionStatus,
   startJobInterview,
 } from './game/interviews';
+import {
+  getPlayerArtistName,
+  performMusicGig,
+  signMusicLabel,
+  triggerVenueWorkBonus,
+} from './game/careers';
 import { canUseTurnAction, getTurnActionCount, recordTurnAction } from './game/utils';
 import type {
   BrowStyle,
@@ -4114,12 +4122,18 @@ export default function App() {
                 const relCost = relSpec.cost + (studioFeature ? 110 : 0);
                 const canDrop = canUseTurnAction(state, 'music:release', 1);
                 const canCypher = canUseTurnAction(state, 'music:cypher', 1);
+                const canGig = canUseTurnAction(state, 'music:gig', 1) && !state.prison;
+                const musicSkill = state.player.skills?.music ?? 8;
+                const relCount = state.player.musicReleases?.length ?? 0;
+                const inCityHub = getActiveSectorKind(state) === 'city';
+                const alias = getPlayerArtistName(state);
+                const lbl = state.player.musicLabel ?? null;
                 const rivalGangs = state.gangs.filter((g) => g.isActive && g.id !== state.player.gangId);
                 return (
                   <div className="col-span-2 space-y-1.5 border border-[#7c5cbf]/50 bg-[#14111d] p-2">
-                    <div className="flex items-center justify-between text-[10px]">
-                      <span className="font-semibold text-[#d5c6f2]">Studio Release &amp; Booth</span>
-                      <span className="text-[#9896a3] tabular-nums">Music {state.player.skills?.music ?? 8} · Streak {state.player.cypherStreak ?? 0}</span>
+                    <div className="flex flex-wrap items-center justify-between gap-1 text-[10px]">
+                      <span className="font-semibold text-[#d5c6f2]">Studio Release &amp; Booth · {alias}</span>
+                      <span className="text-[#9896a3] tabular-nums">Music {musicSkill} · Streak {state.player.cypherStreak ?? 0}</span>
                     </div>
                     <div className="grid grid-cols-3 border border-[#262632] bg-[#0a0a0c]">
                       {(['single', 'mixtape', 'ep'] as MusicReleaseFormat[]).map((fmt, idx) => (
@@ -4201,37 +4215,79 @@ export default function App() {
                         {canCypher ? 'Cypher' : 'Done'}
                       </button>
                     </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {(['club', 'venue'] as const).map((tier) => {
+                        const gSpec = MUSIC_GIG_CATALOG[tier];
+                        const okGig = canGig && musicSkill >= gSpec.minMusic && relCount >= gSpec.minReleases;
+                        return (
+                          <button
+                            key={tier}
+                            type="button"
+                            disabled={!okGig}
+                            onClick={() => {
+                              const r = performMusicGig(state, tier);
+                              setState(r.state);
+                              setToast(r.msg);
+                              playSfx(r.ok ? 'coin' : 'click', state.settings.muted);
+                            }}
+                            className="h-7 border border-[#7c5cbf]/60 bg-[#1b1529] px-1.5 text-[10px] font-medium text-[#d5c6f2] disabled:opacity-40"
+                          >
+                            {canUseTurnAction(state, 'music:gig', 1)
+                              ? `${gSpec.label} ($${gSpec.cost})`
+                              : 'Gig Played (Done)'}
+                          </button>
+                        );
+                      })}
+                    </div>
                     <button
                       type="button"
                       disabled={
                         !canUseTurnAction(state, 'skill:music', 1) ||
                         !canUseTurnAction(state, 'skill:practice', 2) ||
-                        (state.player.skills?.music ?? 0) >= 100
+                        musicSkill >= 100
                       }
                       onClick={() => handlePracticeSkill('music')}
                       className="h-7 w-full border border-[#4a7ba7] bg-[#141d26] text-[10px] font-medium text-[#6fa2d4] disabled:opacity-40"
                     >
                       {canUseTurnAction(state, 'skill:music', 1) ? 'Train Music ($35)' : 'Train Music (Done)'}
                     </button>
-                    {getActiveSectorKind(state) === 'city' && !state.player.labelDealActive && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const r = signCityLabelDeal(state);
-                          setState(r.state);
-                          setToast(r.msg);
-                          playSfx(r.ok ? 'milestone' : 'click', state.settings.muted);
-                        }}
-                        className="h-7 w-full border border-[#d6a754] bg-[#211a10] text-[10px] font-semibold text-[#d6a754] hover:border-[#ecebe4]"
-                      >
-                        City Unlock: Sign Label Deal (1.45× Royalties)
-                      </button>
-                    )}
-                    {state.player.labelDealActive && (
-                      <div className="border border-[#d6a754]/50 bg-[#18140e] px-2 py-1 text-center text-[10px] text-[#d6a754]">
-                        Label Deal Active (1.45× Royalties)
+                    {lbl ? (
+                      <div className="border border-[#d6a754]/50 bg-[#18140e] px-2 py-1 text-center text-[10px] text-[#d6a754] tabular-nums">
+                        {lbl.labelName} · {lbl.royaltyPct}% split · {lbl.releasesDelivered}/{lbl.releasesRequired} drops · ${lbl.advanceRemaining} unrecouped
                       </div>
-                    )}
+                    ) : (() => {
+                      const nextOffer =
+                        [...MUSIC_LABEL_CATALOG]
+                          .reverse()
+                          .find(
+                            (o) =>
+                              musicSkill >= o.minMusicSkill &&
+                              relCount >= o.minReleases &&
+                              (!o.requiresCityHub || inCityHub)
+                          ) ?? MUSIC_LABEL_CATALOG[0];
+                      const canSignOffer =
+                        musicSkill >= nextOffer.minMusicSkill &&
+                        relCount >= nextOffer.minReleases &&
+                        (!nextOffer.requiresCityHub || inCityHub) &&
+                        !state.prison;
+                      return (
+                        <button
+                          type="button"
+                          disabled={!canSignOffer}
+                          onClick={() => {
+                            const r = signMusicLabel(state, nextOffer.id);
+                            setState(r.state);
+                            setToast(r.msg);
+                            playSfx(r.ok ? 'milestone' : 'click', state.settings.muted);
+                          }}
+                          className="h-7 w-full border border-[#d6a754] bg-[#211a10] text-[10px] font-semibold text-[#d6a754] hover:border-[#ecebe4] disabled:opacity-45"
+                        >
+                          {canSignOffer
+                            ? `Sign ${nextOffer.name} (+$${Math.round(nextOffer.advanceBase + musicSkill * 12 + relCount * 150)} adv)`
+                            : `Label Track: Need Music ${nextOffer.minMusicSkill}+ & ${nextOffer.minReleases} Release`}
+                        </button>
+                      );
+                    })()}
                   </div>
                 );
               })()}
@@ -4343,6 +4399,34 @@ export default function App() {
                   <Dumbbell className="h-3.5 w-3.5 text-[#4fb477]" /> Open Gym &amp; Body Lab
                 </button>
               )}
+
+              {activePoi && state.player.jobId && (() => {
+                const activeJob = JOBS.find((x) => x.id === state.player.jobId);
+                if (!activeJob || activeJob.tileLandmark !== activePoi) return null;
+                const reg = getJobRegionStatus(state, activeJob);
+                const canVenue = canUseTurnAction(state, 'career:venue', 1) && !reg.paused && !state.prison;
+                const stipend = Math.round(90 + activeJob.pay * 0.06);
+                return (
+                  <button
+                    type="button"
+                    disabled={!canVenue}
+                    onClick={() => {
+                      const res = triggerVenueWorkBonus(state, activePoi);
+                      setState(res.state);
+                      setToast(res.msg);
+                      playSfx(res.ok ? 'coin' : 'click', state.settings.muted);
+                    }}
+                    className="col-span-2 flex h-9 items-center justify-between border border-[#4fb477] bg-[#112016] px-2.5 text-[11px] font-semibold text-[#ecebe4] disabled:opacity-40"
+                  >
+                    <span>
+                      {canUseTurnAction(state, 'career:venue', 1)
+                        ? `On-Site Shift: ${activeJob.title}`
+                        : 'On-Site Shift Claimed (Done)'}
+                    </span>
+                    <span className="text-[10px] text-[#4fb477] tabular-nums">+${stipend} +perk</span>
+                  </button>
+                );
+              })()}
 
               {activePoi === 'liquor' && (
                 <button
@@ -5507,6 +5591,8 @@ export default function App() {
                       onQuashWarrant={handleQuashWarrant}
                       onSetHousing={handleSetHousing}
                       onSetFocusSlot={handleSetFocusSlot}
+                      onSetState={setState}
+                      onToast={setToast}
                       onJumpToHome={(_secKey, tileId) => {
                         const t = state.tiles.find((x) => x.id === tileId);
                         if (t) jumpToTile(t.col, t.row);

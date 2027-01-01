@@ -350,6 +350,13 @@ export function hydrateParsedGameStateWithFactory(
       civicEndowment: parsed.player.civicEndowment ?? 0,
       retired: Boolean(parsed.player.retired),
       retirementInfo: parsed.player.retirementInfo ?? null,
+      jobPerformance: parsed.player.jobPerformance ?? 50,
+      jobMovesCount: parsed.player.jobMovesCount ?? 0,
+      artistName: parsed.player.artistName ?? (parsed.player.nickname || parsed.player.name),
+      musicLabel: parsed.player.musicLabel,
+      musicToursCount: parsed.player.musicToursCount ?? 0,
+      boxerStats: parsed.player.boxerStats ? { ...parsed.player.boxerStats } : undefined,
+      chefStats: parsed.player.chefStats ? { ...parsed.player.chefStats } : undefined,
       boats: Array.isArray(parsed.player.boats) ? parsed.player.boats : [],
       activeBoatId: parsed.player.activeBoatId ?? null,
       cargoManifest:

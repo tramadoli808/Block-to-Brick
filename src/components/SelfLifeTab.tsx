@@ -1,6 +1,14 @@
 import React, { useState } from 'react';
 import { BookOpen, Flame, GraduationCap, Landmark, Plus, Receipt, ShieldCheck, Star, X } from 'lucide-react';
-import { EDUCATION_PROGRAMS, SKILL_META } from '../game/data';
+import { playSfx } from '../game/audio';
+import {
+  buyoutMusicLabel,
+  getPlayerArtistName,
+  performMusicGig,
+  setArtistAlias,
+  signMusicLabel,
+} from '../game/careers';
+import { EDUCATION_PROGRAMS, MUSIC_GIG_CATALOG, MUSIC_LABEL_CATALOG, SKILL_META } from '../game/data';
 import {
   FOCUS_HABITS,
   FOCUS_HABIT_MAP,
@@ -22,7 +30,9 @@ import {
   meetsEducation,
   resolveHousingStatus,
 } from '../game/lifeSim';
-import type { EducationLevel, FocusHabitId, GameState, RegionSectorKey, SkillKey } from '../game/types';
+import { getActiveSectorKind } from '../game/presenceAndLeads';
+import { isRegionActive } from '../game/region';
+import type { EducationLevel, FocusHabitId, GameState, MusicGigTier, RegionSectorKey, SkillKey } from '../game/types';
 import { canUseTurnAction, getTurnActionCount } from '../game/utils';
 
 interface SelfLifeTabProps {
@@ -35,6 +45,8 @@ interface SelfLifeTabProps {
   onSetHousing?: (mode: 'street' | 'shelter' | 'car' | 'motel' | 'couch_surf', hostNpcId?: string) => void;
   onSetFocusSlot?: (slotIndex: number, habitId: FocusHabitId | null) => void;
   onJumpToHome?: (sectorKey: RegionSectorKey, tileId: string) => void;
+  onSetState?: React.Dispatch<React.SetStateAction<GameState>>;
+  onToast?: (msg: string) => void;
 }
 
 export const SelfLifeTab: React.FC<SelfLifeTabProps> = ({
@@ -47,8 +59,12 @@ export const SelfLifeTab: React.FC<SelfLifeTabProps> = ({
   onSetHousing,
   onSetFocusSlot,
   onJumpToHome,
+  onSetState,
+  onToast,
 }) => {
   const [editingSlot, setEditingSlot] = useState<number | null>(null);
+  const [editingAlias, setEditingAlias] = useState(false);
+  const [aliasDraft, setAliasDraft] = useState('');
   const p = state.player;
   const focus = ensureFocusState(state);
   const activeCount = focus.slots.filter(Boolean).length;
@@ -640,22 +656,190 @@ export const SelfLifeTab: React.FC<SelfLifeTabProps> = ({
         </section>
       </div>
 
-      {/* Music Catalog, Royalties & Diss Beefs */}
-      <section className="border border-[#262632] bg-[#111115] p-4 space-y-2.5">
+      {/* Music Catalog, Labels, Gigs & Diss Beefs */}
+      <section className="border border-[#262632] bg-[#111115] p-4 space-y-3">
         {(() => {
           const releases = p.musicReleases ?? [];
           const beefs = p.musicBeefs ?? [];
+          const artistAlias = getPlayerArtistName(state);
+          const lbl = p.musicLabel ?? null;
+          const musicSkill = skills.music ?? 8;
+          const regionOn = isRegionActive(state);
+          const inCityHub = getActiveSectorKind(state) === 'city';
+          const canGig = canUseTurnAction(state, 'music:gig', 1) && !state.prison;
+          const promoMult = lbl ? 1 + lbl.promoBoostPct / 100 : p.labelDealActive ? 1.45 : 1;
+          const artistSplit = lbl ? lbl.royaltyPct / 100 : 1;
           const activeEst = releases
             .filter((r) => r.monthsLeft > 0)
-            .reduce((s, r) => s + Math.round(r.monthlyBase * (0.45 + r.buzz / 105) * (r.dissTargetName ? 1.25 : 1)), 0);
+            .reduce(
+              (s, r) =>
+                s +
+                Math.max(
+                  8,
+                  Math.round(
+                    Math.max(12, Math.round(r.monthlyBase * (0.45 + r.buzz / 105) * (r.dissTargetName ? 1.25 : 1) * promoMult)) *
+                      artistSplit
+                  )
+                ),
+              0
+            );
           return (
             <>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-xs font-semibold text-[#ecebe4]">Music Catalog &amp; Diss Beefs</h3>
+                <h3 className="text-xs font-semibold text-[#ecebe4]">Music, Labels &amp; Touring</h3>
                 <span className="text-[11px] text-[#6fa2d4] tabular-nums">
-                  {releases.filter((r) => r.monthsLeft > 0).length} active · est. +${activeEst}/mo · streak {p.cypherStreak ?? 0}
+                  {releases.filter((r) => r.monthsLeft > 0).length} active · est. +${activeEst}/mo · streak {p.cypherStreak ?? 0} · tours {p.musicToursCount ?? 0}
                 </span>
               </div>
+
+              <div className="border border-[#262632] bg-[#0a0a0c] p-2.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <span className="text-[#9896a3]">
+                    Stage Alias: <span className="font-semibold text-[#d5c6f2]">{artistAlias}</span>
+                  </span>
+                  {onSetState && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAliasDraft(artistAlias);
+                        setEditingAlias((v) => !v);
+                      }}
+                      className="border border-[#262632] bg-[#141419] px-2 py-0.5 text-[10px] font-medium text-[#d5c6f2] hover:border-[#7c5cbf] whitespace-nowrap"
+                    >
+                      {editingAlias ? 'Cancel' : 'Edit Alias'}
+                    </button>
+                  )}
+                </div>
+
+                {editingAlias && onSetState && (
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      maxLength={28}
+                      value={aliasDraft}
+                      onChange={(e) => setAliasDraft(e.target.value)}
+                      placeholder="Stage / artist name"
+                      className="h-7 min-w-0 flex-1 border border-[#262632] bg-[#111115] px-2 text-[11px] text-[#ecebe4] focus:border-[#7c5cbf] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const res = setArtistAlias(state, aliasDraft);
+                        onSetState(res.state);
+                        onToast?.(res.msg);
+                        if (res.ok) setEditingAlias(false);
+                        playSfx(res.ok ? 'milestone' : 'click', state.settings.muted);
+                      }}
+                      className="h-7 border border-[#7c5cbf] bg-[#231b35] px-2.5 text-[10px] font-semibold text-[#ecebe4] whitespace-nowrap"
+                    >
+                      Save Alias
+                    </button>
+                  </div>
+                )}
+
+                {lbl ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#262632] pt-2 text-[10px]">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="font-semibold text-[#d6a754]">{lbl.labelName} (Tier {lbl.tier})</div>
+                      <div className="text-[#9896a3] tabular-nums">
+                        {lbl.royaltyPct}% split · +{lbl.promoBoostPct}% promo · ${lbl.advanceRemaining} unrecouped · {lbl.releasesDelivered}/{lbl.releasesRequired} drops · {Math.max(0, lbl.expiryTurn - state.turn)}m left
+                      </div>
+                    </div>
+                    {onSetState && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const res = buyoutMusicLabel(state);
+                          onSetState(res.state);
+                          onToast?.(res.msg);
+                          playSfx(res.ok ? 'coin' : 'click', state.settings.muted);
+                        }}
+                        className="border border-[#b23a3a]/70 bg-[#221213] px-2 py-1 text-[10px] font-semibold text-[#e08282] hover:border-[#d96363] tabular-nums whitespace-nowrap"
+                      >
+                        Buy Out (${Math.max(150, lbl.advanceRemaining + 180)})
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="border-t border-[#262632] pt-2 space-y-1.5">
+                    <div className="flex items-center justify-between text-[10px]">
+                      <span className="font-semibold text-[#4fb477]">100% Independent (Keeps All Royalties)</span>
+                      <span className="text-[#9896a3] tabular-nums">Music {musicSkill} · {releases.length} release{releases.length === 1 ? '' : 's'}</span>
+                    </div>
+                    {onSetState && (
+                      <div className="grid grid-cols-1 gap-1.5 md:grid-cols-3">
+                        {MUSIC_LABEL_CATALOG.map((offer) => {
+                          const estAdv = Math.round(offer.advanceBase + musicSkill * 12 + releases.length * 150);
+                          const eligible =
+                            musicSkill >= offer.minMusicSkill &&
+                            releases.length >= offer.minReleases &&
+                            (!offer.requiresCityHub || inCityHub) &&
+                            !state.prison;
+                          return (
+                            <button
+                              key={offer.id}
+                              type="button"
+                              disabled={!eligible}
+                              onClick={() => {
+                                const res = signMusicLabel(state, offer.id);
+                                onSetState(res.state);
+                                onToast?.(res.msg);
+                                playSfx(res.ok ? 'milestone' : 'click', state.settings.muted);
+                              }}
+                              className="flex flex-col items-start justify-between border border-[#262632] bg-[#111115] px-2 py-1.5 text-left hover:border-[#d6a754] disabled:opacity-45"
+                            >
+                              <span className="text-[10px] font-semibold text-[#d6a754]">{offer.name}</span>
+                              <span className="text-[10px] text-[#ecebe4] tabular-nums">+${estAdv} adv · {offer.royaltyPct}% split · {offer.releasesRequired} drops</span>
+                              <span className="text-[9px] text-[#9896a3]">
+                                Req: Music {offer.minMusicSkill}+ · {offer.minReleases} rel{offer.requiresCityHub ? ' · City Hub' : ''}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {onSetState && (
+                  <div className="border-t border-[#262632] pt-2 space-y-1.5">
+                    <div className="flex items-center justify-between text-[10px]">
+                      <span className="font-semibold text-[#d5c6f2]">Live Gigs &amp; Tours (1/mo)</span>
+                      <span className="text-[#9896a3]">Spikes clout, cash &amp; active catalog buzz</span>
+                    </div>
+                    <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+                      {(['club', 'venue', 'tour'] as MusicGigTier[]).map((tier) => {
+                        const spec = MUSIC_GIG_CATALOG[tier];
+                        const needsRegion = spec.requiresMultiCity && !regionOn;
+                        const meetsReq = musicSkill >= spec.minMusic && releases.length >= spec.minReleases && !needsRegion;
+                        return (
+                          <button
+                            key={tier}
+                            type="button"
+                            disabled={!canGig || !meetsReq}
+                            onClick={() => {
+                              const res = performMusicGig(state, tier);
+                              onSetState(res.state);
+                              onToast?.(res.msg);
+                              playSfx(res.ok ? 'coin' : 'click', state.settings.muted);
+                            }}
+                            className="flex flex-col items-start border border-[#7c5cbf]/50 bg-[#15111f] px-2 py-1.5 text-left hover:border-[#7c5cbf] disabled:opacity-45"
+                          >
+                            <span className="text-[10px] font-semibold text-[#ecebe4]">
+                              {canUseTurnAction(state, 'music:gig', 1) ? spec.label : `${spec.label} (Done)`}
+                            </span>
+                            <span className="text-[10px] text-[#4fb477] tabular-nums">Cost ${spec.cost} · +${spec.basePayout}+ · +{spec.buzzGain} buzz</span>
+                            <span className="text-[9px] text-[#9896a3]">
+                              {needsRegion ? 'Needs Multi-City Regions' : `Music ${spec.minMusic}+ · ${spec.minReleases} rel`}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+
               {releases.length === 0 && beefs.length === 0 ? (
                 <p className="text-[11px] text-[#9896a3]">
                   Visit Midnight Sound Studio to cut named singles, mixtapes, or EPs for monthly royalties, or run free cyphers at Parks &amp; Courts.
@@ -670,7 +854,9 @@ export const SelfLifeTab: React.FC<SelfLifeTabProps> = ({
                           {rel.featuredName ? <span className="font-normal text-[#9896a3]"> ft. {rel.featuredName}</span> : null}
                         </div>
                         <div className="text-[10px] text-[#9896a3] tabular-nums">
+                          {rel.artistName ? `${rel.artistName} · ` : ''}
                           {rel.format.toUpperCase()} · Qual {rel.quality}/100 · Buzz {rel.buzz}%
+                          {rel.labelName ? ` · ${rel.labelName}` : ' · Indie'}
                           {rel.dissTargetName ? ` · Diss: ${rel.dissTargetName}` : ''}
                         </div>
                       </div>

@@ -34,6 +34,7 @@ import {
   type LifeActivityId,
 } from '../game/engine';
 import {
+  getInterviewFamily,
   getJobCooldownMonths,
   getJobRegionStatus,
   getJobTenureBonus,
@@ -41,6 +42,14 @@ import {
   getJobWorkMode,
   quitCurrentJob,
 } from '../game/interviews';
+import {
+  executeCareerMove,
+  getBeltRankLabel,
+  getCareerPerformanceBonus,
+  getJobFamilyMoves,
+  setChefSignatureDish,
+  workOvertimeAction,
+} from '../game/careers';
 import { checkJobEligibility } from '../game/lifeSim';
 import { getActiveSectorKey } from '../game/region';
 import { evaluateVictoryPaths } from '../game/empire';
@@ -111,6 +120,8 @@ export const SelfProfileTab: React.FC<SelfProfileTabProps> = React.memo(({
   onRetire,
 }) => {
   const [jobFilter, setJobFilter] = useState<'all' | 'eligible' | 'locked'>('all');
+  const [editingDish, setEditingDish] = useState(false);
+  const [dishDraft, setDishDraft] = useState('');
 
   const b = state.player.body ?? defaultBodyState();
   const injs = state.player.injuries ?? [];
@@ -623,6 +634,154 @@ export const SelfProfileTab: React.FC<SelfProfileTabProps> = React.memo(({
             })()}
           </div>
 
+          {state.player.jobId && (() => {
+            const activeJob = JOBS.find((x) => x.id === state.player.jobId);
+            if (!activeJob) return null;
+            const fam = getInterviewFamily(activeJob);
+            const moves = getJobFamilyMoves(activeJob);
+            const perf = state.player.jobPerformance ?? 50;
+            const perfInfo = getCareerPerformanceBonus(perf);
+            const tenureM = state.player.jobTenureMonths ?? 0;
+            const nextRaise = tenureM < 3 ? '3m (+15%)' : tenureM < 6 ? '6m (+28%)' : tenureM < 12 ? '12m (+45%)' : 'Max Tier (+45%)';
+            const regStatus = getJobRegionStatus(state, activeJob);
+            const canMove = canUseTurnAction(state, 'career:move', 1) && !regStatus.paused && !state.prison;
+            const canOvertime = canUseTurnAction(state, 'career:overtime', 1) && !regStatus.paused && !state.prison && state.player.stress < 92;
+            const otPay = Math.round(activeJob.pay * 0.24);
+            const bs = state.player.boxerStats;
+            const cs = state.player.chefStats;
+            return (
+              <div className="border border-[#262632] bg-[#0a0a0c] p-2.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                  <span className="font-semibold text-[#ecebe4]">{activeJob.title}</span>
+                  <span className="text-[#9896a3] tabular-nums">
+                    Perf <span className={perf >= 65 ? 'text-[#4fb477]' : perf < 40 ? 'text-[#d96363]' : 'text-[#ecebe4]'}>{perf}/100</span> ({perfInfo.label}) · Next raise: {nextRaise}
+                  </span>
+                </div>
+
+                {activeJob.id === 'boxer' && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border border-[#2e313d] bg-[#141419] px-2 py-1.5 text-[10px] tabular-nums">
+                    <span className="font-semibold text-[#d6a754]">
+                      Pro Card: {bs?.wins ?? 0}-{bs?.losses ?? 0} ({bs?.kos ?? 0} KO)
+                    </span>
+                    <span className="text-[#9896a3]">
+                      {getBeltRankLabel(bs?.beltRank)} · {bs?.campReady ? <span className="text-[#4fb477]">Camp Ready</span> : 'No Camp Buff'}
+                    </span>
+                  </div>
+                )}
+
+                {fam === 'kitchen' && (
+                  <div className="border border-[#2e313d] bg-[#141419] px-2 py-1.5 space-y-1.5 text-[10px]">
+                    <div className="flex flex-wrap items-center justify-between gap-2 tabular-nums">
+                      <span className="font-semibold text-[#d6a754]">
+                        {'★'.repeat(cs?.kitchenStars ?? 0)}{'☆'.repeat(3 - (cs?.kitchenStars ?? 0))} ({cs?.kitchenStars ?? 0}/3 Stars)
+                      </span>
+                      <span className="text-[#9896a3]">
+                        Services {cs?.servicesRun ?? 0} · Catering {cs?.cateringCount ?? 0}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span className="text-[#d8d4c8] truncate">
+                        Signature: <span className="font-medium text-[#ecebe4]">{cs?.signatureDish ?? 'House Special'}</span>
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const res = setChefSignatureDish(state);
+                            onSetState(res.state);
+                            onToast(res.msg);
+                            playSfx('click', state.settings.muted);
+                          }}
+                          className="border border-[#262632] bg-[#0a0a0c] px-1.5 py-0.5 text-[10px] text-[#9896a3] hover:text-[#ecebe4] whitespace-nowrap"
+                        >
+                          Cycle Dish
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDishDraft(cs?.signatureDish ?? '');
+                            setEditingDish((v) => !v);
+                          }}
+                          className="border border-[#262632] bg-[#0a0a0c] px-1.5 py-0.5 text-[10px] text-[#d6a754] hover:border-[#d6a754] whitespace-nowrap"
+                        >
+                          {editingDish ? 'Cancel' : 'Rename'}
+                        </button>
+                      </div>
+                    </div>
+                    {editingDish && (
+                      <div className="flex items-center gap-1">
+                        <input
+                          type="text"
+                          maxLength={32}
+                          value={dishDraft}
+                          onChange={(e) => setDishDraft(e.target.value)}
+                          placeholder="Custom signature plate"
+                          className="h-7 min-w-0 flex-1 border border-[#262632] bg-[#0a0a0c] px-2 text-[10px] text-[#ecebe4] focus:border-[#d6a754] focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const res = setChefSignatureDish(state, dishDraft);
+                            onSetState(res.state);
+                            onToast(res.msg);
+                            setEditingDish(false);
+                            playSfx('click', state.settings.muted);
+                          }}
+                          className="h-7 border border-[#4fb477] bg-[#132018] px-2 text-[10px] font-semibold text-[#ecebe4] whitespace-nowrap"
+                        >
+                          Save
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                  {moves.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      disabled={!canMove}
+                      onClick={() => {
+                        const res = executeCareerMove(state, m.id);
+                        onSetState(res.state);
+                        onToast(res.msg);
+                        playSfx(res.ok ? 'coin' : 'click', state.settings.muted);
+                      }}
+                      className="flex flex-col items-start justify-between border border-[#4fb477]/60 bg-[#121e17] px-2.5 py-1.5 text-left transition-colors hover:border-[#4fb477] disabled:opacity-40"
+                    >
+                      <span className="text-[11px] font-semibold text-[#ecebe4]">
+                        {canUseTurnAction(state, 'career:move', 1) ? m.label : `${m.label} (Done)`}
+                      </span>
+                      <span className="text-[10px] text-[#9896a3]">{m.detail}</span>
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={!canOvertime}
+                  onClick={() => {
+                    const res = workOvertimeAction(state);
+                    onSetState(res.state);
+                    onToast(res.msg);
+                    playSfx(res.ok ? 'coin' : 'click', state.settings.muted);
+                  }}
+                  className="flex h-8 w-full items-center justify-between border border-[#c8963e]/60 bg-[#1d170f] px-2.5 text-[10px] text-[#e6be72] hover:border-[#d6a754] disabled:opacity-40"
+                >
+                  <span className="font-semibold">
+                    {canUseTurnAction(state, 'career:overtime', 1)
+                      ? state.player.stress >= 92
+                        ? 'Overtime Blocked (Stress 92+)'
+                        : 'Work Overtime Shift'
+                      : 'Overtime Logged This Month'}
+                  </span>
+                  <span className="tabular-nums whitespace-nowrap">+${otPay} bank · +10 perf · +13 stress</span>
+                </button>
+              </div>
+            );
+          })()}
+
           <div className="grid grid-cols-3 gap-1">
             {(['all', 'eligible', 'locked'] as const).map((f) => (
               <button
@@ -676,6 +835,7 @@ export const SelfProfileTab: React.FC<SelfProfileTabProps> = React.memo(({
                           ...prev.player,
                           jobId: j.id,
                           jobTenureMonths: 0,
+                          jobPerformance: 50,
                           jobSectorKey: getActiveSectorKey(prev),
                           jobAwayMonths: 0,
                         },

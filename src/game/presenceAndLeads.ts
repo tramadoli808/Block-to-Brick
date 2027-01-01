@@ -283,7 +283,9 @@ export function signCityLabelDeal(
   prev: GameState
 ): { state: GameState; ok: boolean; msg: string } {
   if (prev.prison) return { state: prev, ok: false, msg: 'Cannot sign label deals from County.' };
-  if (prev.player.labelDealActive) return { state: prev, ok: false, msg: 'Distribution deal already active.' };
+  if (prev.player.labelDealActive || prev.player.musicLabel) {
+    return { state: prev, ok: false, msg: 'Distribution deal already active.' };
+  }
   if (getActiveSectorKind(prev) !== 'city') {
     return { state: prev, ok: false, msg: 'Major Label Deals are only available in full City hubs.' };
   }
@@ -296,6 +298,19 @@ export function signCityLabelDeal(
   const advance = Math.round(350 + musicSkill * 8 + releases * 140);
   next.player.labelDealActive = true;
   next.player.labelDealAdvanceTurn = next.turn;
+  next.player.musicLabel = {
+    labelId: 'metro_major',
+    labelName: 'Metro Gold Label Group',
+    tier: 3,
+    advanceTotal: advance,
+    advanceRemaining: 0,
+    royaltyPct: 90,
+    promoBoostPct: 60,
+    releasesRequired: 3,
+    releasesDelivered: 0,
+    signedTurn: next.turn,
+    expiryTurn: next.turn + 20,
+  };
   next.player.bank += advance;
   next.player.peakCash = Math.max(next.player.peakCash, next.player.cash + next.player.bank);
   next.player.clout += 18;
