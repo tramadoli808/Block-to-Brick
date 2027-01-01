@@ -407,6 +407,7 @@ export type CrimeType =
   | 'robbery'
   | 'gta'
   | 'drugs'
+  | 'weapons'
   | 'burglary'
   | 'fraud'
   | 'assault'
@@ -917,6 +918,7 @@ export interface PendingAmbush {
   remainingPath: Array<{ col: number; row: number }>;
   prevCol: number;
   prevRow: number;
+  source?: 'transit' | 'nemesis' | 'gangs';
 }
 
 export interface MemorialRecord {

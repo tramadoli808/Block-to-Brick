@@ -422,9 +422,9 @@ export function bodyActionState(
       return { state: prev, ok: false, msg: 'Already stocked creatine this month.' };
     }
     const creatineCost = getMealActionCost(35);
-    if (p.cash + p.bank < creatineCost) return { state: prev, ok: false, msg: `Need $${creatineCost}.` };
+    if (Math.max(0, p.cash) + Math.max(0, p.bank) < creatineCost) return { state: prev, ok: false, msg: `Need $${creatineCost}.` };
     recordTurnAction(next, 'body:creatine');
-    const fromCash = Math.min(p.cash, creatineCost);
+    const fromCash = Math.max(0, Math.min(Math.max(0, p.cash), creatineCost));
     p.cash -= fromCash;
     p.bank -= creatineCost - fromCash;
     p.body.creatineTurns = 4;
@@ -459,9 +459,9 @@ export function bodyActionState(
     }
     const active = p.injuries.filter((i) => i.monthsLeft > 0);
     if (active.length === 0) return { state: prev, ok: false, msg: 'No active injuries.' };
-    if (p.cash + p.bank < 85) return { state: prev, ok: false, msg: 'Need $85 for Mercy Clinic rehab.' };
+    if (Math.max(0, p.cash) + Math.max(0, p.bank) < 85) return { state: prev, ok: false, msg: 'Need $85 for Mercy Clinic rehab.' };
     recordTurnAction(next, 'body:rehab');
-    const fromCash = Math.min(p.cash, 85);
+    const fromCash = Math.max(0, Math.min(Math.max(0, p.cash), 85));
     p.cash -= fromCash;
     p.bank -= 85 - fromCash;
     for (const inj of active) {
@@ -477,9 +477,9 @@ export function bodyActionState(
   }
   const worst = p.injuries.find((i) => i.monthsLeft > 0);
   if (!worst) return { state: prev, ok: false, msg: 'No active injuries.' };
-  if (p.cash + p.bank < 140) return { state: prev, ok: false, msg: 'Need $140 for Physical Therapy.' };
+  if (Math.max(0, p.cash) + Math.max(0, p.bank) < 140) return { state: prev, ok: false, msg: 'Need $140 for Physical Therapy.' };
   recordTurnAction(next, 'body:rehab');
-  const fromCash = Math.min(p.cash, 140);
+  const fromCash = Math.max(0, Math.min(Math.max(0, p.cash), 140));
   p.cash -= fromCash;
   p.bank -= 140 - fromCash;
   worst.rehabbed = true;
@@ -536,7 +536,7 @@ export function buyAndTakeSteroids(
     return { state: prev, ok: false, msg: 'No vials available inside County lockdown.' };
   }
   const spec = STEROID_SOURCE_SPEC[source];
-  const funds = source === 'locker' ? prev.player.cash : prev.player.cash + prev.player.bank;
+  const funds = source === 'locker' ? prev.player.cash : Math.max(0, prev.player.cash) + Math.max(0, prev.player.bank);
   if (funds < spec.cost) {
     return {
       state: prev,
@@ -557,7 +557,7 @@ export function buyAndTakeSteroids(
   if (source === 'locker') {
     p.cash -= spec.cost;
   } else {
-    const fromCash = Math.min(p.cash, spec.cost);
+    const fromCash = Math.max(0, Math.min(Math.max(0, p.cash), spec.cost));
     p.cash -= fromCash;
     p.bank -= spec.cost - fromCash;
   }
@@ -603,15 +603,16 @@ export function buyAndTakeSteroids(
 
     // Emergency room scare: heavy bill + HP crash + resets boost
     const erBill = 220;
-    const paid = Math.min(p.cash, erBill);
+    const paid = Math.max(0, Math.min(Math.max(0, p.cash), erBill));
     p.cash -= paid;
     const rem = erBill - paid;
     if (rem > 0) {
-      if (p.bank >= rem) {
+      const availBank = Math.max(0, p.bank);
+      if (availBank >= rem) {
         p.bank -= rem;
       } else {
-        const left = rem - p.bank;
-        p.bank = 0;
+        const left = rem - availBank;
+        p.bank = Math.min(0, p.bank);
         p.loanDebt = (p.loanDebt ?? 0) + left;
       }
     }

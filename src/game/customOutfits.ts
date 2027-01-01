@@ -172,7 +172,11 @@ export function saveCustomOutfit(def: CustomOutfitDef): CustomOutfitDef[] {
   const existing = loadCustomOutfits().filter((d) => d.id !== def.id);
   const next = [def, ...existing].slice(0, 48);
   if (typeof localStorage !== 'undefined') {
-    localStorage.setItem(CUSTOM_OUTFITS_STORAGE_KEY, JSON.stringify(next));
+    try {
+      localStorage.setItem(CUSTOM_OUTFITS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      return loadCustomOutfits();
+    }
   }
   return next;
 }
@@ -180,7 +184,11 @@ export function saveCustomOutfit(def: CustomOutfitDef): CustomOutfitDef[] {
 export function deleteCustomOutfit(id: string): CustomOutfitDef[] {
   const next = loadCustomOutfits().filter((d) => d.id !== id);
   if (typeof localStorage !== 'undefined') {
-    localStorage.setItem(CUSTOM_OUTFITS_STORAGE_KEY, JSON.stringify(next));
+    try {
+      localStorage.setItem(CUSTOM_OUTFITS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      return loadCustomOutfits();
+    }
   }
   return next;
 }

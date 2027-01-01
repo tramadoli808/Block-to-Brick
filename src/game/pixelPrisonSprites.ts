@@ -378,7 +378,17 @@ export function getPrisonGroundSprite(
   if (cached) return cached;
 
   const canvas = makeCanvas(PRISON_TILE_W, PRISON_TILE_H);
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return {
+      canvas,
+      emissiveCanvas: null,
+      w: PRISON_TILE_W,
+      h: PRISON_TILE_H,
+      anchorX: PRISON_HALF_W,
+      anchorY: 0,
+    };
+  }
   const img = ctx.createImageData(PRISON_TILE_W, PRISON_TILE_H);
   const data = img.data;
   const v = (tile.col * 7 + tile.row * 13 + seed) & 7;
@@ -481,14 +491,24 @@ export function getPrisonWingSprite(
   const baseTopY = extraTop + h;
 
   const canvas = makeCanvas(PRISON_TILE_W, canvasH);
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return {
+      canvas,
+      emissiveCanvas: null,
+      w: PRISON_TILE_W,
+      h: canvasH,
+      anchorX: PRISON_HALF_W,
+      anchorY: baseTopY,
+    };
+  }
   const img = ctx.createImageData(PRISON_TILE_W, canvasH);
   const data = img.data;
 
   const emCanvas = makeCanvas(PRISON_TILE_W, canvasH);
-  const emCtx = emCanvas.getContext('2d')!;
-  const emImg = emCtx.createImageData(PRISON_TILE_W, canvasH);
-  const emData = emImg.data;
+  const emCtx = emCanvas.getContext('2d');
+  const emImg = emCtx ? emCtx.createImageData(PRISON_TILE_W, canvasH) : null;
+  const emData = emImg ? emImg.data : new Uint8ClampedArray(PRISON_TILE_W * canvasH * 4);
   let hasEmissive = false;
 
   const litBase = tintPaletteForZone(buildDirectionalPalette(RAW_MATERIAL_PALETTES[material]), tile);
@@ -763,11 +783,11 @@ export function getPrisonWingSprite(
   }
 
   ctx.putImageData(img, 0, 0);
-  if (hasEmissive) emCtx.putImageData(emImg, 0, 0);
+  if (hasEmissive && emCtx && emImg) emCtx.putImageData(emImg, 0, 0);
 
   const result: PrisonBakedSprite = {
     canvas,
-    emissiveCanvas: hasEmissive ? emCanvas : null,
+    emissiveCanvas: hasEmissive && emCtx ? emCanvas : null,
     w: PRISON_TILE_W,
     h: canvasH,
     anchorX: PRISON_HALF_W,
@@ -798,14 +818,24 @@ export function getPrisonWallSprite(
   const cy = baseTopY + PRISON_HALF_H; // ground diamond center
 
   const canvas = makeCanvas(PRISON_TILE_W, canvasH);
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return {
+      canvas,
+      emissiveCanvas: null,
+      w: PRISON_TILE_W,
+      h: canvasH,
+      anchorX: PRISON_HALF_W,
+      anchorY: baseTopY,
+    };
+  }
   const img = ctx.createImageData(PRISON_TILE_W, canvasH);
   const data = img.data;
 
   const emCanvas = makeCanvas(PRISON_TILE_W, canvasH);
-  const emCtx = emCanvas.getContext('2d')!;
-  const emImg = emCtx.createImageData(PRISON_TILE_W, canvasH);
-  const emData = emImg.data;
+  const emCtx = emCanvas.getContext('2d');
+  const emImg = emCtx ? emCtx.createImageData(PRISON_TILE_W, canvasH) : null;
+  const emData = emImg ? emImg.data : new Uint8ClampedArray(PRISON_TILE_W * canvasH * 4);
   let hasEmissive = false;
 
   const pal = buildDirectionalPalette(RAW_MATERIAL_PALETTES[material]);
@@ -1099,11 +1129,11 @@ export function getPrisonWallSprite(
   }
 
   ctx.putImageData(img, 0, 0);
-  if (hasEmissive) emCtx.putImageData(emImg, 0, 0);
+  if (hasEmissive && emCtx && emImg) emCtx.putImageData(emImg, 0, 0);
 
   const result: PrisonBakedSprite = {
     canvas,
-    emissiveCanvas: hasEmissive ? emCanvas : null,
+    emissiveCanvas: hasEmissive && emCtx ? emCanvas : null,
     w: PRISON_TILE_W,
     h: canvasH,
     anchorX: PRISON_HALF_W,
@@ -1128,14 +1158,24 @@ export function getPrisonTowerSprite(
   const baseBotY = baseTopY + PRISON_TILE_H - 1;
 
   const canvas = makeCanvas(PRISON_TILE_W, canvasH);
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return {
+      canvas,
+      emissiveCanvas: null,
+      w: PRISON_TILE_W,
+      h: canvasH,
+      anchorX: PRISON_HALF_W,
+      anchorY: baseTopY,
+    };
+  }
   const img = ctx.createImageData(PRISON_TILE_W, canvasH);
   const data = img.data;
 
   const emCanvas = makeCanvas(PRISON_TILE_W, canvasH);
-  const emCtx = emCanvas.getContext('2d')!;
-  const emImg = emCtx.createImageData(PRISON_TILE_W, canvasH);
-  const emData = emImg.data;
+  const emCtx = emCanvas.getContext('2d');
+  const emImg = emCtx ? emCtx.createImageData(PRISON_TILE_W, canvasH) : null;
+  const emData = emImg ? emImg.data : new Uint8ClampedArray(PRISON_TILE_W * canvasH * 4);
   const pal = buildDirectionalPalette(RAW_MATERIAL_PALETTES[material]);
 
   // 1) Heavy concrete bunker plinth with AO & recessed steel door
@@ -1241,11 +1281,11 @@ export function getPrisonTowerSprite(
   fillRectPx(emData, PRISON_TILE_W, canvasH, cx - 1, cabTopCenterY - 15, 3, 2, '#ff4a4a', 250);
 
   ctx.putImageData(img, 0, 0);
-  emCtx.putImageData(emImg, 0, 0);
+  if (emCtx && emImg) emCtx.putImageData(emImg, 0, 0);
 
   const result: PrisonBakedSprite = {
     canvas,
-    emissiveCanvas: emCanvas,
+    emissiveCanvas: emCtx ? emCanvas : null,
     w: PRISON_TILE_W,
     h: canvasH,
     anchorX: PRISON_HALF_W,
@@ -1376,14 +1416,24 @@ export function getPrisonPropSprite(
   const ay = h - 10;
 
   const canvas = makeCanvas(w, h);
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return {
+      canvas,
+      emissiveCanvas: null,
+      w,
+      h,
+      anchorX: ax,
+      anchorY: ay,
+    };
+  }
   const img = ctx.createImageData(w, h);
   const data = img.data;
 
   const emCanvas = makeCanvas(w, h);
-  const emCtx = emCanvas.getContext('2d')!;
-  const emImg = emCtx.createImageData(w, h);
-  const emData = emImg.data;
+  const emCtx = emCanvas.getContext('2d');
+  const emImg = emCtx ? emCtx.createImageData(w, h) : null;
+  const emData = emImg ? emImg.data : new Uint8ClampedArray(w * h * 4);
   let hasEmissive = false;
   let lightOffset: { x: number; y: number } | undefined;
 
@@ -1548,11 +1598,11 @@ export function getPrisonPropSprite(
   }
 
   ctx.putImageData(img, 0, 0);
-  if (hasEmissive) emCtx.putImageData(emImg, 0, 0);
+  if (hasEmissive && emCtx && emImg) emCtx.putImageData(emImg, 0, 0);
 
   const result: PrisonBakedSprite = {
     canvas,
-    emissiveCanvas: hasEmissive ? emCanvas : null,
+    emissiveCanvas: hasEmissive && emCtx ? emCanvas : null,
     w,
     h,
     anchorX: ax,

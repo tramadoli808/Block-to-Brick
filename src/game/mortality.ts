@@ -2,7 +2,7 @@ import { createInjury } from './bodyAndEncounters';
 import { reclaimOrDropNpcWeapons } from './economy';
 import { eliminateGangLeader, getPairTreaty, recordPoliticsEvent } from './gangPolitics';
 import { applyBereavementShock } from './npcStats';
-import { getActiveSectorKey } from './region';
+import { getActiveSectorKey, isNpcInActiveSector, isRegionActive } from './region';
 import type { FeedEntry, GameState, Gang, MilestoneBanner, Npc, Tile } from './types';
 import { clamp, pick, uid } from './utils';
 
@@ -59,11 +59,13 @@ export function killNpc(
     p.stress = clamp(p.stress + 10, 0, 100);
   }
 
-  const refTile =
-    opts.tile ??
-    state.tiles.find((t) => t.id === npc.tileId) ??
-    state.tiles.find((t) => !t.isRoad && !t.isWater && gang && t.gangId === gang.id) ??
-    state.tiles.find((t) => t.id === p.homeTileId);
+  const npcInCurrentSector = isNpcInActiveSector(state, npc);
+  const refTile = npcInCurrentSector
+    ? (opts.tile ??
+        state.tiles.find((t) => t.id === npc.tileId) ??
+        state.tiles.find((t) => !t.isRoad && !t.isWater && gang && t.gangId === gang.id) ??
+        state.tiles.find((t) => t.id === p.homeTileId))
+    : undefined;
 
   if (opts.paintMemorial && refTile) {
     state.memorials.push({
@@ -72,7 +74,7 @@ export function killNpc(
       tileId: refTile.id,
       col: refTile.col,
       row: refTile.row,
-      sectorKey: npc.sectorKey ?? getActiveSectorKey(state),
+      sectorKey: isRegionActive(state) ? (npc.sectorKey ?? getActiveSectorKey(state)) : undefined,
       yearDied: state.timeline_year,
       cause: opts.cause,
       rank: npc.role,
@@ -82,7 +84,7 @@ export function killNpc(
     });
   }
 
-  const location = opts.location ?? refTile?.label ?? state.city.name;
+  const location = opts.location ?? refTile?.label ?? (npcInCurrentSector ? state.city.name : 'Another City');
   addFeed({
     category: opts.category ?? (isLovedOne ? 'milestone' : 'conflict'),
     location,
@@ -206,7 +208,7 @@ export function tickNpcMortality(
     const [gA, gB] = pick(bloodPairs, rng);
     const [attacker, victimGang] = rng() < 0.5 ? [gA, gB] : [gB, gA];
     const targetPool = state.npcs.filter(
-      (n) => n.alive && !n.inPrison && n.gangId === victimGang.id && n.age >= 15
+      (n) => n.alive && !n.inPrison && isNpcInActiveSector(state, n) && n.gangId === victimGang.id && n.age >= 15
     );
     if (targetPool.length > 0) {
       // Slight bias toward active street soldiers/captains, still possible to hit a Boss
@@ -264,13 +266,13 @@ export function tickNpcMortality(
   // 4. Personal blood-grudge NPC-on-NPC retaliation (only targets actual hostile rival gangs)
   if (state.city.heatLevel >= 32 && rng() < 0.05) {
     const revengers = state.npcs.filter(
-      (n) => n.alive && !n.inPrison && n.grudge === 'blood' && n.age >= 16 && n.gangId
+      (n) => n.alive && !n.inPrison && isNpcInActiveSector(state, n) && n.grudge === 'blood' && n.age >= 16 && n.gangId
     );
     if (revengers.length > 0) {
       const killer = pick(revengers, rng);
       const killerGang = state.gangs.find((g) => g.id === killer.gangId);
       const prey = state.npcs.filter((n) => {
-        if (!n.alive || n.inPrison || n.id === killer.id || n.age < 16 || !n.gangId || n.gangId === killer.gangId) {
+        if (!n.alive || n.inPrison || !isNpcInActiveSector(state, n) || n.id === killer.id || n.age < 16 || !n.gangId || n.gangId === killer.gangId) {
           return false;
         }
         if (!killerGang) return false;
@@ -306,7 +308,7 @@ export function tickNpcMortality(
   // 5. Stray bullet / wrong-place-wrong-time during active blood wars
   if (bloodPairs.length > 0 && rng() < 0.018) {
     const bystanders = state.npcs.filter(
-      (n) => n.alive && !n.inPrison && n.age >= 15 && !n.cutOff
+      (n) => n.alive && !n.inPrison && isNpcInActiveSector(state, n) && n.age >= 15 && !n.cutOff
     );
     if (bystanders.length > 0) {
       const victim = pick(bystanders, rng);
@@ -330,7 +332,7 @@ export function tickNpcMortality(
 
   // 6. Fatal car wreck / hit-and-run accident (16+ free NPCs)
   if (rng() < 0.009) {
-    const drivers = state.npcs.filter((n) => n.alive && !n.inPrison && n.age >= 16);
+    const drivers = state.npcs.filter((n) => n.alive && !n.inPrison && isNpcInActiveSector(state, n) && n.age >= 16);
     if (drivers.length > 0) {
       const victim = pick(drivers, rng);
       const accident = pick(
@@ -361,6 +363,7 @@ export function tickNpcMortality(
       (n) =>
         n.alive &&
         !n.inPrison &&
+        isNpcInActiveSector(state, n) &&
         n.age >= 18 &&
         !n.isChild &&
         (n.group === 'rival' || n.group === 'crew' || n.group === 'homie' || Boolean(n.gangId))

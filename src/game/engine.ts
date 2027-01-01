@@ -183,8 +183,13 @@ import {
   sameTimelineNewRunWithFactories,
 } from './legacy';
 import {
+  clearSaveOverwriteBlock,
+  consumeSaveRecoveryNotice,
+  hydrateParsedGameStateWithFactory,
+  isSaveOverwriteBlocked,
   loadSavedGameWithFactory,
   saveGameNow,
+  saveGameResult,
 } from './storage';
 import {
   REGION_BOAT_CATALOG,
@@ -353,7 +358,11 @@ export {
   RELATIONSHIP_ACTIONS,
   getRelationshipActionRule,
   recordDeath,
+  clearSaveOverwriteBlock,
+  consumeSaveRecoveryNotice,
+  isSaveOverwriteBlocked,
   saveGameNow,
+  saveGameResult,
   CATACLYSM_KINDS,
   CATACLYSMS_PLUGIN_ID,
   CRISIS_META,
@@ -3225,6 +3234,10 @@ export function sameTimelineNewRun(prev: GameState): GameState {
 
 export function loadSavedGame(): GameState {
   return loadSavedGameWithFactory(createNewGameState, defaultSettings, createNpc);
+}
+
+export function hydrateImportedGameState(rawParsed: unknown): GameState {
+  return hydrateParsedGameStateWithFactory(rawParsed, createNewGameState, defaultSettings, createNpc);
 }
 
 export function getZoneLabel(zone: ZoneType): string {

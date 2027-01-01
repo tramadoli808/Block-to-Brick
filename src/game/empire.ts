@@ -138,18 +138,19 @@ export function setRetainerTier(
   kind: 'security' | 'legal',
   tier: RetainerTier
 ): { state: GameState; ok: boolean; msg: string } {
+  if (prev.player.dead || prev.player.retired) return { state: prev, ok: false, msg: 'Run has already ended.' };
   if (prev.prison) return { state: prev, ok: false, msg: 'Cannot adjust retainers while locked up.' };
   const specs = kind === 'security' ? SECURITY_TIERS : LEGAL_TIERS;
   const currentTier = (kind === 'security' ? prev.player.securityDetailTier : prev.player.legalRetainerTier) ?? 0;
   if (tier === currentTier) return { state: prev, ok: false, msg: 'Already on this tier.' };
   const spec = specs[tier];
   const setupCost = tier > currentTier ? spec.setupCost : 0;
-  if (setupCost > 0 && prev.player.cash + prev.player.bank < setupCost) {
+  if (setupCost > 0 && Math.max(0, prev.player.cash) + Math.max(0, prev.player.bank) < setupCost) {
     return { state: prev, ok: false, msg: `Need $${setupCost.toLocaleString()} retainer setup fee.` };
   }
   const next = cloneGameState(prev);
   if (setupCost > 0) {
-    const fromBank = Math.min(next.player.bank, setupCost);
+    const fromBank = Math.max(0, Math.min(Math.max(0, next.player.bank), setupCost));
     next.player.bank -= fromBank;
     next.player.cash -= setupCost - fromBank;
   }
@@ -177,16 +178,17 @@ export function setRetainerTier(
 }
 
 export function upgradePenthouse(prev: GameState): { state: GameState; ok: boolean; msg: string } {
+  if (prev.player.dead || prev.player.retired) return { state: prev, ok: false, msg: 'Run has already ended.' };
   if (prev.prison) return { state: prev, ok: false, msg: 'Cannot close on real estate from county.' };
   const currentLvl = prev.player.penthouseLevel ?? 0;
   if (currentLvl >= 3) return { state: prev, ok: false, msg: 'Already own the Trophy Estate.' };
   const targetLvl = (currentLvl + 1) as 1 | 2 | 3;
   const spec = PENTHOUSE_TIERS[targetLvl];
-  if (prev.player.cash + prev.player.bank < spec.cost) {
+  if (Math.max(0, prev.player.cash) + Math.max(0, prev.player.bank) < spec.cost) {
     return { state: prev, ok: false, msg: `Need $${spec.cost.toLocaleString()} for ${spec.name}.` };
   }
   const next = cloneGameState(prev);
-  const fromBank = Math.min(next.player.bank, spec.cost);
+  const fromBank = Math.max(0, Math.min(Math.max(0, next.player.bank), spec.cost));
   next.player.bank -= fromBank;
   next.player.cash -= spec.cost - fromBank;
   next.player.penthouseLevel = targetLvl;
@@ -216,12 +218,13 @@ export function upgradePenthouse(prev: GameState): { state: GameState; ok: boole
 }
 
 export function donateCivicEndowment(prev: GameState, amount: number): { state: GameState; ok: boolean; msg: string } {
+  if (prev.player.dead || prev.player.retired) return { state: prev, ok: false, msg: 'Run has already ended.' };
   if (prev.prison) return { state: prev, ok: false, msg: 'Cannot wire endowments from inside.' };
-  if (amount <= 0 || prev.player.cash + prev.player.bank < amount) {
-    return { state: prev, ok: false, msg: `Need $${amount.toLocaleString()} liquid to endow.` };
+  if (!Number.isFinite(amount) || amount <= 0 || Math.max(0, prev.player.cash) + Math.max(0, prev.player.bank) < amount) {
+    return { state: prev, ok: false, msg: `Need $${(Number.isFinite(amount) ? Math.max(0, amount) : 0).toLocaleString()} liquid to endow.` };
   }
   const next = cloneGameState(prev);
-  const fromBank = Math.min(next.player.bank, amount);
+  const fromBank = Math.max(0, Math.min(Math.max(0, next.player.bank), amount));
   next.player.bank -= fromBank;
   next.player.cash -= amount - fromBank;
   next.player.civicEndowment = (next.player.civicEndowment ?? 0) + amount;
@@ -340,7 +343,18 @@ export function retireWithVictory(
 ): { state: GameState; entry: HallOfFameEntry; ok: boolean; msg: string } {
   const paths = evaluateVictoryPaths(prev);
   const chosen = paths.find((pt) => pt.id === pathId);
-  if (!chosen || !chosen.unlocked) {
+  const blockedReason = prev.player.dead
+    ? 'Cannot retire after death.'
+    : prev.player.retired
+      ? 'Already retired.'
+      : prev.prison
+        ? 'Cannot retire while locked up in County.'
+        : prev.pendingTrial
+          ? 'Resolve your court trial before retiring.'
+          : !chosen || !chosen.unlocked
+            ? 'Requirements for this ending are not met yet.'
+            : null;
+  if (blockedReason || !chosen) {
     return {
       state: prev,
       entry: {
@@ -360,7 +374,7 @@ export function retireWithVictory(
         recordedAt: new Date().toISOString(),
       },
       ok: false,
-      msg: 'Requirements for this ending are not met yet.',
+      msg: blockedReason ?? 'Requirements for this ending are not met yet.',
     };
   }
   const next = cloneGameState(prev);
@@ -387,6 +401,7 @@ export function retireWithVictory(
   next.pendingAmbush = null;
   next.pendingEncounter = null;
   next.pendingCheckpoint = null;
+  next.pendingEvent = null;
   next.feed.unshift({
     id: uid('f'),
     turn: next.turn,

@@ -68,6 +68,13 @@ export const ColorGradeEditor: React.FC<ColorGradeEditorProps> = ({
   const [copied, setCopied] = useState(false);
   const previewRef = useRef<HTMLCanvasElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+    };
+  }, []);
 
   const savedPresets = useMemo(
     () => (Array.isArray(settings.pixelColorGradePresets) ? settings.pixelColorGradePresets : []),
@@ -229,7 +236,8 @@ export const ColorGradeEditor: React.FC<ColorGradeEditorProps> = ({
     try {
       await navigator.clipboard.writeText(json);
       setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = window.setTimeout(() => setCopied(false), 1600);
       flash('ok', bundle ? 'Copied preset bundle JSON.' : 'Copied active grade JSON.');
     } catch {
       setJsonInput(json);
@@ -244,13 +252,18 @@ export const ColorGradeEditor: React.FC<ColorGradeEditorProps> = ({
       spec: workingSpec,
       presets: bundle ? savedPresets : undefined,
     });
-    const blob = new Blob([json], { type: 'application/json' });
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = bundle ? 'block-to-brick-grade-presets.json' : 'block-to-brick-color-grade.json';
+    a.style.display = 'none';
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => {
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }, 150);
     flash('ok', 'Downloaded JSON file.');
   };
 

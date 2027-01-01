@@ -709,12 +709,14 @@ export function tickAgingBillsAndHealth(
   }
 
   // 2c. Kids ages 7–17 organic school / street updates
-  const youthKids = state.npcs.filter((n) => n.alive && n.isChild && n.age >= 7 && n.age < 18 && !n.inPrison);
+  const youthKids = state.npcs.filter(
+    (n) => n.alive && n.isChild && n.age >= 7 && n.age < 18 && !n.inPrison && isNpcInActiveSector(state, n)
+  );
   if (youthKids.length > 0 && !isJailed && rng() < 0.16) {
     const kid = youthKids[Math.floor(rng() * youthKids.length)];
     if (kid.age >= 13 && p.heat >= 45 && rng() < 0.45) {
-      const fine = Math.min(p.cash + p.bank, 65);
-      const fromBank = Math.min(p.bank, fine);
+      const fine = Math.max(0, Math.min(Math.max(0, p.cash) + Math.max(0, p.bank), 65));
+      const fromBank = Math.max(0, Math.min(Math.max(0, p.bank), fine));
       p.bank -= fromBank;
       p.cash -= fine - fromBank;
       p.stress = clamp(p.stress + 10, 0, 100);
@@ -768,13 +770,10 @@ export function tickAgingBillsAndHealth(
   // 4. Education enrollment tick
   if (p.enrolled && !isJailed) {
     const en = p.enrolled;
-    if (p.cash + p.bank >= en.tuitionPerMonth) {
-      if (p.bank >= en.tuitionPerMonth) p.bank -= en.tuitionPerMonth;
-      else {
-        const rem = en.tuitionPerMonth - p.bank;
-        p.bank = 0;
-        p.cash -= rem;
-      }
+    if (Math.max(0, p.cash) + Math.max(0, p.bank) >= en.tuitionPerMonth) {
+      const fromBank = Math.max(0, Math.min(Math.max(0, p.bank), en.tuitionPerMonth));
+      p.bank -= fromBank;
+      p.cash -= en.tuitionPerMonth - fromBank;
       en.monthsLeft -= 1;
       const prog = EDUCATION_PROGRAMS.find((x) => x.id === en.program);
       if (prog) {
@@ -854,10 +853,10 @@ export function tickAgingBillsAndHealth(
       p.heat = clamp(p.heat - (legSpec.heatDecay ?? 0), 0, 100);
     }
 
-    const totalAvail = p.cash + p.bank;
+    const totalAvail = Math.max(0, p.cash) + Math.max(0, p.bank);
     if (totalAvail >= bills.total) {
       let rem = bills.total;
-      const fromBank = Math.min(p.bank, rem);
+      const fromBank = Math.max(0, Math.min(Math.max(0, p.bank), rem));
       p.bank -= fromBank;
       rem -= fromBank;
       p.cash -= rem;
@@ -1305,9 +1304,9 @@ export function takeOrPayLoan(
     });
     return { state: next, ok: true, msg: `Borrowed $${amount} into bank.` };
   }
-  const pay = Math.min(amount, p.loanDebt ?? 0, p.cash + p.bank);
+  const pay = Math.min(amount, p.loanDebt ?? 0, Math.max(0, p.cash) + Math.max(0, p.bank));
   if (pay <= 0) return { state: prev, ok: false, msg: 'Nothing owed or insufficient funds.' };
-  const fromBank = Math.min(p.bank, pay);
+  const fromBank = Math.max(0, Math.min(Math.max(0, p.bank), pay));
   p.bank -= fromBank;
   p.cash -= pay - fromBank;
   p.loanDebt = Math.max(0, (p.loanDebt ?? 0) - pay);
@@ -1485,10 +1484,10 @@ export function setHousingOption(
   }
 
   if (mode === 'motel') {
-    if (p.cash + p.bank < MOTEL_MONTHLY_COST) {
+    if (Math.max(0, p.cash) + Math.max(0, p.bank) < MOTEL_MONTHLY_COST) {
       return { state: prev, ok: false, msg: `Need $${MOTEL_MONTHLY_COST} for a monthly budget motel room.` };
     }
-    const fromBank = Math.min(p.bank, MOTEL_MONTHLY_COST);
+    const fromBank = Math.max(0, Math.min(Math.max(0, p.bank), MOTEL_MONTHLY_COST));
     p.bank -= fromBank;
     p.cash -= MOTEL_MONTHLY_COST - fromBank;
     p.housingStatus = 'motel';
@@ -1559,14 +1558,14 @@ export function rentResidentialProperty(prev: GameState, tileId: string): { stat
   if (!tile) return { state: prev, ok: false, msg: 'Tile not found.' };
   const quote = getResidentialLeaseQuote(prev, tile);
   if (!quote.ok) return { state: prev, ok: false, msg: quote.reason ?? 'Cannot lease this tile.' };
-  if (prev.player.cash + prev.player.bank < quote.deposit) {
+  if (Math.max(0, prev.player.cash) + Math.max(0, prev.player.bank) < quote.deposit) {
     return { state: prev, ok: false, msg: `Need $${quote.deposit} lease move-in deposit.` };
   }
   const next = cloneGameState(prev, { tiles: true });
   ensureLifeFields(next);
   const p = next.player;
   const activeKey = getActiveSectorKey(next);
-  const fromBank = Math.min(p.bank, quote.deposit);
+  const fromBank = Math.max(0, Math.min(Math.max(0, p.bank), quote.deposit));
   p.bank -= fromBank;
   p.cash -= quote.deposit - fromBank;
 
@@ -1683,10 +1682,10 @@ export function expungeRecord(prev: GameState): { state: GameState; ok: boolean;
     return { state: prev, ok: false, msg: 'Heat must be under 30 (and not fugitive) to expunge.' };
   }
   const cost = 650;
-  if (p.cash + p.bank < cost) {
+  if (Math.max(0, p.cash) + Math.max(0, p.bank) < cost) {
     return { state: prev, ok: false, msg: 'Need $650 for attorney expungement.' };
   }
-  const fromBank = Math.min(p.bank, cost);
+  const fromBank = Math.max(0, Math.min(Math.max(0, p.bank), cost));
   p.bank -= fromBank;
   p.cash -= cost - fromBank;
   p.criminalRecord = [];
@@ -1716,10 +1715,10 @@ export function quashFugitiveWarrant(prev: GameState): { state: GameState; ok: b
     return { state: prev, ok: false, msg: 'Cool street heat below 35 before counsel can quash the warrant.' };
   }
   const cost = 750;
-  if (p.cash + p.bank < cost) {
+  if (Math.max(0, p.cash) + Math.max(0, p.bank) < cost) {
     return { state: prev, ok: false, msg: 'Need $750 for Courthouse Warrant Recall.' };
   }
-  const fromBank = Math.min(p.bank, cost);
+  const fromBank = Math.max(0, Math.min(Math.max(0, p.bank), cost));
   p.bank -= fromBank;
   p.cash -= cost - fromBank;
   p.wantedFugitive = false;
@@ -1749,11 +1748,11 @@ export function treatCondition(prev: GameState, condId: HealthConditionId): { st
   const cond = p.conditions!.find((c) => c.id === condId);
   if (!cond) return { state: prev, ok: false, msg: 'Condition not found.' };
   const cost = cond.kind === 'mental' ? 95 : 60;
-  if (p.cash + p.bank < cost) {
+  if (Math.max(0, p.cash) + Math.max(0, p.bank) < cost) {
     return { state: prev, ok: false, msg: `Need $${cost} for treatment.` };
   }
   recordTurnAction(next, `cond:treat:${condId}`);
-  const fromBank = Math.min(p.bank, cost);
+  const fromBank = Math.max(0, Math.min(Math.max(0, p.bank), cost));
   p.bank -= fromBank;
   p.cash -= cost - fromBank;
 
@@ -1794,7 +1793,7 @@ export function scrubOpenCrimes(prev: GameState): { state: GameState; ok: boolea
   const next = cloneGameState(prev);
   recordTurnAction(next, 'clean:fixer');
   const p = next.player;
-  const fromBank = Math.min(p.bank, fee);
+  const fromBank = Math.max(0, Math.min(Math.max(0, p.bank), fee));
   p.bank -= fromBank;
   p.cash -= fee - fromBank;
 
@@ -1805,6 +1804,7 @@ export function scrubOpenCrimes(prev: GameState): { state: GameState; ok: boolea
       'fraud',
       'burglary',
       'drugs',
+      'weapons',
       'gta',
       'assault',
       'robbery',

@@ -210,7 +210,18 @@ export function getBakedVehicleSprite(
   const canvas = document.createElement('canvas');
   canvas.width = SPRITE_W;
   canvas.height = SPRITE_H;
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return {
+      canvas,
+      w: SPRITE_W,
+      h: SPRITE_H,
+      anchorX: ORIGIN_X,
+      anchorY: ORIGIN_Y,
+      headlights: [],
+      brakelights: [],
+    };
+  }
   ctx.imageSmoothingEnabled = false;
 
   // Software Z-buffer so chunky stacked boxes overlap cleanly at exact integer pixels

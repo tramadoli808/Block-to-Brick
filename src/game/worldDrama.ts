@@ -454,8 +454,8 @@ export function tickLivingGangWars(
       setPairTreaty(g1, g2, 'truce', state.turn, { score: nextScore, durationTurns: 4, reason: 'Brokered street truce' });
       g1.heat = Math.max(0, g1.heat - 10);
       g2.heat = Math.max(0, g2.heat - 10);
-      const repA = state.npcs.find((n) => n.alive && !n.inPrison && n.gangId === g1.id);
-      const repB = state.npcs.find((n) => n.alive && !n.inPrison && n.gangId === g2.id);
+      const repA = state.npcs.find((n) => n.alive && !n.inPrison && isNpcInActiveSector(state, n) && n.gangId === g1.id);
+      const repB = state.npcs.find((n) => n.alive && !n.inPrison && isNpcInActiveSector(state, n) && n.gangId === g2.id);
       g1.lastMove = `Truce agreed with ${g2.tag} (4m).`;
       g2.lastMove = `Truce agreed with ${g1.tag} (4m).`;
       recordPoliticsEvent(state, {
@@ -507,7 +507,7 @@ export function tickLivingGangWars(
   const actorTiles = state.tiles.filter((t) => !t.isRoad && t.gangId === actor.id);
   if (actorTiles.length === 0) return;
 
-  const actorFree = state.npcs.filter((n) => n.alive && !n.inPrison && n.gangId === actor.id);
+  const actorFree = state.npcs.filter((n) => n.alive && !n.inPrison && isNpcInActiveSector(state, n) && n.gangId === actor.id);
   const leadRider = actorFree.sort((a, b) => b.crewRank - a.crewRank)[0];
 
   const candidateAdj = state.tiles.filter(
@@ -581,7 +581,7 @@ export function tickLivingGangWars(
         prevGang.strength = clamp(prevGang.strength - 6, 10, 100);
 
         // Named defender casualty/injury during cavalry clash
-        const defender = state.npcs.find((n) => n.alive && !n.inPrison && n.gangId === prevGang.id);
+        const defender = state.npcs.find((n) => n.alive && !n.inPrison && isNpcInActiveSector(state, n) && n.gangId === prevGang.id);
         let casualtyText = '';
         if (defender) {
           const outcomeRoll = rng();
@@ -645,7 +645,7 @@ export function tickLivingGangWars(
         actor.strength = clamp(actor.strength + 3, 10, 100);
         actor.heat = clamp(actor.heat + 8, 0, 100);
         prevGang.strength = clamp(prevGang.strength - 3, 10, 100);
-        const skirmishDef = state.npcs.find((n) => n.alive && !n.inPrison && n.gangId === prevGang.id);
+        const skirmishDef = state.npcs.find((n) => n.alive && !n.inPrison && isNpcInActiveSector(state, n) && n.gangId === prevGang.id);
         let skirmishLoss = '';
         if (skirmishDef && rng() < (treaty === 'blood' ? 0.14 : treaty === 'beef' ? 0.08 : 0.05)) {
           killNpc(
@@ -1087,7 +1087,12 @@ export function rollAutoProgressionEvent(state: GameState, rng: () => number): P
         : undefined);
     const sideAffair = committed
       ? state.npcs.find(
-          (n) => n.alive && n.id !== committed.id && (n.affairWithPlayer || (n.romance >= 35 && n.group === 'partner'))
+          (n) =>
+            n.alive &&
+            !n.inPrison &&
+            isNpcInActiveSector(state, n) &&
+            n.id !== committed.id &&
+            (n.affairWithPlayer || (n.romance >= 35 && n.group === 'partner'))
         )
       : undefined;
 
@@ -1127,7 +1132,9 @@ export function rollAutoProgressionEvent(state: GameState, rng: () => number): P
       }, 7);
     }
 
-    const youthKid = state.npcs.find((n) => n.alive && n.isChild && !n.inPrison && n.age >= 7 && n.age < 18);
+    const youthKid = state.npcs.find(
+      (n) => n.alive && n.isChild && !n.inPrison && isNpcInActiveSector(state, n) && n.age >= 7 && n.age < 18
+    );
     if (youthKid) {
       push(1.5, {
         id: `auto_kid_milestone_${state.turn}`,

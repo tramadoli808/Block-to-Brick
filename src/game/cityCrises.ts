@@ -1,6 +1,6 @@
 import { createInjury } from './bodyAndEncounters';
 import { getPairTreaty, normalizeTreatyStatus, setPairTreaty } from './gangPolitics';
-import { getActiveSectorKey, isRecordInActiveSector, isRegionActive } from './region';
+import { getActiveSectorKey, isNpcInActiveSector, isRecordInActiveSector, isRegionActive } from './region';
 import { buildTrialFromCrimes } from './prisonAndCourt';
 import { canUseTurnAction, clamp, cloneGameState, pick, recordTurnAction, uid } from './utils';
 import type {
@@ -538,7 +538,9 @@ export function tickCityCrisis(
           });
         }
       }
-      const floodNpcs = state.npcs.filter((n) => n.alive && !n.inPrison && !n.isChild && n.group !== 'family' && n.group !== 'partner');
+      const floodNpcs = state.npcs.filter(
+        (n) => n.alive && !n.inPrison && isNpcInActiveSector(state, n) && !n.isChild && n.group !== 'family' && n.group !== 'partner'
+      );
       if (floodNpcs.length > 0 && rng() < 0.12) {
         const victim = pick(floodNpcs, rng);
         victim.alive = false;
@@ -610,7 +612,9 @@ export function tickCityCrisis(
           deltas: [{ label: 'closed 1m', tone: 'neg' }],
         });
       }
-      const zomPool = state.npcs.filter((n) => n.alive && !n.inPrison && !n.isChild && n.group !== 'family' && n.group !== 'partner');
+      const zomPool = state.npcs.filter(
+        (n) => n.alive && !n.inPrison && isNpcInActiveSector(state, n) && !n.isChild && n.group !== 'family' && n.group !== 'partner'
+      );
       if (zomPool.length > 0 && rng() < 0.18) {
         const victim = pick(zomPool, rng);
         victim.alive = false;
@@ -706,30 +710,33 @@ export function tickCityCrisis(
         });
       }
     } else if (current.kind === 'crackdown') {
-      state.city.policeSweepActive = true;
-      const carryWep = p.carryWeaponId ? p.weapons.find((w) => w.id === p.carryWeaponId) : undefined;
-      if (!jailed && !state.pendingTrial && carryWep?.illegal && rng() < 0.16 * current.intensity) {
-        p.heat = clamp(p.heat + 14, 0, 100);
-        if (p.heat >= 50) {
-          const built = buildTrialFromCrimes(state, rng, { idPrefix: 'tr_ck', sting: true, carryWep });
-          state.pendingTrial = {
-            id: built.id,
-            charge: built.charge,
-            severity: built.severity,
-            evidence: built.evidence,
-            bailAmount: built.bailAmount,
-            baseMonths: built.baseMonths,
-            weaponFoundName: built.weaponFoundName,
-          };
-          addBanner({ title: 'Crackdown Checkpoint', detail: `${carryWep.name} spotted at barricade.`, tone: 'brick' });
-        } else {
-          addFeed({
-            category: 'law',
-            location: 'Crackdown Barricade',
-            title: 'Tossed at Martial Checkpoint',
-            body: `Taskforce officers flagged your block during the crackdown sweep.`,
-            deltas: [{ label: '+14 heat', tone: 'heat' }],
-          });
+      const policeOn = state.settings?.enabledPlugins?.police ?? true;
+      if (policeOn) {
+        state.city.policeSweepActive = true;
+        const carryWep = p.carryWeaponId ? p.weapons.find((w) => w.id === p.carryWeaponId) : undefined;
+        if (!jailed && !state.pendingTrial && carryWep?.illegal && rng() < 0.16 * current.intensity) {
+          p.heat = clamp(p.heat + 14, 0, 100);
+          if (p.heat >= 50) {
+            const built = buildTrialFromCrimes(state, rng, { idPrefix: 'tr_ck', sting: true, carryWep });
+            state.pendingTrial = {
+              id: built.id,
+              charge: built.charge,
+              severity: built.severity,
+              evidence: built.evidence,
+              bailAmount: built.bailAmount,
+              baseMonths: built.baseMonths,
+              weaponFoundName: built.weaponFoundName,
+            };
+            addBanner({ title: 'Crackdown Checkpoint', detail: `${carryWep.name} spotted at barricade.`, tone: 'brick' });
+          } else {
+            addFeed({
+              category: 'law',
+              location: 'Crackdown Barricade',
+              title: 'Tossed at Martial Checkpoint',
+              body: `Taskforce officers flagged your block during the crackdown sweep.`,
+              deltas: [{ label: '+14 heat', tone: 'heat' }],
+            });
+          }
         }
       }
     } else if (current.kind === 'riot' || current.kind === 'armageddon') {
@@ -750,7 +757,9 @@ export function tickCityCrisis(
         addBanner({ title: 'Property Looted!', detail: `${hitProp.label} needs boarding up.`, tone: 'brick' });
       }
       if (current.kind === 'armageddon') {
-        state.city.policeSweepActive = true;
+        if (state.settings?.enabledPlugins?.police ?? true) {
+          state.city.policeSweepActive = true;
+        }
         if (!jailed) p.stress = clamp(p.stress + 7, 0, 100);
         for (let i = 0; i < activeGangs.length; i++) {
           for (let j = i + 1; j < activeGangs.length; j++) {

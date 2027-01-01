@@ -135,7 +135,9 @@ import {
   buyVehicle,
   buyWeapon,
   clamp,
+  clearSaveOverwriteBlock,
   computeStreetPath,
+  consumeSaveRecoveryNotice,
   continueAsHeir,
   createNewGameState,
   createNpc,
@@ -158,6 +160,7 @@ import {
   getKarmaPrice,
   getPoiTile,
   getRelationshipActionRule,
+  isSaveOverwriteBlocked,
   keepHeadDownSkip,
   loadSavedGame,
   nameFromHeritage,
@@ -175,7 +178,7 @@ import {
   resolveCourtTrial,
   resolveEventChoiceState,
   sameTimelineNewRun,
-  saveGameNow,
+  saveGameResult,
   sellVehicle,
   sellWeapon,
   setCarryWeapon,
@@ -483,9 +486,11 @@ export default function App() {
   const [tutorialStepIndex, setTutorialStepIndex] = useState(0);
 
   const transitTimerRef = useRef<number | null>(null);
+  const splashTimerRef = useRef<number | null>(null);
   const regionFadeTimersRef = useRef<number[]>([]);
   const saveTimerRef = useRef<number | null>(null);
   const saveDirtyRef = useRef<boolean>(false);
+  const lastQuotaToastRef = useRef<number>(0);
   const prevStateForAchRef = useRef<GameState | null>(null);
   const stateRef = useRef<GameState>(state);
   stateRef.current = state;
@@ -496,13 +501,31 @@ export default function App() {
       saveTimerRef.current = null;
     }
     const st = target ?? stateRef.current;
-    try {
-      const toSave: GameState = { ...st, lastSavedAt: st.lastSavedAt ?? new Date().toISOString() };
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(toSave));
+    if (isSaveOverwriteBlocked() && !st.player.hasStarted) {
       saveDirtyRef.current = false;
-    } catch {
-      // ignore quota errors
+      return;
     }
+    const res = saveGameResult(st);
+    if (res.ok) {
+      saveDirtyRef.current = false;
+    } else {
+      const now = Date.now();
+      if (now - lastQuotaToastRef.current > 15000) {
+        lastQuotaToastRef.current = now;
+        setToast('Auto-save failed: browser storage is full. Export a .json backup.');
+      }
+    }
+  }, []);
+
+  const handleManualSave = useCallback((): boolean => {
+    const res = saveGameResult(stateRef.current);
+    if (res.ok) {
+      saveDirtyRef.current = false;
+      setState((prev) => ({ ...prev, lastSavedAt: res.state.lastSavedAt }));
+      return true;
+    }
+    setToast('Save failed: browser storage is full. Export a .json backup.');
+    return false;
   }, []);
 
   // Debounced auto-save to avoid synchronous JSON serialization stalls on every mobile tap
@@ -623,6 +646,13 @@ export default function App() {
     }
   }, [showSplash, state.player.hasStarted, state.player.dead, lifetimeProfile.tutorialStatus, tutorialOpen]);
 
+  // Surface corrupt-save recovery notice once splash closes
+  useEffect(() => {
+    if (showSplash) return;
+    const notice = consumeSaveRecoveryNotice();
+    if (notice) setToast(notice);
+  }, [showSplash]);
+
   // Dismiss toast after brief delay
   useEffect(() => {
     if (!toast) return;
@@ -654,6 +684,7 @@ export default function App() {
   useEffect(() => {
     return () => {
       if (transitTimerRef.current !== null) window.clearTimeout(transitTimerRef.current);
+      if (splashTimerRef.current !== null) window.clearTimeout(splashTimerRef.current);
       for (const id of regionFadeTimersRef.current) window.clearTimeout(id);
       regionFadeTimersRef.current = [];
     };
@@ -868,6 +899,7 @@ export default function App() {
       lifetimeProfile
     );
 
+    clearSaveOverwriteBlock();
     playSfx('milestone', state.settings.muted);
     setState(() => ({
       ...cfg.baseState,
@@ -1065,6 +1097,7 @@ export default function App() {
 
   const handleWipeNewCity = () => {
     stopTransit();
+    clearSaveOverwriteBlock();
     const fresh = createNewGameState(undefined, undefined, undefined, undefined, setupGeoMode);
     const freshHome = fresh.player.homeTileId || getFallbackHomeTileId(fresh);
     const freshTile = fresh.tiles.find((t) => t.id === freshHome);
@@ -2492,7 +2525,8 @@ export default function App() {
     playSfx('click', stateRef.current.settings.muted);
     setHasSavedRun(true);
     setSplashClosing(true);
-    window.setTimeout(() => {
+    if (splashTimerRef.current !== null) window.clearTimeout(splashTimerRef.current);
+    splashTimerRef.current = window.setTimeout(() => {
       setShowSplash(false);
       setSplashClosing(false);
     }, 180);
@@ -2503,7 +2537,8 @@ export default function App() {
     playSfx('click', stateRef.current.settings.muted);
     setHasSavedRun(false);
     setSplashClosing(true);
-    window.setTimeout(() => {
+    if (splashTimerRef.current !== null) window.clearTimeout(splashTimerRef.current);
+    splashTimerRef.current = window.setTimeout(() => {
       wipeNewCityRef.current();
       setShowSplash(false);
       setSplashClosing(false);
@@ -3338,8 +3373,9 @@ export default function App() {
               onClose={() => setSettingsOpen(false)}
               onUpdateSettings={updateSettings}
               onTogglePlugin={togglePlugin}
-              onManualSave={() => setState((prev) => saveGameNow(prev))}
+              onManualSave={handleManualSave}
               onImportState={(imported) => {
+                clearSaveOverwriteBlock();
                 setState(imported);
                 setSetupCityName(imported.city.name);
                 setSetupYear(String(imported.timeline_year));
@@ -5704,8 +5740,9 @@ export default function App() {
             onClose={() => setSettingsOpen(false)}
             onUpdateSettings={updateSettings}
             onTogglePlugin={togglePlugin}
-            onManualSave={() => setState((prev) => saveGameNow(prev))}
+            onManualSave={handleManualSave}
             onImportState={(imported) => {
+              clearSaveOverwriteBlock();
               setState(imported);
               setSelectedTileId(imported.player.homeTileId || getFallbackHomeTileId(imported));
             }}

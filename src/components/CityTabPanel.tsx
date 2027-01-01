@@ -285,12 +285,15 @@ export const CityTabPanel: React.FC<CityTabPanelProps> = ({
               </h2>
               <button
                 type="button"
-                onClick={() => {
+                onClick={async () => {
                   try {
-                    navigator.clipboard?.writeText(exportGangPoliticsJson(state));
+                    if (!navigator.clipboard?.writeText) {
+                      throw new Error('Clipboard unavailable');
+                    }
+                    await navigator.clipboard.writeText(exportGangPoliticsJson(state));
                     onToast('Copied gang politics JSON!');
                   } catch {
-                    onToast('Ready via exportGangPoliticsJson().');
+                    onToast('Clipboard unavailable in this view.');
                   }
                 }}
                 className="h-7 border border-[#262632] bg-[#0a0a0c] px-2 text-[10px] text-[#d8d4c8] hover:border-[#d6a754]"

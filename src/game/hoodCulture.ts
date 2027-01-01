@@ -77,7 +77,7 @@ export function recordMusicRelease(
   const featureCost = opts.withFeature ? 110 : 0;
   const totalCost = spec.cost + featureCost;
   const p0 = prev.player;
-  if (p0.cash + p0.bank < totalCost) {
+  if (Math.max(0, p0.cash) + Math.max(0, p0.bank) < totalCost) {
     return { ok: false, msg: `Need $${totalCost} to book studio time.`, state: prev };
   }
 
@@ -87,12 +87,9 @@ export function recordMusicRelease(
 
   const p = next.player;
   const rng = createLocalRng(next, 313);
-  if (p.cash >= totalCost) p.cash -= totalCost;
-  else {
-    const rem = totalCost - p.cash;
-    p.cash = 0;
-    p.bank -= rem;
-  }
+  const fromCash = Math.max(0, Math.min(Math.max(0, p.cash), totalCost));
+  p.cash -= fromCash;
+  p.bank -= totalCost - fromCash;
 
   if (!p.skills) p.skills = defaultSkills();
   const musicSkill = p.skills.music ?? 8;
@@ -765,17 +762,14 @@ export function resolveNpcSpiralAction(
       return { ok: false, msg: `${npc.name} is healthy and doesn't need clinic care.`, state: prev };
     }
     const fee = getKarmaPrice(75, p.karma ?? 0, 'clean');
-    if (p.cash + p.bank < fee) return { ok: false, msg: `Need $${fee} for clinic bills.`, state: prev };
+    if (Math.max(0, p.cash) + Math.max(0, p.bank) < fee) return { ok: false, msg: `Need $${fee} for clinic bills.`, state: prev };
     if (!canUseTurnAction(prev, `npc:clinic:${npcId}`, 1)) {
       return { ok: false, msg: 'Already covered their clinic visit this month.', state: prev };
     }
     recordTurnAction(next, `npc:clinic:${npcId}`);
-    if (p.bank >= fee) p.bank -= fee;
-    else {
-      const rem = fee - p.bank;
-      p.bank = 0;
-      p.cash -= rem;
-    }
+    const fromBank = Math.max(0, Math.min(Math.max(0, p.bank), fee));
+    p.bank -= fromBank;
+    p.cash -= fee - fromBank;
     npc.hp = clamp(npc.hp + 38, 1, 100);
     npc.bruises = Math.max(0, npc.bruises - 1);
     npc.bond = clamp(npc.bond + 16, -100, 100);
@@ -802,13 +796,10 @@ export function resolveNpcSpiralAction(
 
   if (action === 'rehab') {
     const fee = getRehabCost(next, npc);
-    if (p.cash + p.bank < fee) return { ok: false, msg: `Need $${fee} for treatment/bailout.`, state: prev };
-    if (p.bank >= fee) p.bank -= fee;
-    else {
-      const rem = fee - p.bank;
-      p.bank = 0;
-      p.cash -= rem;
-    }
+    if (Math.max(0, p.cash) + Math.max(0, p.bank) < fee) return { ok: false, msg: `Need $${fee} for treatment/bailout.`, state: prev };
+    const fromBank = Math.max(0, Math.min(Math.max(0, p.bank), fee));
+    p.bank -= fromBank;
+    p.cash -= fee - fromBank;
     if (npc.spiral.kind === 'debt') {
       npc.spiral = null;
       npc.bond = clamp(npc.bond + 24, -100, 100);
@@ -1195,13 +1186,12 @@ export function resolveSpiralEventChoice(
   switch (evt.templateId) {
     case 'evt_spiral_debt':
       if (choiceId === 'pay') {
-        const pay = Math.min(p.cash + p.bank, 140);
-        if (p.cash >= pay) p.cash -= pay;
-        else {
-          const rem = pay - p.cash;
-          p.cash = 0;
-          p.bank = Math.max(0, p.bank - rem);
-        }
+        const availCash = Math.max(0, p.cash);
+        const availBank = Math.max(0, p.bank);
+        const pay = Math.min(availCash + availBank, 140);
+        const fromCash = Math.min(availCash, pay);
+        p.cash -= fromCash;
+        p.bank -= pay - fromCash;
         if (spNpc) {
           spNpc.spiral = null;
           spNpc.bond = clamp(spNpc.bond + 20, -100, 100);
@@ -1230,13 +1220,12 @@ export function resolveSpiralEventChoice(
 
     case 'evt_spiral_od':
       if (choiceId === 'rehab') {
-        const pay = Math.min(p.cash + p.bank, 190);
-        if (p.bank >= pay) p.bank -= pay;
-        else {
-          const rem = pay - p.bank;
-          p.bank = 0;
-          p.cash = Math.max(0, p.cash - rem);
-        }
+        const availCash = Math.max(0, p.cash);
+        const availBank = Math.max(0, p.bank);
+        const pay = Math.min(availCash + availBank, 190);
+        const fromBank = Math.min(availBank, pay);
+        p.bank -= fromBank;
+        p.cash -= pay - fromBank;
         if (spNpc?.spiral) {
           spNpc.spiral.inRehab = true;
           spNpc.spiral.rehabMonthsLeft = Math.max(1, spNpc.spiral.severity);
@@ -1246,7 +1235,7 @@ export function resolveSpiralEventChoice(
         return `Signed every release form under bright ER fluorescents and locked in a real rehab bed.`;
       }
       if (choiceId === 'visit') {
-        const pay = Math.min(p.cash, 40);
+        const pay = Math.max(0, Math.min(Math.max(0, p.cash), 40));
         p.cash -= pay;
         p.stress = clamp(p.stress + 10, 0, 100);
         if (spNpc) spNpc.bond = clamp(spNpc.bond + 12, -100, 100);
@@ -1273,7 +1262,7 @@ export function resolveSpiralEventChoice(
         return 'Sat on the hallway floor and wouldn’t move until they handed every folded bill back.';
       }
       if (choiceId === 'slide') {
-        const lost = Math.min(p.cash, 65);
+        const lost = Math.max(0, Math.min(Math.max(0, p.cash), 65));
         p.cash -= lost;
         if (spNpc?.spiral) {
           spNpc.spiral.enabledCount = (spNpc.spiral.enabledCount ?? 0) + 1;

@@ -120,10 +120,10 @@ export function buildTrialFromCrimes(
     baseMonths = p.gangId ? 24 + Math.floor(rng() * 19) : 18 + Math.floor(rng() * 13); // 1.5-3.5 years
     charge = p.gangId ? 'Narcotics Trafficking & Distribution' : 'Possession w/ Intent to Distribute';
     evidenceBonus = 10;
-  } else if (carryWep && carryWep.illegal) {
+  } else if (consume('weapons') || (carryWep && carryWep.illegal)) {
     severity = 'weapons';
     baseMonths = 12 + Math.floor(rng() * 13); // 12-24m
-    charge = `Unlawful Carry (${carryWep.name})`;
+    charge = carryWep ? `Unlawful Carry (${carryWep.name})` : 'Unlawful Firearms Possession';
     evidenceBonus = 20;
   } else if (consume('burglary')) {
     severity = 'felony';

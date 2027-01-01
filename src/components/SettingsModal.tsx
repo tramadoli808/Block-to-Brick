@@ -53,7 +53,7 @@ import { assignStreetNickname, generateHeritage, nameFromHeritage } from '../gam
 import { ALL_PLUGINS } from '../game/plugins';
 import { createRng } from '../game/utils';
 import { DEFAULT_RADIO_SETTINGS, type RadioSnapshot, radioEngine } from '../game/radioEngine';
-import { CRISIS_META } from '../game/engine';
+import { CRISIS_META, hydrateImportedGameState } from '../game/engine';
 import type { CityCrisisKind, CrisisFrequencySetting, GameSettings, GameState, Gang, RadioSettings } from '../game/types';
 import {
   type BuiltInHairOverride,
@@ -98,7 +98,7 @@ interface SettingsModalProps {
   onClose: () => void;
   onUpdateSettings: (patch: Partial<GameSettings>) => void;
   onTogglePlugin: (pluginId: string) => void;
-  onManualSave: () => void;
+  onManualSave: () => boolean | void;
   onImportState: (imported: GameState) => void;
   onWipeNewCity: () => void;
   onApplyCityPools?: (rollCityName: boolean) => void;
@@ -224,6 +224,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [copiedStylePack, setCopiedStylePack] = useState(false);
   const [styleFeedback, setStyleFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [radioSnap, setRadioSnap] = useState<RadioSnapshot>(() => radioEngine.getSnapshot());
+  const copiedPackTimerRef = useRef<number | null>(null);
+  const copiedStyleTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copiedPackTimerRef.current !== null) window.clearTimeout(copiedPackTimerRef.current);
+      if (copiedStyleTimerRef.current !== null) window.clearTimeout(copiedStyleTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (confirmWipe) {
+        setConfirmWipe(false);
+        return;
+      }
+      onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, confirmWipe, onClose]);
 
   useEffect(() => {
     if (!open || activeTab !== 'radio') return;
@@ -317,15 +340,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const handleExportManifest = () => {
     try {
       const fullManifest = exportAssetManifest(state.tiles, true);
-      const blob = new Blob([JSON.stringify(fullManifest, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `asset-manifest-seed-${state.city.seed}.json`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      downloadJsonFile(`asset-manifest-seed-${state.city.seed}.json`, JSON.stringify(fullManifest, null, 2));
       setStatusMsg(`Exported asset manifest (${fullManifest.uniqueKeysUsed} active keys).`);
     } catch {
       setStatusMsg('Manifest export failed.');
@@ -339,15 +354,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const handleExport = () => {
     try {
-      const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `block-to-brick-${state.city.name.toLowerCase().replace(/\s+/g, '-')}-t${state.turn}.json`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      const citySlug = slugifyFilename(state.city.name, 'city');
+      downloadJsonFile(`block-to-brick-${citySlug}-t${state.turn}.json`, JSON.stringify(state, null, 2));
       setStatusMsg('Backup JSON downloaded.');
     } catch {
       setStatusMsg('Export failed.');
@@ -360,15 +368,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const reader = new FileReader();
     reader.onload = () => {
       try {
-        const parsed = JSON.parse(String(reader.result)) as GameState;
-        if (parsed && Array.isArray(parsed.tiles) && parsed.player && parsed.settings) {
-          onImportState(parsed);
-          setStatusMsg('Save imported cleanly.');
-        } else {
-          setStatusMsg('Invalid save file structure.');
-        }
+        const parsed: unknown = JSON.parse(String(reader.result));
+        const hydrated = hydrateImportedGameState(parsed);
+        onImportState(hydrated);
+        setStatusMsg('Save imported cleanly.');
       } catch {
-        setStatusMsg('Could not parse JSON file.');
+        setStatusMsg('Invalid or corrupted save file.');
       }
     };
     reader.readAsText(file);
@@ -378,16 +383,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const handleExportCustomPack = () => {
     try {
       const json = exportCustomPacksJson(packs);
-      const blob = new Blob([json], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const slug = packs.packName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'custom-tings';
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `b2b-pack-${slug}.json`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      const slug = slugifyFilename(packs.packName, 'custom-tings');
+      downloadJsonFile(`b2b-pack-${slug}.json`, json);
       setStatusMsg(`Exported "${packs.packName}" pack JSON.`);
     } catch {
       setStatusMsg('Custom pack export failed.');
@@ -400,7 +397,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       await navigator.clipboard.writeText(json);
       setCopiedPack(true);
       setStatusMsg('Custom pack JSON copied to clipboard.');
-      window.setTimeout(() => setCopiedPack(false), 1800);
+      if (copiedPackTimerRef.current !== null) window.clearTimeout(copiedPackTimerRef.current);
+      copiedPackTimerRef.current = window.setTimeout(() => setCopiedPack(false), 1800);
     } catch {
       setShowPasteBox(true);
       setPasteText(exportCustomPacksJson(packs));
@@ -1980,7 +1978,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     await navigator.clipboard.writeText(json);
                     setCopiedStylePack(true);
                     setStyleFeedback({ kind: 'ok', text: 'Copied Style Pack JSON to clipboard.' });
-                    window.setTimeout(() => setCopiedStylePack(false), 1800);
+                    if (copiedStyleTimerRef.current !== null) window.clearTimeout(copiedStyleTimerRef.current);
+                    copiedStyleTimerRef.current = window.setTimeout(() => setCopiedStylePack(false), 1800);
                   } catch {
                     setStyleFeedback({ kind: 'err', text: 'Clipboard unavailable — use Export Pack (.json) instead.' });
                   }
@@ -2434,8 +2433,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      onManualSave();
-                      setStatusMsg('Saved to local storage.');
+                      const ok = onManualSave();
+                      setStatusMsg(ok === false ? 'Save failed — browser storage is full.' : 'Saved to local storage.');
                     }}
                     className="flex h-10 items-center gap-1.5 border border-[#262632] bg-[#18181f] px-3 text-xs text-[#ecebe4] hover:border-[#d8d4c8]"
                   >

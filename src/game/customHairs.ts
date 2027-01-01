@@ -173,10 +173,14 @@ let builtInOverridesCache: Partial<Record<HairStyle, BuiltInHairOverride>> | nul
 function persistBuiltInOverrides(map: Partial<Record<HairStyle, BuiltInHairOverride>>): void {
   builtInOverridesCache = { ...map };
   if (typeof localStorage !== 'undefined') {
-    if (Object.keys(map).length === 0) {
-      localStorage.removeItem(BUILTIN_HAIR_OVERRIDES_STORAGE_KEY);
-    } else {
-      localStorage.setItem(BUILTIN_HAIR_OVERRIDES_STORAGE_KEY, JSON.stringify(map));
+    try {
+      if (Object.keys(map).length === 0) {
+        localStorage.removeItem(BUILTIN_HAIR_OVERRIDES_STORAGE_KEY);
+      } else {
+        localStorage.setItem(BUILTIN_HAIR_OVERRIDES_STORAGE_KEY, JSON.stringify(map));
+      }
+    } catch {
+      // Ignore quota / restricted storage errors gracefully
     }
   }
 }
@@ -303,7 +307,11 @@ export function saveCustomHairStyle(def: CustomHairStyleDef): CustomHairStyleDef
   const existing = loadCustomHairStyles().filter((d) => d.id !== def.id);
   const next = [def, ...existing].slice(0, 48);
   if (typeof localStorage !== 'undefined') {
-    localStorage.setItem(CUSTOM_HAIRS_STORAGE_KEY, JSON.stringify(next));
+    try {
+      localStorage.setItem(CUSTOM_HAIRS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      return loadCustomHairStyles();
+    }
   }
   return next;
 }
@@ -311,7 +319,11 @@ export function saveCustomHairStyle(def: CustomHairStyleDef): CustomHairStyleDef
 export function deleteCustomHairStyle(id: string): CustomHairStyleDef[] {
   const next = loadCustomHairStyles().filter((d) => d.id !== id);
   if (typeof localStorage !== 'undefined') {
-    localStorage.setItem(CUSTOM_HAIRS_STORAGE_KEY, JSON.stringify(next));
+    try {
+      localStorage.setItem(CUSTOM_HAIRS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      return loadCustomHairStyles();
+    }
   }
   return next;
 }
@@ -486,7 +498,11 @@ export function saveCustomFacialHair(def: CustomFacialHairDef): CustomFacialHair
   const existing = loadCustomFacialHairs().filter((d) => d.id !== def.id);
   const next = [def, ...existing].slice(0, 48);
   if (typeof localStorage !== 'undefined') {
-    localStorage.setItem(CUSTOM_FACIALS_STORAGE_KEY, JSON.stringify(next));
+    try {
+      localStorage.setItem(CUSTOM_FACIALS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      return loadCustomFacialHairs();
+    }
   }
   return next;
 }
@@ -494,7 +510,11 @@ export function saveCustomFacialHair(def: CustomFacialHairDef): CustomFacialHair
 export function deleteCustomFacialHair(id: string): CustomFacialHairDef[] {
   const next = loadCustomFacialHairs().filter((d) => d.id !== id);
   if (typeof localStorage !== 'undefined') {
-    localStorage.setItem(CUSTOM_FACIALS_STORAGE_KEY, JSON.stringify(next));
+    try {
+      localStorage.setItem(CUSTOM_FACIALS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      return loadCustomFacialHairs();
+    }
   }
   return next;
 }

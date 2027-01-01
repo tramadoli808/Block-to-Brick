@@ -292,6 +292,19 @@ export const IsoPrisonCanvas: React.FC<IsoPrisonCanvasProps> = React.memo(({
   const [activeZoneId, setActiveZoneId] = useState<PrisonZoneId | null>(null);
   const [zoomPct, setZoomPct] = useState(95);
   const [solitaryWarning, setSolitaryWarning] = useState<string | null>(null);
+  const solitaryTimerRef = useRef<number | null>(null);
+
+  const flashSolitaryWarning = useCallback((msg: string, durationMs = 2600) => {
+    setSolitaryWarning(msg);
+    if (solitaryTimerRef.current !== null) window.clearTimeout(solitaryTimerRef.current);
+    solitaryTimerRef.current = window.setTimeout(() => setSolitaryWarning(null), durationMs);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (solitaryTimerRef.current !== null) window.clearTimeout(solitaryTimerRef.current);
+    };
+  }, []);
 
   const commitZoomPct = useCallback((z: number) => {
     const pct = Math.round(z * 100);
@@ -336,12 +349,11 @@ export const IsoPrisonCanvas: React.FC<IsoPrisonCanvasProps> = React.memo(({
         return null;
       });
       if (!prevNightRef.current) {
-        setSolitaryWarning('Night lockdown — returned to Pod B until Day Yard.');
-        window.setTimeout(() => setSolitaryWarning(null), 2800);
+        flashSolitaryWarning('Night lockdown — returned to Pod B until Day Yard.', 2800);
       }
     }
     prevNightRef.current = isNightLockdown;
-  }, [campus, inSolitary, isNightLockdown, state.player.hp]);
+  }, [campus, inSolitary, isNightLockdown, state.player.hp, flashSolitaryWarning]);
 
   const centerOn = useCallback((col: number, row: number, zoom: number, smooth = true) => {
     const el = containerRef.current;
@@ -534,10 +546,9 @@ export const IsoPrisonCanvas: React.FC<IsoPrisonCanvasProps> = React.memo(({
           setSolitaryWarning(null);
           playSfx('click', state.settings.muted);
         } else if (zoneId) {
-          setSolitaryWarning('Locked during solitary confinement — only emergency med or escape.');
           setActiveZoneId(null);
           playSfx('click', state.settings.muted);
-          window.setTimeout(() => setSolitaryWarning(null), 2600);
+          flashSolitaryWarning('Locked during solitary confinement — only emergency med or escape.', 2600);
         }
         return;
       }
@@ -549,10 +560,9 @@ export const IsoPrisonCanvas: React.FC<IsoPrisonCanvasProps> = React.memo(({
           setSolitaryWarning(null);
           playSfx('click', state.settings.muted);
         } else {
-          setSolitaryWarning('Night lockdown — locked in Pod B until Day Yard.');
           setActiveZoneId(null);
           playSfx('click', state.settings.muted);
-          window.setTimeout(() => setSolitaryWarning(null), 2600);
+          flashSolitaryWarning('Night lockdown — locked in Pod B until Day Yard.', 2600);
         }
         return;
       }

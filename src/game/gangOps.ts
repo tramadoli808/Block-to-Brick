@@ -11,7 +11,7 @@ import {
   setPairTreaty,
   syncGangLeadersFromNpcs,
 } from './gangPolitics';
-import { getActiveSectorKey, isRecordInActiveSector, isRegionActive } from './region';
+import { getActiveSectorKey, isNpcInActiveSector, isRecordInActiveSector, isRegionActive } from './region';
 import { recordPlayerCrime } from './prisonAndCourt';
 import type { GameState, Gang, GangId, GangMission, Gender, Npc, NpcGroup, RacketRecord, RegionSectorKey, Tile } from './types';
 
@@ -315,7 +315,9 @@ export function runGangOperation(
   const carry = p.carryWeaponId ? p.weapons.find((w) => w.id === p.carryWeaponId) : undefined;
   const wepBoost = carry && (carry.maxAmmo === 0 || carry.ammo > 0) ? carry.damage * 0.004 : 0;
   const streetBonus = ((p.skills?.street ?? 12) * 0.0025);
-  const allies = next.npcs.filter((n) => n.alive && !n.inPrison && n.gangId === gId && n.bond >= 20).length;
+  const allies = next.npcs.filter(
+    (n) => n.alive && !n.inPrison && isNpcInActiveSector(next, n) && n.gangId === gId && n.bond >= 20
+  ).length;
 
   const boostLeaderBond = (delta: number) => {
     const leader = next.npcs.find((n) => n.alive && n.gangId === gId && n.name === gang.leaderName);
@@ -331,9 +333,9 @@ export function runGangOperation(
       if (!canUseTurnAction(prev, 'gang:order_crew_hit', 1)) {
         return { state: prev, ok: false, msg: 'Already sent a crew hit squad this month.' };
       }
-      const freeCrew = next.npcs.filter((n) => n.alive && !n.inPrison && n.gangId === gId);
+      const freeCrew = next.npcs.filter((n) => n.alive && !n.inPrison && isNpcInActiveSector(next, n) && n.gangId === gId);
       if (freeCrew.length < 2) {
-        return { state: prev, ok: false, msg: 'Need at least 2 active soldiers outside County.' };
+        return { state: prev, ok: false, msg: 'Need at least 2 active soldiers in this city outside County.' };
       }
       const allRivalTiles = next.tiles.filter(
         (t) =>
@@ -438,21 +440,25 @@ export function runGangOperation(
       }
       const rival = next.gangs.find((g) => g.id === targetGangId && g.id !== gId && g.isActive);
       if (!rival) return { state: prev, ok: false, msg: 'Select an active rival gang first.' };
-      const freeCrew = next.npcs.filter((n) => n.alive && !n.inPrison && n.gangId === gId);
+      const freeCrew = next.npcs.filter((n) => n.alive && !n.inPrison && isNpcInActiveSector(next, n) && n.gangId === gId);
       if (freeCrew.length < 2) {
-        return { state: prev, ok: false, msg: 'Need at least 2 active soldiers outside County.' };
+        return { state: prev, ok: false, msg: 'Need at least 2 active soldiers in this city outside County.' };
       }
       if ((gang.treasury ?? 0) < 220) {
         return { state: prev, ok: false, msg: 'Crew treasury needs $220 for a boss hit squad.' };
       }
       const bossNpc =
-        (targetNpcId ? next.npcs.find((n) => n.id === targetNpcId && n.alive && n.gangId === rival.id) : null) ??
-        next.npcs.find((n) => n.alive && n.gangId === rival.id && n.name === rival.leaderName) ??
-        next.npcs.filter((n) => n.alive && n.gangId === rival.id).sort((a, b) => b.crewRank - a.crewRank)[0] ??
+        (targetNpcId
+          ? next.npcs.find((n) => n.id === targetNpcId && n.alive && !n.inPrison && isNpcInActiveSector(next, n) && n.gangId === rival.id)
+          : null) ??
+        next.npcs.find((n) => n.alive && !n.inPrison && isNpcInActiveSector(next, n) && n.gangId === rival.id && n.name === rival.leaderName) ??
+        next.npcs
+          .filter((n) => n.alive && !n.inPrison && isNpcInActiveSector(next, n) && n.gangId === rival.id)
+          .sort((a, b) => b.crewRank - a.crewRank)[0] ??
         null;
       const bossLabel = bossNpc?.name ?? (rival.leaderName || `${rival.tag} leadership`);
       if (!bossNpc && !rival.leaderName) {
-        return { state: prev, ok: false, msg: `${rival.name} has no active leader to hit right now.` };
+        return { state: prev, ok: false, msg: `${rival.name} has no active leader on these streets right now.` };
       }
       recordTurnAction(next, 'gang:boss_hit');
       gang.treasury = Math.max(0, (gang.treasury ?? 0) - 220);
@@ -471,7 +477,7 @@ export function runGangOperation(
             tileId: turfTile.id,
             col: turfTile.col,
             row: turfTile.row,
-            sectorKey: getActiveSectorKey(next),
+            sectorKey: isRegionActive(next) ? getActiveSectorKey(next) : undefined,
             yearDied: next.timeline_year,
             cause: `Hit ordered by ${gang.name}`,
             rank: bossNpc?.role ?? `${rival.tag} Shot Caller`,
@@ -540,8 +546,8 @@ export function runGangOperation(
       }
       const rival = next.gangs.find((g) => g.id === targetGangId && g.id !== gId && g.isActive);
       if (!rival) return { state: prev, ok: false, msg: 'Select an active rival gang to shake down.' };
-      const freeCrew = next.npcs.filter((n) => n.alive && !n.inPrison && n.gangId === gId);
-      if (freeCrew.length < 1) return { state: prev, ok: false, msg: 'Need at least 1 active crew member.' };
+      const freeCrew = next.npcs.filter((n) => n.alive && !n.inPrison && isNpcInActiveSector(next, n) && n.gangId === gId);
+      if (freeCrew.length < 1) return { state: prev, ok: false, msg: 'Need at least 1 active crew member in this city.' };
       recordTurnAction(next, 'gang:squad_shakedown');
       const rivalTurf = next.tiles.filter((t) => !t.isRoad && t.gangId === rival.id);
       const haul = 140 + Math.min(220, rivalTurf.length * 28) + Math.floor(rng() * 90);
@@ -743,7 +749,7 @@ export function runGangOperation(
       return { state: prev, ok: false, msg: 'Already claimed an open block this month.' };
     }
     const fee = 60;
-    if (p.cash + p.bank < fee) {
+    if (Math.max(0, p.cash) + Math.max(0, p.bank) < fee) {
       return { state: prev, ok: false, msg: `Need $${fee} for paint, lookout fees, and corner buy-in.` };
     }
     const openTiles = next.tiles.filter(isClaimableOpenTile);
@@ -760,7 +766,7 @@ export function runGangOperation(
       return { state: prev, ok: false, msg: 'No unclaimed blocks left on the map!' };
     }
     recordTurnAction(next, 'gang:claim_block');
-    const fromBank = Math.min(p.bank, fee);
+    const fromBank = Math.max(0, Math.min(Math.max(0, p.bank), fee));
     p.bank -= fromBank;
     p.cash -= fee - fromBank;
     target.gangId = gId;
@@ -793,9 +799,13 @@ export function runGangOperation(
     const rival = next.gangs.find((g) => g.id === targetGangId && g.id !== gId && g.isActive);
     if (!rival) return { state: prev, ok: false, msg: 'Select an active rival gang.' };
     const bossNpc =
-      (targetNpcId ? next.npcs.find((n) => n.id === targetNpcId && n.alive && n.gangId === rival.id) : null) ??
-      next.npcs.find((n) => n.alive && n.gangId === rival.id && n.name === rival.leaderName) ??
-      next.npcs.filter((n) => n.alive && n.gangId === rival.id).sort((a, b) => b.crewRank - a.crewRank)[0] ??
+      (targetNpcId
+        ? next.npcs.find((n) => n.id === targetNpcId && n.alive && !n.inPrison && isNpcInActiveSector(next, n) && n.gangId === rival.id)
+        : null) ??
+      next.npcs.find((n) => n.alive && !n.inPrison && isNpcInActiveSector(next, n) && n.gangId === rival.id && n.name === rival.leaderName) ??
+      next.npcs
+        .filter((n) => n.alive && !n.inPrison && isNpcInActiveSector(next, n) && n.gangId === rival.id)
+        .sort((a, b) => b.crewRank - a.crewRank)[0] ??
       null;
     const bossLabel = bossNpc?.name ?? (rival.leaderName || '');
     if (!bossLabel) return { state: prev, ok: false, msg: `${rival.name} has no active boss right now.` };
@@ -818,7 +828,7 @@ export function runGangOperation(
           tileId: turfTile.id,
           col: turfTile.col,
           row: turfTile.row,
-          sectorKey: getActiveSectorKey(next),
+          sectorKey: isRegionActive(next) ? getActiveSectorKey(next) : undefined,
           yearDied: next.timeline_year,
           cause: `Killed by ${p.name}`,
           rank: bossNpc?.role ?? `${rival.tag} Shot Caller`,

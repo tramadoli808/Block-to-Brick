@@ -311,14 +311,21 @@ export function importAnyStyleJson(raw: string): StylePackImportOutcome {
     const nextOutfits = Array.from(outfitMap.values()).slice(0, 48);
 
     if (typeof localStorage !== 'undefined') {
-      if (parsedHairs.length > 0) {
-        localStorage.setItem(CUSTOM_HAIRS_STORAGE_KEY, JSON.stringify(nextHairs));
-      }
-      if (parsedFacials.length > 0) {
-        localStorage.setItem(CUSTOM_FACIALS_STORAGE_KEY, JSON.stringify(nextFacials));
-      }
-      if (parsedOutfits.length > 0) {
-        localStorage.setItem(CUSTOM_OUTFITS_STORAGE_KEY, JSON.stringify(nextOutfits));
+      try {
+        if (parsedHairs.length > 0) {
+          localStorage.setItem(CUSTOM_HAIRS_STORAGE_KEY, JSON.stringify(nextHairs));
+        }
+        if (parsedFacials.length > 0) {
+          localStorage.setItem(CUSTOM_FACIALS_STORAGE_KEY, JSON.stringify(nextFacials));
+        }
+        if (parsedOutfits.length > 0) {
+          localStorage.setItem(CUSTOM_OUTFITS_STORAGE_KEY, JSON.stringify(nextOutfits));
+        }
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? `Browser storage full: ${err.message}` : 'Browser storage full — could not save imported pack.',
+        };
       }
     }
     const savedOverrides =

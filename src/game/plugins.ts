@@ -298,12 +298,12 @@ export const economyPlugin: GamePlugin = {
         } else if (state.region) {
           const sec = state.region.sectors[r.sectorKey ?? 'C'];
           const patch = sec?.snapshot?.tilePatches.find((t) => t.id === r.tileId);
-          ownerGang = patch?.gangId ?? null;
+          ownerGang = patch?.turfOwnerId ?? patch?.gangId ?? null;
         }
-        if (!tileExists || (ownerGang && ownerGang !== p.gangId && !p.gangId)) {
+        if (!tileExists) {
           continue;
         }
-        if (ownerGang && p.gangId && ownerGang !== p.gangId) {
+        if (ownerGang && ownerGang !== p.gangId) {
           addFeed({
             category: 'gang',
             sectorKey: isRegionActive(state) ? (r.sectorKey ?? 'C') : undefined,
@@ -355,7 +355,9 @@ export const gangWarPlugin: GamePlugin = {
   defaultEnabled: true,
   disableNote: 'Turning off pauses gang wars and clears war-triggered street ambushes.',
   onDisable: (state) => {
-    state.pendingAmbush = null;
+    if (state.pendingAmbush?.source === 'gangs') {
+      state.pendingAmbush = null;
+    }
     if (state.pendingEvent?.templateId === 'auto_gang_war_hit') {
       state.pendingEvent = null;
     }
@@ -379,8 +381,22 @@ export const policeAndPrisonPlugin: GamePlugin = {
     state.prison = null;
     state.player.prisonMonths = 0;
     state.pendingTrial = null;
+    state.pendingCheckpoint = null;
+    if (
+      state.pendingEvent &&
+      (state.pendingEvent.templateId === 'sweep' ||
+        state.pendingEvent.templateId === 'auto_cop_shakedown' ||
+        state.pendingEvent.templateId === 'evt_witness_corner')
+    ) {
+      state.pendingEvent = null;
+    }
     state.player.wantedFugitive = false;
     state.city.policeSweepActive = false;
+    if (state.region?.sectors) {
+      for (const sec of Object.values(state.region.sectors)) {
+        sec.policeSweepActive = false;
+      }
+    }
     state.player.heat = Math.min(state.player.heat, 35);
     return state;
   },
@@ -645,7 +661,9 @@ export const nemesisHuntPlugin: GamePlugin = {
   defaultEnabled: true,
   disableNote: 'Turning off pauses rival hunts/vandalism and clears active rival ambushes.',
   onDisable: (state) => {
-    state.pendingAmbush = null;
+    if (state.pendingAmbush && (!state.pendingAmbush.source || state.pendingAmbush.source === 'nemesis')) {
+      state.pendingAmbush = null;
+    }
     if (
       state.pendingEvent &&
       (state.pendingEvent.templateId === 'nem_suburb_knock' ||
@@ -797,6 +815,7 @@ export const nemesisHuntPlugin: GamePlugin = {
         remainingPath: [],
         prevCol: p.tileCol,
         prevRow: p.tileRow,
+        source: 'nemesis',
       };
       addFeed({
         category: 'conflict',
@@ -873,7 +892,7 @@ export const eventsPlugin: GamePlugin = {
   description: 'BitLife-style unprompted progression drama (family, rivals, shot callers, prison pod) + street choice events.',
   defaultEnabled: true,
   onEventRoll: ({ state, rng }): PendingEvent | null => {
-    if (state.pendingEvent || state.pendingTrial || state.player.dead) return null;
+    if (state.pendingEvent || state.pendingTrial || state.player.dead || state.player.retired) return null;
 
     // 1. High-frequency BitLife automatic progression drama (runs free & inside County!)
     const autoEvt = rollAutoProgressionEvent(state, rng);
@@ -895,11 +914,19 @@ export const eventsPlugin: GamePlugin = {
     const job = p.jobId ? JOBS.find((j) => j.id === p.jobId) : null;
 
     const livingHomie = state.npcs.find((n) => n.alive && !n.inPrison && isNpcInActiveSector(state, n) && (n.group === 'homie' || n.group === 'crew'));
-    const livingFam = state.npcs.find((n) => n.alive && !n.inPrison && n.group === 'family');
-    const momNpc = state.npcs.find((n) => n.alive && n.role === 'Mother');
-    const dadNpc = state.npcs.find((n) => n.alive && n.role === 'Father');
-    const sibNpc = state.npcs.find((n) => n.alive && (n.role.toLowerCase().includes('sibling') || n.role.toLowerCase().includes('brother') || n.role.toLowerCase().includes('sister')));
-    const elderNpc = state.npcs.find((n) => n.alive && (n.role === 'Grandma' || n.role === 'Aunty'));
+    const livingFam = state.npcs.find((n) => n.alive && !n.inPrison && isNpcInActiveSector(state, n) && n.group === 'family');
+    const momNpc = state.npcs.find((n) => n.alive && !n.inPrison && isNpcInActiveSector(state, n) && n.role === 'Mother');
+    const dadNpc = state.npcs.find((n) => n.alive && !n.inPrison && isNpcInActiveSector(state, n) && n.role === 'Father');
+    const sibNpc = state.npcs.find(
+      (n) =>
+        n.alive &&
+        !n.inPrison &&
+        isNpcInActiveSector(state, n) &&
+        (n.role.toLowerCase().includes('sibling') || n.role.toLowerCase().includes('brother') || n.role.toLowerCase().includes('sister'))
+    );
+    const elderNpc = state.npcs.find(
+      (n) => n.alive && !n.inPrison && isNpcInActiveSector(state, n) && (n.role === 'Grandma' || n.role === 'Aunty')
+    );
     const nemesisOn = isPluginActive(state, 'nemesis');
     const policeOn = isPluginActive(state, 'police');
     const livingRival = nemesisOn
@@ -1320,7 +1347,9 @@ export const transitAmbushPlugin: GamePlugin = {
   defaultEnabled: true,
   disableNote: 'Turning off clears any blocking mid-transit ambush.',
   onDisable: (state) => {
-    state.pendingAmbush = null;
+    if (state.pendingAmbush && (!state.pendingAmbush.source || state.pendingAmbush.source === 'transit')) {
+      state.pendingAmbush = null;
+    }
     return state;
   },
   onTransitCheck: ({ state, rng }, tile: Tile): PendingAmbush | null => {
@@ -1454,6 +1483,7 @@ export const transitAmbushPlugin: GamePlugin = {
       remainingPath: [],
       prevCol: p.tileCol,
       prevRow: p.tileRow,
+      source: 'transit',
     };
   },
 };
@@ -1564,7 +1594,12 @@ export function togglePluginSafe(
     note = ' Active sentence/warrant cleared.';
   } else if (pluginId === REGION_PLUGIN_ID && prev.region && prev.region.activeSectorKey !== 'C') {
     note = ' Returned safely to home city.';
-  } else if ((pluginId === 'nemesis' || pluginId === 'transit_ambush') && prev.pendingAmbush) {
+  } else if (
+    prev.pendingAmbush &&
+    ((pluginId === 'nemesis' && (!prev.pendingAmbush.source || prev.pendingAmbush.source === 'nemesis')) ||
+      (pluginId === 'transit_ambush' && (!prev.pendingAmbush.source || prev.pendingAmbush.source === 'transit')) ||
+      (pluginId === 'gangs' && prev.pendingAmbush.source === 'gangs'))
+  ) {
     note = ' Active ambush cleared.';
   }
   if (plugin?.onDisable) next = plugin.onDisable(next, helpers);

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, Copy, Dices, Plus, RotateCcw, Save, Trash2 } from 'lucide-react';
 import {
   GANG_COLOR_SWATCHES,
@@ -39,10 +39,18 @@ export const GangCustomizerPanel: React.FC<GangCustomizerPanelProps> = ({
 }) => {
   const [expandedId, setExpandedId] = useState<string | null>(gangs[0]?.id ?? null);
   const [savedNote, setSavedNote] = useState<string | null>(null);
+  const noteTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (noteTimerRef.current !== null) window.clearTimeout(noteTimerRef.current);
+    };
+  }, []);
 
   const flashNote = (msg: string) => {
     setSavedNote(msg);
-    window.setTimeout(() => {
+    if (noteTimerRef.current !== null) window.clearTimeout(noteTimerRef.current);
+    noteTimerRef.current = window.setTimeout(() => {
       setSavedNote((prev) => (prev === msg ? null : prev));
     }, 2200);
   };

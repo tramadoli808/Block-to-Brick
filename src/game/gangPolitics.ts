@@ -5,7 +5,7 @@ import {
   getNeighbors,
   getTurfValueScore,
 } from './cityGenerator';
-import { getActiveSectorKey } from './region';
+import { getActiveSectorKey, isNpcInActiveSector } from './region';
 import {
   deriveGangTag,
   generateDistrictAnchoredGangName,
@@ -454,6 +454,9 @@ export function promoteSuccessorFromMembers(
     )
     .sort((a, b) => {
       if (Number(a.inPrison) !== Number(b.inPrison)) return Number(a.inPrison) - Number(b.inPrison);
+      const aHere = Number(isNpcInActiveSector(state, a));
+      const bHere = Number(isNpcInActiveSector(state, b));
+      if (aHere !== bHere) return bHere - aHere;
       if (b.crewRank !== a.crewRank) return b.crewRank - a.crewRank;
       return b.bond - a.bond;
     });

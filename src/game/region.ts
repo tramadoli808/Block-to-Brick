@@ -2477,11 +2477,12 @@ export function resolveRegionCheckpoint(
       );
     }
     // Failed escape: crash/damaged & turned back with heat/HP loss
+    const policeOn = next.settings?.enabledPlugins?.police ?? true;
     const dmg = 16 + Math.floor(rng() * 14);
     p.hp = clamp(p.hp - dmg, 1, p.maxHp);
     p.heat = clamp(p.heat + 22, 0, 100);
     p.stress = clamp(p.stress + 18, 0, 100);
-    if (chk.wantedFugitive || chk.hasHotWeapon) {
+    if (policeOn && (chk.wantedFugitive || chk.hasHotWeapon)) {
       p.wantedFugitive = true;
       next.prison = createPrisonState(5, rng, p.gender);
       p.prisonMonths = next.prison.monthsLeft;
@@ -2506,11 +2507,12 @@ export function resolveRegionCheckpoint(
 
   // 'submit' — full trunk/bag search
   next.pendingCheckpoint = null;
+  const policeOn = next.settings?.enabledPlugins?.police ?? true;
   const carryHot = chk.hasHotWeapon;
   const bustedFugitive = chk.wantedFugitive || (carryHot && chk.severity !== 'routine');
-  if (bustedFugitive) {
+  if (policeOn && bustedFugitive) {
     next.player.cargoManifest = {};
-    recordPlayerCrime(p, carryHot ? 'weapons' as never : 'robbery');
+    recordPlayerCrime(p, carryHot ? 'weapons' : 'robbery');
     const months = carryHot ? 6 : 4;
     next.prison = createPrisonState(months, rng, p.gender);
     p.prisonMonths = next.prison.monthsLeft;
@@ -2520,6 +2522,24 @@ export function resolveRegionCheckpoint(
       state: next,
       checkpointTriggered: true,
     };
+  }
+  if (!policeOn && bustedFugitive) {
+    const fine = Math.min(p.cash, 140 + getPlayerCargoUsed(next) * 14);
+    p.cash -= fine;
+    next.player.cargoManifest = {};
+    p.heat = clamp(p.heat + 12, 0, 100);
+    if (target) target.playerHeat = clamp(target.playerHeat + 12, 0, 100);
+    return finalizeSectorArrival(
+      next,
+      chk.fromKey,
+      chk.targetKey,
+      chk.method,
+      chk.fareCost + fine,
+      `Security sweep seized contraband and fined -$${fine} (County/Police module paused).`,
+      true,
+      rng,
+      npcFactory
+    );
   }
 
   if (chk.hasContraband) {
@@ -2862,6 +2882,16 @@ export function tickRegionMonthly(
         name: `${dest.name.split(' ')[0]} ${strongHome.name}`,
         tag: `${strongHome.tag.slice(0, 3)}${dest.key.slice(0, 1)}`,
         strength: clamp(Math.round(strongHome.strength * 0.65), 35, 72),
+        leaderName: '',
+        leaders: [],
+        fallenLeaders: [],
+        leaderVacancyUntilTurn: 0,
+        leaderDeaths: 0,
+        shotCallerTurnsDown: 0,
+        grudge: 'none',
+        relation: 0,
+        cavalryActive: false,
+        weaponStash: [],
         isSatellite: true,
         originSectorKey: activeKey,
         parentRegionalGangId: strongHome.id,

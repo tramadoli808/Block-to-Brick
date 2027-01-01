@@ -1129,20 +1129,41 @@ export function returnBorrowedWeapon(prev: GameState, weaponId: string): { state
   if (!wSrc || !wSrc.ownerId || wSrc.ownerId === 'player') {
     return { state: prev, ok: false, msg: 'That weapon isn’t borrowed.' };
   }
-  const ownerSrc = prev.npcs.find((n) => n.id === wSrc.ownerId && n.alive);
+  const ownerSrc = prev.npcs.find((n) => n.id === wSrc.ownerId);
   const next = cloneGameState(prev);
   const idx = next.player.weapons.findIndex((x) => x.id === weaponId);
-  const [returned] = next.player.weapons.splice(idx, 1);
-  if (next.player.carryWeaponId === weaponId) next.player.carryWeaponId = null;
+  if (idx < 0) return { state: prev, ok: false, msg: 'Weapon not found.' };
+
+  if (ownerSrc && !ownerSrc.alive) {
+    const kept = next.player.weapons[idx];
+    kept.ownerId = 'player';
+    kept.custody = 'player';
+    kept.custodyNpcId = undefined;
+    next.feed.unshift({
+      id: uid('f'),
+      turn: next.turn,
+      month: next.month,
+      year: next.timeline_year,
+      category: 'life',
+      location: 'Personal Stash',
+      title: `Kept ${kept.name} After ${ownerSrc.name} Passed`,
+      body: `${ownerSrc.name} is gone, so nobody came calling for ${kept.name}. It stays in your arsenal now.`,
+      deltas: [{ label: 'ownership kept', tone: 'gold' }],
+    });
+    return { state: next, ok: true, msg: `${ownerSrc.name} passed away — you kept ${kept.name}.` };
+  }
 
   if (ownerSrc) {
     if (!Boolean(prev.prison) && !Boolean(ownerSrc.inPrison) && !isNpcInActiveSector(prev, ownerSrc)) {
       return { state: prev, ok: false, msg: `${ownerSrc.name} is in ${getSectorDisplayName(prev, ownerSrc.sectorKey)}.` };
     }
-    const owner = next.npcs.find((n) => n.id === ownerSrc.id)!;
+    const owner = next.npcs.find((n) => n.id === ownerSrc.id);
+    if (!owner) return { state: prev, ok: false, msg: 'Original owner unavailable.' };
     if (Boolean(next.prison) !== Boolean(owner.inPrison)) {
       return { state: prev, ok: false, msg: `${owner.name} isn’t in the same spot to take it back.` };
     }
+    const [returned] = next.player.weapons.splice(idx, 1);
+    if (next.player.carryWeaponId === weaponId) next.player.carryWeaponId = null;
     if (!owner.heldWeapons) owner.heldWeapons = [];
     returned.custody = 'npc';
     returned.custodyNpcId = owner.id;
@@ -1172,15 +1193,24 @@ export function returnBorrowedWeapon(prev: GameState, weaponId: string): { state
   }
 
   // Owner was a gang stash
-  const g = next.gangs.find((x) => x.id === returned.ownerId);
+  const g = next.gangs.find((x) => x.id === wSrc.ownerId);
   if (g) {
+    const [returned] = next.player.weapons.splice(idx, 1);
+    if (next.player.carryWeaponId === weaponId) next.player.carryWeaponId = null;
     if (!g.weaponStash) g.weaponStash = [];
     returned.custody = 'gang_stash';
     returned.custodyNpcId = undefined;
     if (returned.hot) returned.coolMonthsLeft = 2;
     g.weaponStash.push(returned);
+    return { state: next, ok: true, msg: `Returned ${returned.name} to crew stash.` };
   }
-  return { state: next, ok: true, msg: `Returned ${returned.name} to crew stash.` };
+
+  // Fallback if neither NPC nor gang record exists anymore: transfer ownership cleanly instead of destroying weapon
+  const kept = next.player.weapons[idx];
+  kept.ownerId = 'player';
+  kept.custody = 'player';
+  kept.custodyNpcId = undefined;
+  return { state: next, ok: true, msg: `Original holder unavailable — kept ${kept.name} in your arsenal.` };
 }
 
 export function depositWeaponToGangStash(prev: GameState, weaponId: string): { state: GameState; ok: boolean; msg: string } {
