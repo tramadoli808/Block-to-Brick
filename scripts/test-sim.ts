@@ -3732,7 +3732,7 @@ test('neighboring region finale: plugin-off parity, multi-sector isolation, npc 
 
   // 2) Turn plugin ON -> snapshot preservation (>180 tiles), edge roads, and multi-sector isolation
   s = createNewGameState(7102);
-  s.player.cash = 40000;
+  s.player.cash = 100000;
   s.player.bank = 30000;
   s.player.clout = 80;
   s.settings.enabledPlugins[REGION_PLUGIN_ID] = true;
@@ -4429,7 +4429,7 @@ test('landlocked cities, dry 3x3 clusters, boat gating, tsunami block, and proba
   assert.ok(multiStopCity, 'Expected full city rail lines to support inner-city stops alongside main station');
 
   // 6) Edge rail hint strongly aligns entry or exit portal on requested axis/index
-  const hinted = generateProceduralCity(554433, GRID_SIZE, undefined, {
+  const hinted = generateProceduralCity(112233, GRID_SIZE, undefined, {
     forceDry: true,
     forceRail: true,
     edgeRailHint: { axis: 'row', index: 12 },

@@ -3763,7 +3763,12 @@ function planRailCorridor(
     const preferredShape: RailCorridorShape =
       shapeRoll < 0.36 ? 'straight' : shapeRoll < 0.70 ? 'l_bend' : 's_curve';
     const shapePool = scored.filter((s) => s.shape === preferredShape);
-    const activePool = (shapePool.length > 0 ? shapePool : scored).sort((a, b) => b.score - a.score);
+    const maxAllScore = scored.reduce((m, s) => (s.score > m ? s.score : m), -Infinity);
+    const maxShapeScore = shapePool.reduce((m, s) => (s.score > m ? s.score : m), -Infinity);
+    const preferAllForHint = Boolean(opts.edgeRailHint && maxAllScore - maxShapeScore > 20);
+    const activePool = (shapePool.length > 0 && !preferAllForHint ? shapePool : scored).sort(
+      (a, b) => b.score - a.score
+    );
     const topScore = activePool[0].score;
     const topTier = activePool.filter((c) => c.score >= topScore - 7).slice(0, 6);
     chosen = topTier[Math.floor(rng() * topTier.length)] ?? activePool[0];
