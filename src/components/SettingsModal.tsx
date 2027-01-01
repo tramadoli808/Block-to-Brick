@@ -56,12 +56,16 @@ import { DEFAULT_RADIO_SETTINGS, type RadioSnapshot, radioEngine } from '../game
 import { CRISIS_META } from '../game/engine';
 import type { CityCrisisKind, CrisisFrequencySetting, GameSettings, GameState, Gang, RadioSettings } from '../game/types';
 import {
+  type BuiltInHairOverride,
   type CustomFacialHairDef,
   type CustomHairStyleDef,
   deleteCustomFacialHair,
   deleteCustomHairStyle,
+  loadBuiltInHairOverrides,
   loadCustomFacialHairs,
   loadCustomHairStyles,
+  resetAllBuiltInHairOverrides,
+  resetBuiltInHairOverride,
 } from '../game/customHairs';
 import {
   type CustomOutfitDef,
@@ -209,6 +213,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [testDialogueSample, setTestDialogueSample] = useState<{ quote: string; rumor: string } | null>(null);
   const [testGangSample, setTestGangSample] = useState<Gang[] | null>(null);
   const [customHairs, setCustomHairs] = useState<CustomHairStyleDef[]>(() => loadCustomHairStyles());
+  const [builtInOverrides, setBuiltInOverrides] = useState<Partial<Record<import('../game/types').HairStyle, BuiltInHairOverride>>>(() =>
+    loadBuiltInHairOverrides()
+  );
   const [customFacials, setCustomFacials] = useState<CustomFacialHairDef[]>(() => loadCustomFacialHairs());
   const [customOutfits, setCustomOutfits] = useState<CustomOutfitDef[]>(() => loadCustomOutfits());
   const [stylePackName, setStylePackName] = useState('My Style Pack');
@@ -1218,7 +1225,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     activeDialoguePools.slangBlock.length +
                     activeDialoguePools.slangFight.length +
                     activeDialoguePools.slangRespect.length;
-                  const styleCount = customHairs.length + customFacials.length + customOutfits.length;
+                  const styleCount =
+                    customHairs.length +
+                    Object.keys(builtInOverrides).length +
+                    customFacials.length +
+                    customOutfits.length;
                   return (
                     <>
                       <button
@@ -1895,7 +1906,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               {/* STYLE STUDIO PACKS (HAIR, FACIAL HAIR & OUTFITS) */}
               {customSubTab === 'styles' && (() => {
-                const totalStyles = customHairs.length + customFacials.length + customOutfits.length;
+                const overrideList = Object.values(builtInOverrides).filter(
+                  (v): v is BuiltInHairOverride => Boolean(v)
+                );
+                const overrideCount = overrideList.length;
+                const totalStyles =
+                  customHairs.length + overrideCount + customFacials.length + customOutfits.length;
                 const previewSkin = state.player.skinTone || '#b07a52';
                 const previewHairCol = state.player.hairColor || '#181414';
                 const previewShirt = state.player.shirtColor || '#3a4a5e';
@@ -1909,6 +1925,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     return;
                   }
                   setCustomHairs(res.hairs);
+                  setBuiltInOverrides(res.hairOverrides);
                   setCustomFacials(res.facialStyles);
                   setCustomOutfits(res.outfits);
                   const summary = formatImportSummary(res);
@@ -1941,6 +1958,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     hairs: customHairs,
                     facialStyles: customFacials,
                     outfits: customOutfits,
+                    builtInHairOverrides: overrideCount > 0 ? builtInOverrides : undefined,
                   });
                   const filename = `${slugifyFilename(stylePackName, 'style-pack')}.json`;
                   downloadJsonFile(filename, json);
@@ -1956,6 +1974,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     hairs: customHairs,
                     facialStyles: customFacials,
                     outfits: customOutfits,
+                    builtInHairOverrides: overrideCount > 0 ? builtInOverrides : undefined,
                   });
                   try {
                     await navigator.clipboard.writeText(json);
@@ -1974,11 +1993,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <div>
                           <h4 className="text-xs font-semibold text-[#ecebe4]">Style Studio Packs</h4>
                           <p className="text-[10px] text-[#9896a3]">
-                            Import custom hair, facial hair, or outfits from v2 packs, legacy packs, arrays, or single items. Ready in Setup &amp; Fade Lab right away.
+                            Import custom hair, built-in overrides, facial hair, or outfits from v2 packs, arrays, or single items.
                           </p>
                         </div>
                         <span className="text-[10px] tabular-nums text-[#4fb477] whitespace-nowrap shrink-0">
-                          {customHairs.length} hair · {customFacials.length} facial · {customOutfits.length} outfit
+                          {customHairs.length} hair{overrideCount > 0 ? ` · ${overrideCount} ovr` : ''} · {customFacials.length} facial · {customOutfits.length} outfit
                         </span>
                       </div>
 
@@ -2085,6 +2104,60 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </div>
                     ) : (
                       <div className="space-y-3">
+                        {overrideCount > 0 && (
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between text-[11px] font-semibold text-[#d6a754]">
+                              <span>Overwritten Built-In Hair ({overrideCount})</span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setBuiltInOverrides(resetAllBuiltInHairOverrides());
+                                  setStyleFeedback({ kind: 'ok', text: 'Reset all built-in hair styles to defaults.' });
+                                }}
+                                className="text-[10px] font-normal text-[#9896a3] hover:text-[#f0a3a3]"
+                              >
+                                Reset All
+                              </button>
+                            </div>
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                              {overrideList.map((ov) => (
+                                <div
+                                  key={ov.id}
+                                  className="flex items-center gap-2.5 border border-[#3a3120] bg-[#0a0a0c] p-2"
+                                >
+                                  <div className="h-9 w-9 shrink-0 overflow-hidden border border-[#262632] bg-[#14141a]">
+                                    <PixelPortrait
+                                      key={`${ov.id}:${ov.updatedAt}`}
+                                      skinTone={previewSkin}
+                                      gender={previewGender}
+                                      hairStyle={ov.id}
+                                      hairColor={previewHairCol}
+                                      shirtColor={previewShirt}
+                                      age={24}
+                                      size={36}
+                                    />
+                                  </div>
+                                  <div className="min-w-0 flex-1">
+                                    <div className="truncate text-[11px] font-semibold text-[#ecebe4]">{ov.id}</div>
+                                    <div className="text-[10px] tabular-nums text-[#9896a3]">
+                                      {ov.backSpans.length + ov.frontSpans.length} spans · edited
+                                    </div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setBuiltInOverrides(resetBuiltInHairOverride(ov.id));
+                                      setStyleFeedback({ kind: 'ok', text: `Reverted "${ov.id}" to default.` });
+                                    }}
+                                    className="h-7 shrink-0 border border-[#262632] bg-[#14141a] px-2 text-[10px] text-[#d8d4c8] hover:border-[#b23a3a] hover:text-[#f0a3a3]"
+                                  >
+                                    Revert
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
                         {customHairs.length > 0 && (
                           <div className="space-y-1.5">
                             <div className="flex items-center justify-between text-[11px] font-semibold text-[#d8d4c8]">

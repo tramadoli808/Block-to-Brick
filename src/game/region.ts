@@ -2097,6 +2097,13 @@ export function finalizeSectorArrival(
       (candidateTile.owner === 'player' ||
         next.properties.some((pr) => (pr.sectorKey ?? 'C') === targetKey && pr.tileId === candidateTile.id))
   );
+  const sectorLeaseRecord = next.player.sectorLeases?.[targetKey];
+  const sectorLeaseMatchesTarget = Boolean(
+    candidateTile &&
+      sectorLeaseRecord &&
+      sectorLeaseRecord.tileId === candidateTile.id &&
+      isValidResidentialHomeTile(candidateTile)
+  );
   const activeLeaseMatchesTarget = Boolean(
     candidateTile &&
       next.player.rentedTileId === candidateTile.id &&
@@ -2113,7 +2120,7 @@ export function finalizeSectorArrival(
   );
 
   let resolvedHome = '';
-  if (candidateIsOwned || activeLeaseMatchesTarget || originStarterMatchesTarget) {
+  if (candidateIsOwned || sectorLeaseMatchesTarget || activeLeaseMatchesTarget || originStarterMatchesTarget) {
     resolvedHome = candidateTile!.id;
   } else if (
     targetKey === 'C' &&
@@ -2130,6 +2137,17 @@ export function finalizeSectorArrival(
     updatedSectorHomes[targetKey] = resolvedHome;
     const resolvedTile = generated.tiles.find((t) => t.id === resolvedHome);
     if (resolvedTile) {
+      if (candidateIsOwned) {
+        next.player.housingStatus = 'owned';
+        next.player.rentedTileId = null;
+        next.player.rentedSectorKey = null;
+      } else if (sectorLeaseMatchesTarget || activeLeaseMatchesTarget) {
+        next.player.housingStatus = 'leased';
+        next.player.rentedTileId = resolvedTile.id;
+        next.player.rentedSectorKey = targetKey;
+      } else if (targetKey === 'C' && !currentlyUnhoused) {
+        next.player.housingStatus = 'starter';
+      }
       next.player.primaryHomeInfo = {
         sectorKey: targetKey,
         tileId: resolvedTile.id,

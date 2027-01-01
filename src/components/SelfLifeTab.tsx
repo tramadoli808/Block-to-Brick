@@ -17,11 +17,12 @@ import {
   getHousingLabel,
   getLoanCap,
   getPrimaryCommittedPartner,
+  getSectorHomesList,
   hasPermanentHome,
   meetsEducation,
   resolveHousingStatus,
 } from '../game/lifeSim';
-import type { EducationLevel, FocusHabitId, GameState, SkillKey } from '../game/types';
+import type { EducationLevel, FocusHabitId, GameState, RegionSectorKey, SkillKey } from '../game/types';
 import { canUseTurnAction, getTurnActionCount } from '../game/utils';
 
 interface SelfLifeTabProps {
@@ -33,6 +34,7 @@ interface SelfLifeTabProps {
   onQuashWarrant: () => void;
   onSetHousing?: (mode: 'street' | 'shelter' | 'car' | 'motel' | 'couch_surf', hostNpcId?: string) => void;
   onSetFocusSlot?: (slotIndex: number, habitId: FocusHabitId | null) => void;
+  onJumpToHome?: (sectorKey: RegionSectorKey, tileId: string) => void;
 }
 
 export const SelfLifeTab: React.FC<SelfLifeTabProps> = ({
@@ -44,6 +46,7 @@ export const SelfLifeTab: React.FC<SelfLifeTabProps> = ({
   onQuashWarrant,
   onSetHousing,
   onSetFocusSlot,
+  onJumpToHome,
 }) => {
   const [editingSlot, setEditingSlot] = useState<number | null>(null);
   const p = state.player;
@@ -54,6 +57,7 @@ export const SelfLifeTab: React.FC<SelfLifeTabProps> = ({
   const bills = computeMonthlyBills(state);
   const housingStatus = resolveHousingStatus(state);
   const housingLabel = getHousingLabel(state);
+  const sectorHomesList = getSectorHomesList(state);
   const permanentHome = hasPermanentHome(state);
   const cleanCar = p.vehicles.find((v) => v.id === p.activeVehicleId && !v.impounded) ?? p.vehicles.find((v) => !v.impounded);
   const bestCouchHost = getEligibleCouchHosts(state)[0] ?? null;
@@ -294,7 +298,65 @@ export const SelfLifeTab: React.FC<SelfLifeTabProps> = ({
               <span className="text-[#9896a3]">Min Loan Payment</span>
               <span className="text-[#ecebe4]">${bills.loanMin}</span>
             </div>
+            {bills.awayLeases > 0 && (
+              <div className="flex justify-between py-1">
+                <span className="text-[#9896a3]">Away Regional Leases</span>
+                <span className="text-[#ecebe4]">${bills.awayLeases}</span>
+              </div>
+            )}
+            {bills.retainers > 0 && (
+              <div className="flex justify-between py-1">
+                <span className="text-[#9896a3]">Security &amp; Legal Retainers</span>
+                <span className="text-[#6fa2d4]">${bills.retainers}</span>
+              </div>
+            )}
+            {bills.hoa > 0 && (
+              <div className="flex justify-between py-1">
+                <span className="text-[#9896a3]">Penthouse HOA</span>
+                <span className="text-[#d6a754]">${bills.hoa}</span>
+              </div>
+            )}
+            {bills.overhead > 0 && (
+              <div className="flex justify-between py-1">
+                <span className="text-[#9896a3]">Empire Overhead</span>
+                <span className="text-[#d6a754]">${bills.overhead}</span>
+              </div>
+            )}
           </div>
+
+          {sectorHomesList.length > 0 && (
+            <div className="space-y-1.5 border border-[#262632] bg-[#0a0a0c] p-2.5 text-[10px]">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-[#ecebe4]">Regional Residences</span>
+                <span className="text-[#d6a754] tabular-nums">{sectorHomesList.length}/9 homes</span>
+              </div>
+              <div className="space-y-1">
+                {sectorHomesList.map((home) => (
+                  <div key={`${home.sectorKey}:${home.tileId}`} className="flex items-center justify-between gap-2">
+                    <span className="truncate text-[#9896a3]">
+                      <span className={home.isActive ? 'font-semibold text-[#4fb477]' : 'text-[#ecebe4]'}>
+                        {home.cityName}
+                      </span>
+                      {' · '}
+                      {home.label} ({home.kind})
+                    </span>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <span className="text-[#9896a3] tabular-nums">${home.monthlyCost}/m</span>
+                      {onJumpToHome && home.isActive && (
+                        <button
+                          type="button"
+                          onClick={() => onJumpToHome(home.sectorKey, home.tileId)}
+                          className="border border-[#262632] bg-[#111115] px-1.5 py-0.5 text-[9px] text-[#ecebe4] hover:border-[#d6a754]"
+                        >
+                          Focus
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           {!permanentHome && (
             <div className="space-y-2 border border-[#b23a3a]/60 bg-[#1a1112] p-2.5 text-[10px]">
               <div className="text-[#e08282]">

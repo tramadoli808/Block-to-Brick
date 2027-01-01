@@ -4,6 +4,7 @@ import { getPoiTile } from './cityGenerator';
 import { JOBS, PRISON_JOBS, STREET_RANKS, WORLD_NEWS_POOL } from './data';
 import { getGangTreatyStatus, rollAutoProgressionEvent } from './worldDrama';
 import { tickWeaponCoolingAndStashes } from './economy';
+import { getLegalSpec, getSecuritySpec } from './empire';
 import { getJobTenureBonus, getJobWorkMode, JOB_AWAY_GRACE_MONTHS } from './interviews';
 import {
   attachCellmateToPrison,
@@ -561,11 +562,21 @@ export const policeAndPrisonPlugin: GamePlugin = {
       activeCrisisKind === 'armageddon';
     state.city.heatLevel = clamp(Math.round(p.heat * 0.65 + (state.city.policeSweepActive ? 14 : 6)), 10, 95);
 
-    if (p.heat >= arrestThreshold && rng() < clamp((p.heat - arrestThreshold + 18) / 100 + sweepBonus + wepHeat + hotWepRisk + hotVehRisk + karmaMod, 0.05, 0.92)) {
+    const legSpec = getLegalSpec(state);
+    const secSpec = getSecuritySpec(state);
+    const baseArrestChance = clamp(
+      (p.heat - arrestThreshold + 18) / 100 + sweepBonus + wepHeat + hotWepRisk + hotVehRisk + karmaMod,
+      0.05,
+      0.92
+    );
+    const arrestChance = baseArrestChance * (1 - legSpec.mitigation);
+    if (p.heat >= arrestThreshold && rng() < arrestChance) {
       // High-heat armed raid shootout risk (fugitive or heat >= 85 with illegal firearm)
-      if ((p.heat >= 85 || p.wantedFugitive) && carryWep && carryWep.illegal && carryWep.kind !== 'melee' && rng() < 0.14) {
-        const fatal = rng() < 0.45 || p.hp <= 42;
-        const dmg = fatal ? p.hp : 34 + Math.floor(rng() * 14);
+      const raidRollChance = secSpec.tier >= 3 ? 0.04 : 0.14;
+      if ((p.heat >= 85 || p.wantedFugitive) && carryWep && carryWep.illegal && carryWep.kind !== 'melee' && rng() < raidRollChance) {
+        const fatal = secSpec.tier >= 3 ? false : rng() < 0.45 || p.hp <= 42;
+        const rawDmg = fatal ? p.hp : 34 + Math.floor(rng() * 14);
+        const dmg = fatal ? rawDmg : Math.max(8, Math.round(rawDmg * (1 - (secSpec.damageCut ?? 0))));
         p.hp = clamp(p.hp - dmg, 0, p.maxHp);
         p.heat = clamp(p.heat + 15, 0, 100);
         adjustCityChaos(state, 10);
@@ -717,7 +728,8 @@ export const nemesisHuntPlugin: GamePlugin = {
     if (pool.length === 0) return;
 
     const tile = state.tiles.find((t) => t.col === p.tileCol && t.row === p.tileRow);
-    const hitChance = clamp(
+    const secSpec = getSecuritySpec(state);
+    const baseHitChance = clamp(
       bloodHunters.length * 0.14 +
         beefHunters.length * 0.08 +
         (warHunters.length > 0 ? 0.11 : 0) +
@@ -726,6 +738,7 @@ export const nemesisHuntPlugin: GamePlugin = {
       0.08,
       0.58
     );
+    const hitChance = baseHitChance * (1 - secSpec.mitigation);
     if (rng() >= hitChance) return;
 
     const hunter = pick(pool, rng);
@@ -801,12 +814,17 @@ export const nemesisHuntPlugin: GamePlugin = {
 
     // 3. Direct Street Attack / Shooting
     const hasLoadedGun = Boolean(carryWep && carryWep.kind !== 'melee' && carryWep.ammo > 0);
-    let dmg = (isSevere ? 22 : 14) + Math.floor(rng() * (isSevere ? 17 : 12));
-    let returnFireText = '';
+    let dmg = Math.max(
+      4,
+      Math.round(
+        ((isSevere ? 22 : 14) + Math.floor(rng() * (isSevere ? 17 : 12))) * (1 - (secSpec.damageCut ?? 0))
+      )
+    );
+    let returnFireText = secSpec.tier > 0 ? ` Your ${secSpec.name} intercepted part of the attack.` : '';
     if (hasLoadedGun && carryWep) {
       carryWep.ammo -= 1;
       carryWep.durability = clamp((carryWep.durability ?? 100) - 8, 0, 100);
-      dmg = Math.max(8, dmg - 8);
+      dmg = Math.max(4, dmg - 8);
       p.heat = clamp(p.heat + 14, 0, 100);
       hunter.bruises = Math.min(3, hunter.bruises + 2);
       if (rng() < 0.28) {
@@ -1403,6 +1421,7 @@ export const transitAmbushPlugin: GamePlugin = {
         0.16
       );
     }
+    chance *= 1 - getSecuritySpec(state).mitigation;
 
     if (rng() >= chance) return null;
 

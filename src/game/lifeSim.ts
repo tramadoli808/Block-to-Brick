@@ -13,11 +13,12 @@ import type {
 } from './types';
 
 import { getActiveSectorKey, isNpcInActiveSector, isRecordInActiveSector, isRegionActive } from './region';
+import { computeEmpireOverhead, getLegalSpec } from './empire';
 import { killNpc } from './mortality';
 import { ensureHoodCultureFields } from './hoodCulture';
 import { nieceNephewRoleLabel, repairLineageState } from './lineage';
 import { canUseTurnAction, clamp, cloneGameState, recordTurnAction, uid } from './utils';
-import type { RegionSectorKey, Tile } from './types';
+import type { RegionSectorKey, Tile, ZoneType } from './types';
 
 export type HousingStatus = NonNullable<GameState['player']['housingStatus']>;
 
@@ -90,6 +91,24 @@ export function ensureLifeFields(state: GameState): void {
   if (p.scannerActiveTurn === undefined) p.scannerActiveTurn = 0;
   if (p.nextPropDiscountPct === undefined) p.nextPropDiscountPct = 0;
   if (!p.sectorHomes) p.sectorHomes = {};
+  if (!p.sectorLeases || typeof p.sectorLeases !== 'object') p.sectorLeases = {};
+  if (p.securityDetailTier === undefined) p.securityDetailTier = 0;
+  if (p.legalRetainerTier === undefined) p.legalRetainerTier = 0;
+  if (p.penthouseLevel === undefined) p.penthouseLevel = 0;
+  if (p.civicEndowment === undefined) p.civicEndowment = 0;
+  if (p.retired === undefined) p.retired = false;
+  if (p.retirementInfo === undefined) p.retirementInfo = null;
+  if (p.rentedTileId && p.rentedSectorKey && !p.sectorLeases[p.rentedSectorKey]) {
+    const rt = state.tiles.find((t) => t.id === p.rentedTileId);
+    if (rt && isValidResidentialHomeTile(rt)) {
+      p.sectorLeases[p.rentedSectorKey] = {
+        tileId: rt.id,
+        label: rt.label,
+        zone: rt.zone,
+        rent: rt.rent,
+      };
+    }
+  }
   const validHome = p.homeTileId ? state.tiles.find((t) => t.id === p.homeTileId) : undefined;
   if (validHome && (p.housingStatus === 'owned' || p.housingStatus === 'leased' || p.housingStatus === 'starter')) {
     p.primaryHomeInfo = {
@@ -222,6 +241,82 @@ export function getHousingLabel(state: GameState): string {
   return 'On the Streets';
 }
 
+export interface SectorHomeEntry {
+  sectorKey: RegionSectorKey;
+  cityName: string;
+  tileId: string;
+  label: string;
+  zone: ZoneType;
+  kind: 'owned' | 'leased' | 'starter';
+  monthlyCost: number;
+  isActive: boolean;
+}
+
+export function getSectorHomesList(state: GameState): SectorHomeEntry[] {
+  const p = state.player;
+  const activeKey = getActiveSectorKey(state);
+  const homesMap = p.sectorHomes ?? {};
+  const leasesMap = p.sectorLeases ?? {};
+  const entries: SectorHomeEntry[] = [];
+
+  for (const [rawKey, tileId] of Object.entries(homesMap)) {
+    if (!tileId) continue;
+    const secKey = rawKey as RegionSectorKey;
+    const cityName = state.region?.sectors[secKey]?.name ?? (secKey === 'C' ? state.city.name : `Sector ${secKey}`);
+    const ownedProp = state.properties.find((pr) => (pr.sectorKey ?? 'C') === secKey && pr.tileId === tileId);
+    const lease = leasesMap[secKey];
+    const activeTile = secKey === activeKey ? state.tiles.find((t) => t.id === tileId) : undefined;
+    if (ownedProp) {
+      const z = ownedProp.zone;
+      entries.push({
+        sectorKey: secKey,
+        cityName,
+        tileId,
+        label: ownedProp.label,
+        zone: z,
+        kind: 'owned',
+        monthlyCost: ZONE_LIVING_COST[z].propTax,
+        isActive: secKey === activeKey,
+      });
+    } else if (lease && lease.tileId === tileId) {
+      const z = lease.zone;
+      entries.push({
+        sectorKey: secKey,
+        cityName,
+        tileId,
+        label: lease.label,
+        zone: z,
+        kind: 'leased',
+        monthlyCost: ZONE_LIVING_COST[z].rent + Math.round(lease.rent * 0.45),
+        isActive: secKey === activeKey,
+      });
+    } else if (activeTile && isValidResidentialHomeTile(activeTile)) {
+      entries.push({
+        sectorKey: secKey,
+        cityName,
+        tileId,
+        label: activeTile.label,
+        zone: activeTile.zone,
+        kind: secKey === 'C' ? 'starter' : 'leased',
+        monthlyCost: ZONE_LIVING_COST[activeTile.zone].rent,
+        isActive: secKey === activeKey,
+      });
+    } else if (secKey === 'C' && p.primaryHomeInfo?.sectorKey === 'C' && p.primaryHomeInfo.tileId === tileId) {
+      entries.push({
+        sectorKey: secKey,
+        cityName,
+        tileId,
+        label: p.primaryHomeInfo.label,
+        zone: p.primaryHomeInfo.zone,
+        kind: 'starter',
+        monthlyCost: ZONE_LIVING_COST[p.primaryHomeInfo.zone].rent,
+        isActive: secKey === activeKey,
+      });
+    }
+  }
+  return entries.sort((a, b) => (a.isActive === b.isActive ? a.cityName.localeCompare(b.cityName) : a.isActive ? -1 : 1));
+}
+
 export function getEligibleCouchHosts(state: GameState): Npc[] {
   return state.npcs
     .filter(
@@ -265,16 +360,21 @@ export function getResidentialLeaseQuote(
 
 export function computeMonthlyBills(state: GameState): {
   housing: number;
+  awayLeases: number;
   utils: number;
   vehicles: number;
   children: number;
   loanMin: number;
+  retainers: number;
+  hoa: number;
+  overhead: number;
   total: number;
   ownsHome: boolean;
   housingStatus: HousingStatus;
 } {
   const p = state.player;
   const housingStatus = resolveHousingStatus(state);
+  const activeKey = getActiveSectorKey(state);
   const homeTile = p.homeTileId ? state.tiles.find((t) => t.id === p.homeTileId) : undefined;
   const awayOwnedProp =
     !homeTile && housingStatus === 'owned'
@@ -310,17 +410,37 @@ export function computeMonthlyBills(state: GameState): {
     utils = 0;
   }
 
+  // Upkeep on additional regional leases (keeping safehouses in other cities costs 65% base rent)
+  let awayLeases = 0;
+  if (p.sectorLeases) {
+    for (const [secKey, lease] of Object.entries(p.sectorLeases)) {
+      if (!lease || secKey === activeKey) continue;
+      if (p.sectorHomes?.[secKey as RegionSectorKey] !== lease.tileId) continue;
+      const ownedHere = state.properties.some((pr) => (pr.sectorKey ?? 'C') === secKey && pr.tileId === lease.tileId);
+      if (ownedHere) continue;
+      awayLeases += Math.round(ZONE_LIVING_COST[lease.zone].rent * 0.65);
+    }
+  }
+
   const vehicles = (p.vehicles?.length ?? 0) * 25;
   const dependentKids = state.npcs.filter((n) => n.alive && n.isChild && n.age < 18).length;
   const children = dependentKids * 40;
   const loanMin = (p.loanDebt ?? 0) > 0 ? Math.max(25, Math.round((p.loanDebt ?? 0) * 0.08)) : 0;
+  const emp = computeEmpireOverhead(state);
+  const retainers = emp.retainers;
+  const hoa = emp.hoa;
+  const overhead = emp.crewCut;
   return {
     housing,
+    awayLeases,
     utils,
     vehicles,
     children,
     loanMin,
-    total: housing + utils + vehicles + children + loanMin,
+    retainers,
+    hoa,
+    overhead,
+    total: housing + awayLeases + utils + vehicles + children + loanMin + retainers + hoa + overhead,
     ownsHome,
     housingStatus,
   };
@@ -728,6 +848,12 @@ export function tickAgingBillsAndHealth(
       p.debtMonths = 0;
     }
 
+    // Legal retainer passive monthly heat bleed
+    const legSpec = getLegalSpec(state);
+    if ((legSpec.heatDecay ?? 0) > 0 && p.heat > 0) {
+      p.heat = clamp(p.heat - (legSpec.heatDecay ?? 0), 0, 100);
+    }
+
     const totalAvail = p.cash + p.bank;
     if (totalAvail >= bills.total) {
       let rem = bills.total;
@@ -737,7 +863,7 @@ export function tickAgingBillsAndHealth(
       p.cash -= rem;
       if (bills.loanMin > 0) p.loanDebt = Math.max(0, (p.loanDebt ?? 0) - bills.loanMin);
       p.evictionStrikes = Math.max(0, (p.evictionStrikes ?? 0) - 1);
-      if (bills.total > 0 && (state.turn % 2 === 1 || bills.children > 0 || bills.loanMin > 0)) {
+      if (bills.total > 0 && (state.turn % 2 === 1 || bills.children > 0 || bills.loanMin > 0 || bills.retainers > 0)) {
         const housingTag =
           bills.housingStatus === 'owned'
             ? `Property tax $${bills.housing}`
@@ -750,11 +876,23 @@ export function tickAgingBillsAndHealth(
           category: 'money',
           location: 'Monthly Bills',
           title: `Bills Paid (-$${bills.total})`,
-          body: `${housingTag}${bills.utils ? ` · Utils $${bills.utils}` : ''}${bills.vehicles ? ` · Cars $${bills.vehicles}` : ''}${bills.children ? ` · Kids $${bills.children}` : ''}${bills.loanMin ? ` · Loan $${bills.loanMin}` : ''}.`,
+          body: `${housingTag}${bills.awayLeases ? ` · Away Homes $${bills.awayLeases}` : ''}${bills.utils ? ` · Utils $${bills.utils}` : ''}${bills.vehicles ? ` · Cars $${bills.vehicles}` : ''}${bills.children ? ` · Kids $${bills.children}` : ''}${bills.retainers ? ` · Retainers $${bills.retainers}` : ''}${bills.hoa ? ` · HOA $${bills.hoa}` : ''}${bills.overhead ? ` · Overhead $${bills.overhead}` : ''}${bills.loanMin ? ` · Loan $${bills.loanMin}` : ''}.`,
           deltas: [{ label: `-$${bills.total}`, tone: 'neg' }],
         });
       }
     } else {
+      // Gracefully pause active retainers instead of soft-locking player cashflow
+      if ((p.securityDetailTier ?? 0) > 0 || (p.legalRetainerTier ?? 0) > 0) {
+        p.securityDetailTier = 0;
+        p.legalRetainerTier = 0;
+        addFeed({
+          category: 'money',
+          location: 'Retainers Paused',
+          title: 'Security & Legal Retainers Dropped',
+          body: 'Missed monthly retainer invoices — your security detail and defense firm paused coverage until re-hired.',
+          deltas: [{ label: 'retainers off', tone: 'neg' }],
+        });
+      }
       const shortfall = bills.total - totalAvail;
       p.bank = 0;
       p.cash = 0;
@@ -812,13 +950,17 @@ export function tickAgingBillsAndHealth(
             p.evictionHistory = (p.evictionHistory ?? 0) + 1;
             p.homelessMonths = 0;
             const nextSectorHomes = { ...(p.sectorHomes ?? {}) };
+            const nextSectorLeases = { ...(p.sectorLeases ?? {}) };
             delete nextSectorHomes[activeKey];
+            delete nextSectorLeases[activeKey];
             if (awayHomeKey && awayHomeKey !== activeKey) {
               delete nextSectorHomes[awayHomeKey];
+              delete nextSectorLeases[awayHomeKey];
               const awaySnap = state.region?.sectors[awayHomeKey]?.snapshot;
               if (awaySnap) delete awaySnap.homeTileId;
             }
             p.sectorHomes = nextSectorHomes;
+            p.sectorLeases = nextSectorLeases;
             for (const t of state.tiles) {
               t.isHome = false;
             }
@@ -1428,24 +1570,9 @@ export function rentResidentialProperty(prev: GameState, tileId: string): { stat
   p.bank -= fromBank;
   p.cash -= quote.deposit - fromBank;
 
-  // Option A: single active lease at a time — release any previous non-owned lease/starter in another sector
-  const prevLeaseKey = p.rentedSectorKey ?? (p.housingStatus === 'starter' || p.housingStatus === 'leased' ? p.primaryHomeInfo?.sectorKey : undefined);
-  let endedRemoteCity: string | null = null;
+  // Option A Multi-Home (max 9 homes, 1 per sector): keep residences in other sectors intact!
   const nextSectorHomes = { ...(p.sectorHomes ?? {}) };
-  if (prevLeaseKey && prevLeaseKey !== activeKey) {
-    const prevTileId = nextSectorHomes[prevLeaseKey];
-    const isOwnedPrev = Boolean(
-      prevTileId &&
-        next.properties.some((pr) => (pr.sectorKey ?? 'C') === prevLeaseKey && pr.tileId === prevTileId)
-    );
-    if (!isOwnedPrev) {
-      delete nextSectorHomes[prevLeaseKey];
-      const prevSnap = next.region?.sectors[prevLeaseKey]?.snapshot;
-      if (prevSnap) delete prevSnap.homeTileId;
-      endedRemoteCity = next.region?.sectors[prevLeaseKey]?.name ?? prevLeaseKey;
-    }
-  }
-
+  const nextSectorLeases = { ...(p.sectorLeases ?? {}) };
   const isStarterPoi = tile.poiType === 'home' || tile.landmark === 'home';
   p.rentedTileId = isStarterPoi ? null : tile.id;
   p.rentedSectorKey = isStarterPoi ? null : activeKey;
@@ -1455,7 +1582,16 @@ export function rentResidentialProperty(prev: GameState, tileId: string): { stat
   p.evictionStrikes = 0;
   p.homelessMonths = 0;
   nextSectorHomes[activeKey] = tile.id;
+  if (!isStarterPoi) {
+    nextSectorLeases[activeKey] = {
+      tileId: tile.id,
+      label: tile.label,
+      zone: tile.zone,
+      rent: tile.rent,
+    };
+  }
   p.sectorHomes = nextSectorHomes;
+  p.sectorLeases = nextSectorLeases;
   p.primaryHomeInfo = {
     sectorKey: activeKey,
     tileId: tile.id,
@@ -1469,6 +1605,7 @@ export function rentResidentialProperty(prev: GameState, tileId: string): { stat
   next.tiles.forEach((t) => {
     t.isHome = t.id === tile.id;
   });
+  const cityLabel = next.region?.sectors[activeKey]?.name ?? next.city.name;
   next.feed.unshift({
     id: uid('f'),
     turn: next.turn,
@@ -1477,11 +1614,11 @@ export function rentResidentialProperty(prev: GameState, tileId: string): { stat
     category: 'life',
     sectorKey: isRegionActive(next) ? activeKey : undefined,
     location: tile.label,
-    title: `Leased Unit at ${tile.label}`,
-    body: `Signed a monthly residential lease (-$${quote.deposit} move-in · $${quote.monthlyRent}/mo rent).${endedRemoteCity ? ` Ended previous lease in ${endedRemoteCity}.` : ''} Keep bills current to avoid eviction.`,
+    title: `Leased ${cityLabel} Home at ${tile.label}`,
+    body: `Signed a monthly residential lease (-$${quote.deposit} move-in · $${quote.monthlyRent}/mo rent). Keep bills current to avoid eviction.`,
     deltas: [{ label: `-$${quote.deposit}`, tone: 'neg' }, { label: '-14 stress', tone: 'pos' }],
   });
-  return { state: next, ok: true, msg: `Leased ${tile.label}! Moved in.` };
+  return { state: next, ok: true, msg: `Leased ${tile.label} as your ${cityLabel} home!` };
 }
 
 export function launderCash(

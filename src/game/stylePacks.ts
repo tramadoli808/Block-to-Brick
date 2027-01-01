@@ -1,10 +1,14 @@
 import {
   CUSTOM_FACIALS_STORAGE_KEY,
   CUSTOM_HAIRS_STORAGE_KEY,
+  loadBuiltInHairOverrides,
   loadCustomFacialHairs,
   loadCustomHairStyles,
+  replaceAllBuiltInHairOverrides,
+  sanitizeBuiltInHairOverride,
   sanitizeCustomFacialDef,
   sanitizeCustomHairDef,
+  type BuiltInHairOverride,
   type CustomFacialHairDef,
   type CustomHairStyleDef,
 } from './customHairs';
@@ -14,6 +18,7 @@ import {
   sanitizeCustomOutfitDef,
   type CustomOutfitDef,
 } from './customOutfits';
+import type { HairStyle } from './types';
 
 export type ExportScope = 'item' | 'mode' | 'pack';
 export type StudioCategory = 'hair' | 'facial' | 'outfit';
@@ -29,11 +34,13 @@ export interface StylePackV2 {
       hairs: number;
       facialStyles: number;
       outfits: number;
+      hairOverrides?: number;
     };
   };
   hairs: CustomHairStyleDef[];
   facialStyles: CustomFacialHairDef[];
   outfits: CustomOutfitDef[];
+  builtInHairOverrides?: Partial<Record<HairStyle, BuiltInHairOverride>>;
 }
 
 export interface StylePackImportResult {
@@ -41,8 +48,9 @@ export interface StylePackImportResult {
   hairs: CustomHairStyleDef[];
   facialStyles: CustomFacialHairDef[];
   outfits: CustomOutfitDef[];
-  added: { hairs: number; facialStyles: number; outfits: number };
-  updated: { hairs: number; facialStyles: number; outfits: number };
+  hairOverrides: Partial<Record<HairStyle, BuiltInHairOverride>>;
+  added: { hairs: number; facialStyles: number; outfits: number; hairOverrides: number };
+  updated: { hairs: number; facialStyles: number; outfits: number; hairOverrides: number };
   packName?: string;
 }
 
@@ -67,10 +75,13 @@ export function buildStylePack(opts: {
   hairs?: CustomHairStyleDef[];
   facialStyles?: CustomFacialHairDef[];
   outfits?: CustomOutfitDef[];
+  builtInHairOverrides?: Partial<Record<HairStyle, BuiltInHairOverride>>;
 }): StylePackV2 {
   const hairs = opts.hairs ?? [];
   const facialStyles = opts.facialStyles ?? [];
   const outfits = opts.outfits ?? [];
+  const overrides = opts.builtInHairOverrides ?? {};
+  const overrideCount = Object.keys(overrides).length;
   const trimmedAuthor = opts.author?.trim();
   return {
     version: 2,
@@ -83,11 +94,13 @@ export function buildStylePack(opts: {
         hairs: hairs.length,
         facialStyles: facialStyles.length,
         outfits: outfits.length,
+        ...(overrideCount > 0 ? { hairOverrides: overrideCount } : {}),
       },
     },
     hairs,
     facialStyles,
     outfits,
+    ...(overrideCount > 0 ? { builtInHairOverrides: overrides } : {}),
   };
 }
 
@@ -97,6 +110,7 @@ export function exportStylePackJson(opts: {
   hairs?: CustomHairStyleDef[];
   facialStyles?: CustomFacialHairDef[];
   outfits?: CustomOutfitDef[];
+  builtInHairOverrides?: Partial<Record<HairStyle, BuiltInHairOverride>>;
   pretty?: boolean;
 }): string {
   const pack = buildStylePack(opts);
@@ -110,6 +124,7 @@ export function exportSingleItemJson(opts: {
   hair?: CustomHairStyleDef;
   facial?: CustomFacialHairDef;
   outfit?: CustomOutfitDef;
+  builtInHairOverrides?: Partial<Record<HairStyle, BuiltInHairOverride>>;
   pretty?: boolean;
 }): string {
   const hairs = opts.category === 'hair' && opts.hair ? [opts.hair] : [];
@@ -121,6 +136,7 @@ export function exportSingleItemJson(opts: {
     hairs,
     facialStyles,
     outfits,
+    builtInHairOverrides: opts.builtInHairOverrides,
     pretty: opts.pretty ?? true,
   });
 }
@@ -171,6 +187,7 @@ export function importAnyStyleJson(raw: string): StylePackImportOutcome {
     const parsedHairs: CustomHairStyleDef[] = [];
     const parsedFacials: CustomFacialHairDef[] = [];
     const parsedOutfits: CustomOutfitDef[] = [];
+    const parsedOverrides: Partial<Record<HairStyle, BuiltInHairOverride>> = {};
     let packName: string | undefined;
 
     if (Array.isArray(parsed)) {
@@ -213,21 +230,39 @@ export function importAnyStyleJson(raw: string): StylePackImportOutcome {
           if (clean) parsedOutfits.push(clean);
         }
       }
+      const rawOverrides = obj.builtInHairOverrides ?? obj.hairOverrides;
+      if (rawOverrides && typeof rawOverrides === 'object' && !Array.isArray(rawOverrides)) {
+        for (const [k, v] of Object.entries(rawOverrides as Record<string, unknown>)) {
+          const clean = sanitizeBuiltInHairOverride(k, v);
+          if (clean) parsedOverrides[clean.id] = clean;
+        }
+      }
       // Fallback: single item JSON object
       if (
         parsedHairs.length === 0 &&
         parsedFacials.length === 0 &&
         parsedOutfits.length === 0 &&
+        Object.keys(parsedOverrides).length === 0 &&
         typeof obj.id === 'string'
       ) {
-        classifyAndSanitizeItem(obj, parsedHairs, parsedFacials, parsedOutfits);
+        const singleOverride = sanitizeBuiltInHairOverride(obj.id, obj);
+        if (singleOverride) parsedOverrides[singleOverride.id] = singleOverride;
+        else classifyAndSanitizeItem(obj, parsedHairs, parsedFacials, parsedOutfits);
       }
     } else {
       return { ok: false, error: 'JSON must be a style pack object, array, or single style item.' };
     }
 
-    if (parsedHairs.length === 0 && parsedFacials.length === 0 && parsedOutfits.length === 0) {
-      return { ok: false, error: 'No valid hair, facial hair, or outfit items found in JSON.' };
+    const parsedOverrideEntries = Object.values(parsedOverrides).filter(
+      (v): v is BuiltInHairOverride => Boolean(v)
+    );
+    if (
+      parsedHairs.length === 0 &&
+      parsedFacials.length === 0 &&
+      parsedOutfits.length === 0 &&
+      parsedOverrideEntries.length === 0
+    ) {
+      return { ok: false, error: 'No valid hair, override, facial hair, or outfit items found in JSON.' };
     }
 
     const currentHairs = loadCustomHairStyles();
@@ -260,6 +295,17 @@ export function importAnyStyleJson(raw: string): StylePackImportOutcome {
       outfitMap.set(o.id, o);
     }
 
+    const nextOverrides: Partial<Record<HairStyle, BuiltInHairOverride>> = {
+      ...loadBuiltInHairOverrides(),
+    };
+    let addedOverrides = 0;
+    let updatedOverrides = 0;
+    for (const ov of parsedOverrideEntries) {
+      if (nextOverrides[ov.id]) updatedOverrides++;
+      else addedOverrides++;
+      nextOverrides[ov.id] = ov;
+    }
+
     const nextHairs = Array.from(hairMap.values()).slice(0, 48);
     const nextFacials = Array.from(facialMap.values()).slice(0, 48);
     const nextOutfits = Array.from(outfitMap.values()).slice(0, 48);
@@ -275,14 +321,29 @@ export function importAnyStyleJson(raw: string): StylePackImportOutcome {
         localStorage.setItem(CUSTOM_OUTFITS_STORAGE_KEY, JSON.stringify(nextOutfits));
       }
     }
+    const savedOverrides =
+      parsedOverrideEntries.length > 0
+        ? replaceAllBuiltInHairOverrides(nextOverrides)
+        : nextOverrides;
 
     return {
       ok: true,
       hairs: nextHairs,
       facialStyles: nextFacials,
       outfits: nextOutfits,
-      added: { hairs: addedHairs, facialStyles: addedFacials, outfits: addedOutfits },
-      updated: { hairs: updatedHairs, facialStyles: updatedFacials, outfits: updatedOutfits },
+      hairOverrides: savedOverrides,
+      added: {
+        hairs: addedHairs,
+        facialStyles: addedFacials,
+        outfits: addedOutfits,
+        hairOverrides: addedOverrides,
+      },
+      updated: {
+        hairs: updatedHairs,
+        facialStyles: updatedFacials,
+        outfits: updatedOutfits,
+        hairOverrides: updatedOverrides,
+      },
       packName,
     };
   } catch (err) {
@@ -301,6 +362,7 @@ export function formatImportSummary(res: StylePackImportResult): string {
     }
   };
   addPart('Hair', res.added.hairs, res.updated.hairs);
+  addPart('Overrides', res.added.hairOverrides, res.updated.hairOverrides);
   addPart('Facial', res.added.facialStyles, res.updated.facialStyles);
   addPart('Outfits', res.added.outfits, res.updated.outfits);
   const prefix = res.packName ? `Imported "${res.packName}"` : 'Imported style JSON';

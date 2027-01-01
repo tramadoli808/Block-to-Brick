@@ -1,6 +1,7 @@
+import { HAIR_STYLES } from './data';
 import type { FacialHair, Gender, HairStyle } from './types';
 
-export type HairToneRole = 'dark' | 'mid' | 'hi' | 'deep' | 'fade';
+export type HairToneRole = 'dark' | 'mid' | 'hi' | 'deep' | 'fade' | 'gold' | 'goldHi' | 'tie' | 'tieHi';
 
 export interface HairPixelSpan {
   x: number;
@@ -25,6 +26,21 @@ export interface CustomHairStyleDef {
 export const PORTRAIT_GRID_SIZE = 48;
 export const CUSTOM_HAIRS_STORAGE_KEY = 'btb_custom_hairs_v1';
 export const CUSTOM_FACIALS_STORAGE_KEY = 'btb_custom_facials_v1';
+export const BUILTIN_HAIR_OVERRIDES_STORAGE_KEY = 'btb_hair_overrides_v1';
+
+export interface BuiltInHairOverride {
+  id: HairStyle;
+  capBehavior: 'hide_top' | 'keep';
+  backSpans: HairPixelSpan[];
+  frontSpans: HairPixelSpan[];
+  updatedAt: number;
+}
+
+const BUILTIN_HAIR_ID_SET = new Set<string>(HAIR_STYLES);
+
+export function isBuiltInHairStyleId(style: string | undefined | null): style is HairStyle {
+  return typeof style === 'string' && BUILTIN_HAIR_ID_SET.has(style);
+}
 
 export type HairGrid = (HairToneRole | null)[][];
 
@@ -98,6 +114,154 @@ export function expandSpansToGrid(spans: HairPixelSpan[]): HairGrid {
   return grid;
 }
 
+function sanitizeHairSpans(arr: unknown): HairPixelSpan[] {
+  if (!Array.isArray(arr)) return [];
+  const out: HairPixelSpan[] = [];
+  for (const item of arr) {
+    if (!item || typeof item !== 'object') continue;
+    const s = item as Record<string, unknown>;
+    const tone = s.tone;
+    if (
+      tone !== 'dark' &&
+      tone !== 'mid' &&
+      tone !== 'hi' &&
+      tone !== 'deep' &&
+      tone !== 'fade' &&
+      tone !== 'gold' &&
+      tone !== 'goldHi' &&
+      tone !== 'tie' &&
+      tone !== 'tieHi'
+    ) continue;
+    const x = Number(s.x);
+    const y = Number(s.y);
+    const w = Number(s.w);
+    const h = Number(s.h);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h)) continue;
+    if (w <= 0 || h <= 0) continue;
+    out.push({
+      x: Math.max(0, Math.min(47, Math.round(x))),
+      y: Math.max(0, Math.min(47, Math.round(y))),
+      w: Math.max(1, Math.min(48, Math.round(w))),
+      h: Math.max(1, Math.min(48, Math.round(h))),
+      tone,
+    });
+  }
+  return out;
+}
+
+export function sanitizeBuiltInHairOverride(
+  styleKey: string,
+  raw: unknown
+): BuiltInHairOverride | null {
+  if (!isBuiltInHairStyleId(styleKey) || !raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const capBehavior = obj.capBehavior === 'keep' ? 'keep' : 'hide_top';
+  const backSpans = sanitizeHairSpans(obj.backSpans);
+  const frontSpans = sanitizeHairSpans(obj.frontSpans);
+  if (backSpans.length === 0 && frontSpans.length === 0) return null;
+  return {
+    id: styleKey,
+    capBehavior,
+    backSpans,
+    frontSpans,
+    updatedAt: typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt) ? obj.updatedAt : Date.now(),
+  };
+}
+
+let builtInOverridesCache: Partial<Record<HairStyle, BuiltInHairOverride>> | null = null;
+
+function persistBuiltInOverrides(map: Partial<Record<HairStyle, BuiltInHairOverride>>): void {
+  builtInOverridesCache = { ...map };
+  if (typeof localStorage !== 'undefined') {
+    if (Object.keys(map).length === 0) {
+      localStorage.removeItem(BUILTIN_HAIR_OVERRIDES_STORAGE_KEY);
+    } else {
+      localStorage.setItem(BUILTIN_HAIR_OVERRIDES_STORAGE_KEY, JSON.stringify(map));
+    }
+  }
+}
+
+export function loadBuiltInHairOverrides(): Partial<Record<HairStyle, BuiltInHairOverride>> {
+  if (builtInOverridesCache !== null) return builtInOverridesCache;
+  if (typeof localStorage === 'undefined') {
+    builtInOverridesCache = {};
+    return builtInOverridesCache;
+  }
+  try {
+    const raw = localStorage.getItem(BUILTIN_HAIR_OVERRIDES_STORAGE_KEY);
+    if (!raw) {
+      builtInOverridesCache = {};
+      return builtInOverridesCache;
+    }
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      builtInOverridesCache = {};
+      return builtInOverridesCache;
+    }
+    const clean: Partial<Record<HairStyle, BuiltInHairOverride>> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      const entry = sanitizeBuiltInHairOverride(k, v);
+      if (entry) clean[entry.id] = entry;
+    }
+    builtInOverridesCache = clean;
+    return builtInOverridesCache;
+  } catch {
+    builtInOverridesCache = {};
+    return builtInOverridesCache;
+  }
+}
+
+export function getBuiltInHairOverride(style: HairStyle | undefined | null): BuiltInHairOverride | null {
+  if (!style || !isBuiltInHairStyleId(style)) return null;
+  return loadBuiltInHairOverrides()[style] ?? null;
+}
+
+export function saveBuiltInHairOverride(
+  style: HairStyle,
+  data: {
+    capBehavior: 'hide_top' | 'keep';
+    backSpans: HairPixelSpan[];
+    frontSpans: HairPixelSpan[];
+    updatedAt?: number;
+  }
+): Partial<Record<HairStyle, BuiltInHairOverride>> {
+  if (!isBuiltInHairStyleId(style)) return loadBuiltInHairOverrides();
+  const current = { ...loadBuiltInHairOverrides() };
+  current[style] = {
+    id: style,
+    capBehavior: data.capBehavior,
+    backSpans: data.backSpans,
+    frontSpans: data.frontSpans,
+    updatedAt: data.updatedAt ?? Date.now(),
+  };
+  persistBuiltInOverrides(current);
+  return { ...current };
+}
+
+export function replaceAllBuiltInHairOverrides(
+  map: Partial<Record<HairStyle, BuiltInHairOverride>>
+): Partial<Record<HairStyle, BuiltInHairOverride>> {
+  const clean: Partial<Record<HairStyle, BuiltInHairOverride>> = {};
+  for (const [k, v] of Object.entries(map)) {
+    const entry = sanitizeBuiltInHairOverride(k, v);
+    if (entry) clean[entry.id] = entry;
+  }
+  persistBuiltInOverrides(clean);
+  return { ...clean };
+}
+
+export function resetBuiltInHairOverride(style: HairStyle): Partial<Record<HairStyle, BuiltInHairOverride>> {
+  const current = { ...loadBuiltInHairOverrides() };
+  delete current[style];
+  persistBuiltInOverrides(current);
+  return { ...current };
+}
+
+export function resetAllBuiltInHairOverrides(): Partial<Record<HairStyle, BuiltInHairOverride>> {
+  persistBuiltInOverrides({});
+  return {};
+}
+
 export function sanitizeCustomHairDef(raw: unknown): CustomHairStyleDef | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
@@ -109,37 +273,13 @@ export function sanitizeCustomHairDef(raw: unknown): CustomHairStyleDef | null {
       ? obj.genderPool
       : 'unisex';
   const capBehavior = obj.capBehavior === 'keep' ? 'keep' : 'hide_top';
-  const sanitizeSpans = (arr: unknown): HairPixelSpan[] => {
-    if (!Array.isArray(arr)) return [];
-    const out: HairPixelSpan[] = [];
-    for (const item of arr) {
-      if (!item || typeof item !== 'object') continue;
-      const s = item as Record<string, unknown>;
-      const tone = s.tone;
-      if (tone !== 'dark' && tone !== 'mid' && tone !== 'hi' && tone !== 'deep' && tone !== 'fade') continue;
-      const x = Number(s.x);
-      const y = Number(s.y);
-      const w = Number(s.w);
-      const h = Number(s.h);
-      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h)) continue;
-      if (w <= 0 || h <= 0) continue;
-      out.push({
-        x: Math.max(0, Math.min(47, Math.round(x))),
-        y: Math.max(0, Math.min(47, Math.round(y))),
-        w: Math.max(1, Math.min(48, Math.round(w))),
-        h: Math.max(1, Math.min(48, Math.round(h))),
-        tone,
-      });
-    }
-    return out;
-  };
   return {
     id: idRaw as CustomHairId,
     name: nameRaw,
     genderPool,
     capBehavior,
-    backSpans: sanitizeSpans(obj.backSpans),
-    frontSpans: sanitizeSpans(obj.frontSpans),
+    backSpans: sanitizeHairSpans(obj.backSpans),
+    frontSpans: sanitizeHairSpans(obj.frontSpans),
     createdAt: typeof obj.createdAt === 'number' && Number.isFinite(obj.createdAt) ? obj.createdAt : Date.now(),
   };
 }
@@ -244,15 +384,25 @@ export function importCustomHairsJson(raw: string): {
 
 export function exportCustomHairAsTs(def: CustomHairStyleDef): string {
   const safeId = def.id.replace(/^custom_/, '').replace(/_[a-z0-9]+$/, '') || 'custom_cut';
+  const emitSpanLine = (s: HairPixelSpan) =>
+    s.tone === 'gold'
+      ? `  px(${s.x}, ${s.y}, ${s.w}, ${s.h}, cuffCol);`
+      : s.tone === 'goldHi'
+        ? `  px(${s.x}, ${s.y}, ${s.w}, ${s.h}, cuffHi);`
+        : s.tone === 'tie'
+          ? `  px(${s.x}, ${s.y}, ${s.w}, ${s.h}, tieCol);`
+          : s.tone === 'tieHi'
+            ? `  px(${s.x}, ${s.y}, ${s.w}, ${s.h}, tieHi);`
+            : `  hpx(${s.x}, ${s.y}, ${s.w}, ${s.h}, '${s.tone}');`;
   const lines: string[] = [
     `// Style: ${def.name} (${def.genderPool}, capBehavior: ${def.capBehavior})`,
     `// Back Hair (${def.backSpans.length} spans)`,
     `if (hairStyle === '${safeId}') {`,
-    ...def.backSpans.map((s) => `  hpx(${s.x}, ${s.y}, ${s.w}, ${s.h}, '${s.tone}');`),
+    ...def.backSpans.map(emitSpanLine),
     `}`,
     `// Front Hair (${def.frontSpans.length} spans)`,
     `if (hairStyle === '${safeId}') {`,
-    ...def.frontSpans.map((s) => `  hpx(${s.x}, ${s.y}, ${s.w}, ${s.h}, '${s.tone}');`),
+    ...def.frontSpans.map(emitSpanLine),
     `}`,
   ];
   return lines.join('\n');
@@ -284,7 +434,17 @@ export function sanitizeCustomFacialDef(raw: unknown): CustomFacialHairDef | nul
     if (!item || typeof item !== 'object') continue;
     const s = item as Record<string, unknown>;
     const tone = s.tone;
-    if (tone !== 'dark' && tone !== 'mid' && tone !== 'hi' && tone !== 'deep' && tone !== 'fade') continue;
+    if (
+      tone !== 'dark' &&
+      tone !== 'mid' &&
+      tone !== 'hi' &&
+      tone !== 'deep' &&
+      tone !== 'fade' &&
+      tone !== 'gold' &&
+      tone !== 'goldHi' &&
+      tone !== 'tie' &&
+      tone !== 'tieHi'
+    ) continue;
     const x = Number(s.x);
     const y = Number(s.y);
     const w = Number(s.w);

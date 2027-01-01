@@ -1126,6 +1126,13 @@ export interface PlayerState {
   drugTolerance?: number;
   trapHeat?: number;
   sectorHomes?: Partial<Record<RegionSectorKey, string>>;
+  sectorLeases?: Partial<Record<RegionSectorKey, SectorLeaseRecord>>;
+  securityDetailTier?: 0 | 1 | 2 | 3;
+  legalRetainerTier?: 0 | 1 | 2 | 3;
+  penthouseLevel?: 0 | 1 | 2 | 3;
+  civicEndowment?: number;
+  retired?: boolean;
+  retirementInfo?: RetirementInfo | null;
   boats?: BoatRecord[];
   activeBoatId?: string | null;
   cargoManifest?: Partial<Record<RegionCommodityId, RegionCargoLot>>;
@@ -1142,6 +1149,30 @@ export interface PlayerState {
   jobSectorKey?: RegionSectorKey | null;
   /** Consecutive months spent outside jobSectorKey while holding a local job (3m safe pause). */
   jobAwayMonths?: number;
+}
+
+export interface SectorLeaseRecord {
+  tileId: string;
+  label: string;
+  zone: ZoneType;
+  rent: number;
+}
+
+export type VictoryPathId = 'mogul' | 'sovereign' | 'kingmaker';
+
+export interface RetirementInfo {
+  pathId: VictoryPathId;
+  title: string;
+  summary: string;
+  year: number;
+  month: number;
+  netWorth: number;
+  legacyScore: number;
+  sectorCount: number;
+  homeCount: number;
+  propertiesCount: number;
+  clout: number;
+  kills: number;
 }
 
 export type RadioStationId = 'street' | 'night' | 'county' | 'custom';

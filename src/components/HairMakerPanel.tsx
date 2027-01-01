@@ -47,12 +47,17 @@ import {
   expandSpansToGrid,
   exportCustomFacialAsTs,
   exportCustomHairAsTs,
+  loadBuiltInHairOverrides,
   loadCustomFacialHairs,
   loadCustomHairStyles,
   makeCustomFacialId,
   makeCustomHairId,
+  resetAllBuiltInHairOverrides,
+  resetBuiltInHairOverride,
+  saveBuiltInHairOverride,
   saveCustomFacialHair,
   saveCustomHairStyle,
+  type BuiltInHairOverride,
   type CustomFacialHairDef,
   type CustomFacialId,
   type CustomHairId,
@@ -122,6 +127,10 @@ const TONE_LABELS: Array<{ id: HairToneRole; label: string; hint: string }> = [
   { id: 'hi', label: 'High', hint: 'Top edge sheen' },
   { id: 'deep', label: 'Deep', hint: 'Undercut / shadow' },
   { id: 'fade', label: 'Fade', hint: 'Scalp / stubble blend' },
+  { id: 'gold', label: 'Gold', hint: 'Beads, cuffs & hair ties' },
+  { id: 'goldHi', label: 'Shine', hint: 'Gold bead highlight' },
+  { id: 'tie', label: 'Tie', hint: 'Gang-colored band / scrunchie' },
+  { id: 'tieHi', label: 'TieHi', hint: 'Hair tie highlight / fold' },
 ];
 
 const OUTFIT_TONE_LABELS: Array<{ id: OutfitToneRole; label: string; hint: string }> = [
@@ -267,14 +276,19 @@ export const HairMakerPanel: React.FC<HairMakerPanelProps> = ({ state, onUpdateS
 
   // Saved libraries
   const [savedStyles, setSavedStyles] = useState<CustomHairStyleDef[]>(() => loadCustomHairStyles());
+  const [builtInOverrides, setBuiltInOverrides] = useState<Partial<Record<HairStyle, BuiltInHairOverride>>>(() =>
+    loadBuiltInHairOverrides()
+  );
   const [savedFacials, setSavedFacials] = useState<CustomFacialHairDef[]>(() => loadCustomFacialHairs());
   const [savedOutfits, setSavedOutfits] = useState<CustomOutfitDef[]>(() => loadCustomOutfits());
 
   // Head hair metadata
   const [editingHairId, setEditingHairId] = useState<CustomHairId | null>(null);
+  const [overrideTargetStyle, setOverrideTargetStyle] = useState<HairStyle | null>(null);
   const [hairName, setHairName] = useState('Custom Cut');
   const [genderPool, setGenderPool] = useState<'man' | 'woman' | 'unisex'>('unisex');
   const [capBehavior, setCapBehavior] = useState<'hide_top' | 'keep'>('hide_top');
+  const overrideCount = Object.keys(builtInOverrides).length;
 
   // Facial hair metadata
   const [editingFacialId, setEditingFacialId] = useState<CustomFacialId | null>(null);
@@ -451,7 +465,17 @@ export const HairMakerPanel: React.FC<HairMakerPanelProps> = ({ state, onUpdateS
   // Compute exact hair/facial tone preview colors matching PixelPortrait logic
   const toneColors = useMemo<Record<HairToneRole, string>>(() => {
     if (previewDead) {
-      return { dark: '#29292f', mid: '#3c3c44', hi: '#4b4b54', deep: '#202026', fade: '#424048' };
+      return {
+        dark: '#29292f',
+        mid: '#3c3c44',
+        hi: '#4b4b54',
+        deep: '#202026',
+        fade: '#424048',
+        gold: '#5b5862',
+        goldHi: '#706c78',
+        tie: '#56545f',
+        tieHi: '#6e6c78',
+      };
     }
     const entry = getHairColorEntry(previewHairColor);
     const effectiveDyed = Boolean(entry?.dyed);
@@ -466,6 +490,7 @@ export const HairMakerPanel: React.FC<HairMakerPanelProps> = ({ state, onUpdateS
     const fBase = !effectiveDyed && previewAge >= 60 ? '#7f8088' : effectiveDyed ? '#1b1818' : base;
     const activeBase = studioMode === 'facial' ? fBase : base;
     const sShade = shiftHex(previewSkin, -24);
+    const tieBase = previewGangTint ?? '#d8d4c8';
     return {
       dark: activeBase,
       mid: shiftHex(activeBase, studioMode === 'facial' ? 18 : 26),
@@ -477,8 +502,12 @@ export const HairMakerPanel: React.FC<HairMakerPanelProps> = ({ state, onUpdateS
             : shiftHex(activeBase, 44),
       deep: shiftHex(activeBase, -18),
       fade: lerpHex(sShade, activeBase, studioMode === 'facial' ? 0.35 : 0.55),
+      gold: '#c9a959',
+      goldHi: '#f0d98c',
+      tie: tieBase,
+      tieHi: shiftHex(tieBase, 28),
     };
-  }, [previewHairColor, previewSkin, previewAge, previewDead, studioMode]);
+  }, [previewHairColor, previewSkin, previewAge, previewDead, studioMode, previewGangTint]);
 
   // Compute exact outfit tone colors matching PixelPortrait logic
   const outfitRoleColors = useMemo<Record<OutfitToneRole, string>>(() => {
@@ -1107,16 +1136,30 @@ export const HairMakerPanel: React.FC<HairMakerPanelProps> = ({ state, onUpdateS
       setBackGrid(expandSpansToGrid(saved.backSpans));
       setFrontGrid(expandSpansToGrid(saved.frontSpans));
       setEditingHairId(saved.id);
+      setOverrideTargetStyle(null);
       setHairName(saved.name);
       setGenderPool(saved.genderPool);
       setCapBehavior(saved.capBehavior);
       onStatus(`Loaded custom cut "${saved.name}".`);
       return;
     }
-    const builtIn = captureBuiltInHairSpans(key as HairStyle);
+    const styleKey = key as HairStyle;
+    const existingOverride = builtInOverrides[styleKey];
+    if (existingOverride) {
+      setBackGrid(expandSpansToGrid(existingOverride.backSpans));
+      setFrontGrid(expandSpansToGrid(existingOverride.frontSpans));
+      setCapBehavior(existingOverride.capBehavior);
+      setEditingHairId(null);
+      setOverrideTargetStyle(styleKey);
+      setHairName(`${key.replace(/_/g, ' ')} (Edited)`);
+      onStatus(`Loaded edited override for "${key}". Use Revert to Default anytime.`);
+      return;
+    }
+    const builtIn = captureBuiltInHairSpans(styleKey);
     setBackGrid(expandSpansToGrid(builtIn.backSpans));
     setFrontGrid(expandSpansToGrid(builtIn.frontSpans));
     setEditingHairId(null);
+    setOverrideTargetStyle(styleKey);
     setHairName(`${key.replace(/_/g, ' ')} Edit`);
     onStatus(`Loaded "${key}" template onto 48×48 grid.`);
   };
@@ -1191,8 +1234,52 @@ export const HairMakerPanel: React.FC<HairMakerPanelProps> = ({ state, onUpdateS
     const nextList = saveCustomHairStyle(def);
     setSavedStyles(nextList);
     setEditingHairId(id);
+    setOverrideTargetStyle(null);
     onStatus(`Saved custom hair "${cleanName}" (${backSpans.length + frontSpans.length} spans).`);
     return def;
+  };
+
+  const handleOverwriteBuiltInHair = () => {
+    if (!overrideTargetStyle) return;
+    if (backSpans.length === 0 && frontSpans.length === 0) {
+      onStatus('Draw some hair pixels before overwriting a built-in style.');
+      return;
+    }
+    const nextOverrides = saveBuiltInHairOverride(overrideTargetStyle, {
+      capBehavior,
+      backSpans,
+      frontSpans,
+    });
+    setBuiltInOverrides(nextOverrides);
+    onStatus(
+      `Overwrote built-in "${overrideTargetStyle}" (${backSpans.length + frontSpans.length} spans). Revert anytime.`
+    );
+  };
+
+  const handleRevertBuiltInHair = (style: HairStyle, reloadOnGrid = true) => {
+    const nextOverrides = resetBuiltInHairOverride(style);
+    setBuiltInOverrides(nextOverrides);
+    if (reloadOnGrid && overrideTargetStyle === style) {
+      pushHistory(makeSnapshot());
+      const factory = captureBuiltInHairSpans(style);
+      setBackGrid(expandSpansToGrid(factory.backSpans));
+      setFrontGrid(expandSpansToGrid(factory.frontSpans));
+      setHairName(`${style.replace(/_/g, ' ')} Edit`);
+    }
+    onStatus(`Reverted "${style}" back to its factory default.`);
+  };
+
+  const handleResetAllBuiltInOverrides = () => {
+    const nextOverrides = resetAllBuiltInHairOverrides();
+    setBuiltInOverrides(nextOverrides);
+    if (overrideTargetStyle) {
+      pushHistory(makeSnapshot());
+      const factory = captureBuiltInHairSpans(overrideTargetStyle);
+      setBackGrid(expandSpansToGrid(factory.backSpans));
+      setFrontGrid(expandSpansToGrid(factory.frontSpans));
+      setHairName(`${overrideTargetStyle.replace(/_/g, ' ')} Edit`);
+    }
+    onStatus('Reset all overwritten built-in hair styles to factory defaults.');
   };
 
   const saveCurrentFacial = (forceNew = false): CustomFacialHairDef | null => {
@@ -1449,9 +1536,12 @@ export const HairMakerPanel: React.FC<HairMakerPanelProps> = ({ state, onUpdateS
 
     if (exportScope === 'mode') {
       const hairs = studioMode === 'hair' ? savedStyles : [];
+      const overridesToExport =
+        studioMode === 'hair' && overrideCount > 0 ? builtInOverrides : undefined;
       const facialStyles = studioMode === 'facial' ? savedFacials : [];
       const outfits = studioMode === 'outfit' ? savedOutfits : [];
-      const total = hairs.length + facialStyles.length + outfits.length;
+      const ovExportCount = overridesToExport ? Object.keys(overridesToExport).length : 0;
+      const total = hairs.length + facialStyles.length + outfits.length + ovExportCount;
       if (total === 0) {
         onStatus(`Save at least one ${studioMode} style before exporting this mode.`);
         return null;
@@ -1463,20 +1553,27 @@ export const HairMakerPanel: React.FC<HairMakerPanelProps> = ({ state, onUpdateS
         hairs,
         facialStyles,
         outfits,
+        builtInHairOverrides: overridesToExport,
         pretty: jsonPretty,
       });
       return {
         json,
         filename: `${slugifyFilename(baseName)}-${label}.json`,
-        summary: `${total} ${studioMode} item(s)`,
+        summary:
+          ovExportCount > 0
+            ? `${hairs.length} hair · ${ovExportCount} override(s)`
+            : `${total} ${studioMode} item(s)`,
       };
     }
 
     // Full unified pack (any combination of hair, facial, outfit)
     const hairs = packIncludeHair ? savedStyles : [];
+    const overridesToExport =
+      packIncludeHair && overrideCount > 0 ? builtInOverrides : undefined;
+    const ovExportCount = overridesToExport ? Object.keys(overridesToExport).length : 0;
     const facialStyles = packIncludeFacial ? savedFacials : [];
     const outfits = packIncludeOutfit ? savedOutfits : [];
-    const total = hairs.length + facialStyles.length + outfits.length;
+    const total = hairs.length + facialStyles.length + outfits.length + ovExportCount;
     if (total === 0) {
       onStatus('Select at least one non-empty category to export a pack.');
       return null;
@@ -1487,12 +1584,13 @@ export const HairMakerPanel: React.FC<HairMakerPanelProps> = ({ state, onUpdateS
       hairs,
       facialStyles,
       outfits,
+      builtInHairOverrides: overridesToExport,
       pretty: jsonPretty,
     });
     return {
       json,
       filename: `${slugifyFilename(baseName)}-pack.json`,
-      summary: `${hairs.length} hair · ${facialStyles.length} facial · ${outfits.length} outfit`,
+      summary: `${hairs.length} hair${ovExportCount > 0 ? ` · ${ovExportCount} overrides` : ''} · ${facialStyles.length} facial · ${outfits.length} outfit`,
     };
   }, [
     exportScope,
@@ -1504,6 +1602,8 @@ export const HairMakerPanel: React.FC<HairMakerPanelProps> = ({ state, onUpdateS
     packIncludeFacial,
     packIncludeOutfit,
     savedStyles,
+    builtInOverrides,
+    overrideCount,
     savedFacials,
     savedOutfits,
     outfitSpans,
@@ -1555,6 +1655,7 @@ export const HairMakerPanel: React.FC<HairMakerPanelProps> = ({ state, onUpdateS
     const res = importAnyStyleJson(source);
     if (!res.ok) return onStatus(res.error);
     setSavedStyles(res.hairs);
+    setBuiltInOverrides(res.hairOverrides);
     setSavedFacials(res.facialStyles);
     setSavedOutfits(res.outfits);
     if (res.packName) setPackName(res.packName);
@@ -1698,7 +1799,7 @@ export const HairMakerPanel: React.FC<HairMakerPanelProps> = ({ state, onUpdateS
                 <optgroup label="Built-In Styles (23)">
                   {HAIR_STYLES.map((h) => (
                     <option key={h} value={h}>
-                      {h}
+                      {builtInOverrides[h] ? `${h} (edited)` : h}
                     </option>
                   ))}
                 </optgroup>
@@ -1894,7 +1995,11 @@ export const HairMakerPanel: React.FC<HairMakerPanelProps> = ({ state, onUpdateS
               </div>
             ) : (
               <div className="flex flex-wrap items-center gap-1.5">
-                {TONE_LABELS.map((t) => (
+                {TONE_LABELS.filter(
+                  (t) =>
+                    studioMode === 'hair' ||
+                    (t.id !== 'gold' && t.id !== 'goldHi' && t.id !== 'tie' && t.id !== 'tieHi')
+                ).map((t) => (
                   <button
                     key={t.id}
                     type="button"
@@ -2356,6 +2461,27 @@ export const HairMakerPanel: React.FC<HairMakerPanelProps> = ({ state, onUpdateS
               </button>
             </div>
 
+            {studioMode === 'hair' && overrideTargetStyle && (
+              <div className="flex flex-wrap items-center gap-1.5 border border-[#3a3120] bg-[#14110b] p-2">
+                <button
+                  type="button"
+                  onClick={handleOverwriteBuiltInHair}
+                  className="flex h-7 flex-1 items-center justify-center gap-1 whitespace-nowrap border border-[#d6a754] bg-[#211a10] px-2 text-[10px] font-semibold text-[#ecebe4] hover:bg-[#2c2214]"
+                >
+                  <Save className="h-3 w-3" /> Overwrite &ldquo;{overrideTargetStyle}&rdquo;
+                </button>
+                {builtInOverrides[overrideTargetStyle] && (
+                  <button
+                    type="button"
+                    onClick={() => handleRevertBuiltInHair(overrideTargetStyle, true)}
+                    className="flex h-7 items-center justify-center gap-1 whitespace-nowrap border border-[#262632] bg-[#18181f] px-2 text-[10px] font-medium text-[#d8d4c8] hover:border-[#b23a3a] hover:text-[#f0a3a3]"
+                  >
+                    <RotateCcw className="h-3 w-3" /> Revert Default
+                  </button>
+                )}
+              </div>
+            )}
+
             <button
               type="button"
               onClick={handleApplyToPlayer}
@@ -2630,7 +2756,71 @@ export const HairMakerPanel: React.FC<HairMakerPanelProps> = ({ state, onUpdateS
                   ))}
                 </div>
               )
-            ) : studioMode === 'facial' ? (
+            ) : null}
+
+            {studioMode === 'hair' && overrideCount > 0 && (
+              <div className="mt-2 space-y-1.5 border-t border-[#262632] pt-2">
+                <div className="flex items-center justify-between gap-2 text-[10px]">
+                  <span className="font-semibold text-[#d6a754]">
+                    Overwritten Built-In ({overrideCount})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleResetAllBuiltInOverrides}
+                    className="text-[9px] text-[#9896a3] hover:text-[#f0a3a3]"
+                  >
+                    Reset All
+                  </button>
+                </div>
+                <div className="grid max-h-[132px] grid-cols-1 gap-1 overflow-y-auto pr-1">
+                  {(Object.values(builtInOverrides).filter(Boolean) as BuiltInHairOverride[]).map((ov) => (
+                    <div
+                      key={ov.id}
+                      className={`flex items-center justify-between gap-2 border px-2 py-1 ${
+                        overrideTargetStyle === ov.id
+                          ? 'border-[#d6a754] bg-[#1b1710]'
+                          : 'border-[#262632] bg-[#111115]'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHairTemplateKey(ov.id);
+                          handleLoadHairTemplate(ov.id);
+                        }}
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                      >
+                        <PixelPortrait
+                          key={`${ov.id}:${ov.updatedAt}`}
+                          skinTone={previewSkin}
+                          gender={previewGender}
+                          hairStyle={ov.id}
+                          hairColor={previewHairColor}
+                          size={26}
+                          seed={ov.id}
+                        />
+                        <div className="min-w-0">
+                          <div className="truncate text-[10px] font-semibold text-[#ecebe4]">{ov.id}</div>
+                          <div className="text-[9px] tabular-nums text-[#9896a3]">
+                            {ov.backSpans.length + ov.frontSpans.length} spans · edited
+                          </div>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleRevertBuiltInHair(ov.id, true)}
+                        aria-label={`Revert ${ov.id} to default`}
+                        className="flex h-6 items-center gap-1 shrink-0 border border-[#262632] bg-[#0a0a0c] px-1.5 text-[9px] text-[#9896a3] hover:border-[#b23a3a] hover:text-[#f0a3a3]"
+                      >
+                        <RotateCcw className="h-2.5 w-2.5" /> Undo
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {studioMode === 'hair' ? null : studioMode === 'facial' ? (
               savedFacials.length === 0 ? (
                 <div className="py-3 text-center text-[10px] text-[#9896a3]">
                   No custom facial cuts saved yet. Paint &amp; hit Save Custom.

@@ -33,9 +33,48 @@ import type {
   Tile,
 } from './types';
 
+export const CURRENT_SAVE_VERSION = 2;
+
 const ALL_MALE_FIRST = new Set(Object.values(HERITAGE_META).flatMap((m) => m.maleNames));
 const ALL_FEMALE_FIRST = new Set(Object.values(HERITAGE_META).flatMap((m) => m.femaleNames));
 const ALL_NEUTRAL_FIRST = new Set(Object.values(HERITAGE_META).flatMap((m) => m.neutralNames));
+
+function migrateGameState(state: GameState): GameState {
+  const fromVer = typeof state.version === 'number' && Number.isFinite(state.version) ? state.version : 0;
+  if (fromVer < CURRENT_SAVE_VERSION) {
+    const p = state.player;
+    if (!p.sectorHomes || typeof p.sectorHomes !== 'object') p.sectorHomes = {};
+    if (!p.sectorLeases || typeof p.sectorLeases !== 'object') p.sectorLeases = {};
+    // Backfill legacy single rentedTileId into sectorLeases so multi-home (max 9) stays consistent
+    if (p.rentedTileId && p.rentedSectorKey && !p.sectorLeases[p.rentedSectorKey]) {
+      const matchTile = state.tiles.find((t) => t.id === p.rentedTileId);
+      const info = p.primaryHomeInfo?.tileId === p.rentedTileId ? p.primaryHomeInfo : null;
+      if (matchTile) {
+        p.sectorLeases[p.rentedSectorKey] = {
+          tileId: matchTile.id,
+          label: matchTile.label,
+          zone: matchTile.zone,
+          rent: matchTile.rent,
+        };
+      } else if (info) {
+        p.sectorLeases[p.rentedSectorKey] = {
+          tileId: info.tileId,
+          label: info.label,
+          zone: info.zone,
+          rent: info.rent,
+        };
+      }
+    }
+    if (p.securityDetailTier === undefined) p.securityDetailTier = 0;
+    if (p.legalRetainerTier === undefined) p.legalRetainerTier = 0;
+    if (p.penthouseLevel === undefined) p.penthouseLevel = 0;
+    if (p.civicEndowment === undefined) p.civicEndowment = 0;
+    if (p.retired === undefined) p.retired = false;
+    if (p.retirementInfo === undefined) p.retirementInfo = null;
+    state.version = CURRENT_SAVE_VERSION;
+  }
+  return state;
+}
 
 function repairSavedNpc(n: Npc, seed: number, idx: number): Npc {
   // Never rewrite names/genders on dead NPCs so memorials and graveyard records stay intact
@@ -274,6 +313,16 @@ export function loadSavedGameWithFactory(
         cheatingCount: parsed.player.cheatingCount ?? 0,
         activeMission: parsed.player.activeMission ?? null,
         sectorHomes: parsed.player.sectorHomes ? { ...parsed.player.sectorHomes } : {},
+        sectorLeases:
+          parsed.player.sectorLeases && typeof parsed.player.sectorLeases === 'object'
+            ? { ...parsed.player.sectorLeases }
+            : {},
+        securityDetailTier: (parsed.player.securityDetailTier ?? 0) as 0 | 1 | 2 | 3,
+        legalRetainerTier: (parsed.player.legalRetainerTier ?? 0) as 0 | 1 | 2 | 3,
+        penthouseLevel: (parsed.player.penthouseLevel ?? 0) as 0 | 1 | 2 | 3,
+        civicEndowment: parsed.player.civicEndowment ?? 0,
+        retired: Boolean(parsed.player.retired),
+        retirementInfo: parsed.player.retirementInfo ?? null,
         boats: Array.isArray(parsed.player.boats) ? parsed.player.boats : [],
         activeBoatId: parsed.player.activeBoatId ?? null,
         cargoManifest:
@@ -313,6 +362,7 @@ export function loadSavedGameWithFactory(
         : [],
     };
     ensureLifeFields(assembled);
+    migrateGameState(assembled);
     const seeded = seedAllGangNpcs(assembled, createNpcFn, 3);
     repairLineageState(seeded);
     return hydrateGangPolitics(seeded, createRng(seed + 421));
@@ -322,7 +372,11 @@ export function loadSavedGameWithFactory(
 }
 
 export function saveGameNow(state: GameState): GameState {
-  const stamped: GameState = { ...state, lastSavedAt: new Date().toISOString() };
+  const stamped: GameState = {
+    ...state,
+    version: CURRENT_SAVE_VERSION,
+    lastSavedAt: new Date().toISOString(),
+  };
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(stamped));
   } catch {

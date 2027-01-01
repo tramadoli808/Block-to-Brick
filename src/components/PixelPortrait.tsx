@@ -3,6 +3,7 @@ import { getHairColorEntry } from '../game/data';
 import {
   compressGridToSpans,
   createEmptyHairGrid,
+  getBuiltInHairOverride,
   getCustomFacialHairById,
   getCustomHairStyleById,
   isCustomFacialHairId,
@@ -418,9 +419,22 @@ export function captureBuiltInHairSpans(hairStyle: HairStyle): {
         }
       }
     };
-  const noopPx: RawPxFn = () => {};
-  drawBuiltInBackHair(hairStyle, false, paintTo(backGrid), noopPx, '#c9a959', '#f0d98c');
-  drawBuiltInFrontHair(hairStyle, false, paintTo(frontGrid), noopPx, '#000', '#000', '#c9a959', '#f0d98c', (s) => s);
+  const paintAccTo =
+    (grid: (HairToneRole | null)[][]): RawPxFn =>
+    (x, y, w, h, color) => {
+      const role: HairToneRole | null =
+        color === '#c9a959' ? 'gold' : color === '#f0d98c' ? 'goldHi' : null;
+      if (!role) return;
+      for (let py = y; py < y + h; py++) {
+        if (py < 0 || py >= 48) continue;
+        for (let px = x; px < x + w; px++) {
+          if (px < 0 || px >= 48) continue;
+          grid[py][px] = role;
+        }
+      }
+    };
+  drawBuiltInBackHair(hairStyle, false, paintTo(backGrid), paintAccTo(backGrid), '#c9a959', '#f0d98c');
+  drawBuiltInFrontHair(hairStyle, false, paintTo(frontGrid), paintAccTo(frontGrid), '#000', '#000', '#c9a959', '#f0d98c', (s) => s);
   return {
     backSpans: compressGridToSpans(backGrid),
     frontSpans: compressGridToSpans(frontGrid),
@@ -1045,7 +1059,10 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
     const browSoft = dead ? '#3a3a42' : lerpHex(sShade, browCol, 0.58);
 
     const activeCustomHair =
-      customHairOverride ?? (isCustomHairStyleId(hairStyle) ? getCustomHairStyleById(hairStyle) : null);
+      customHairOverride ??
+      (isCustomHairStyleId(hairStyle)
+        ? getCustomHairStyleById(hairStyle)
+        : getBuiltInHairOverride(hairStyle));
 
     // Sample hair color at vertical range [yStart..yEnd] for smooth gradient & solid shading
     let gTop = 3;
@@ -1054,6 +1071,7 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
       let minY = 47;
       let maxY = 0;
       for (const sp of [...activeCustomHair.backSpans, ...activeCustomHair.frontSpans]) {
+        if (sp.tone === 'gold' || sp.tone === 'goldHi' || sp.tone === 'tie' || sp.tone === 'tieHi') continue;
         minY = Math.min(minY, sp.y);
         maxY = Math.max(maxY, sp.y + sp.h - 1);
       }
@@ -1094,13 +1112,27 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
       return lerpHex(gradStops[1], gradStops[2], (t - 0.5) * 2);
     };
 
+    const hairTieCol = dead ? '#56545f' : setAccent ?? (inPrison ? '#9ca0aa' : '#d8d4c8');
+    const hairTieHi = dead ? '#6e6c78' : shiftHex(hairTieCol, 28);
     const hpx = (
       x: number,
       y: number,
       w: number,
       h: number,
-      tone: 'dark' | 'mid' | 'hi' | 'deep' | 'fade' = 'dark'
+      tone: HairToneRole = 'dark'
     ) => {
+      if (tone === 'gold' || tone === 'goldHi') {
+        ctx.fillStyle = dead
+          ? tone === 'goldHi' ? '#706c78' : '#5b5862'
+          : tone === 'goldHi' ? '#f0d98c' : '#c9a959';
+        ctx.fillRect(x, y, w, h);
+        return;
+      }
+      if (tone === 'tie' || tone === 'tieHi') {
+        ctx.fillStyle = tone === 'tieHi' ? hairTieHi : hairTieCol;
+        ctx.fillRect(x, y, w, h);
+        return;
+      }
       if (dead) {
         ctx.fillStyle = tone === 'hi' ? '#4b4b54' : tone === 'mid' ? '#3c3c44' : '#29292f';
         ctx.fillRect(x, y, w, h);
@@ -1332,12 +1364,19 @@ export const PixelPortrait: React.FC<PixelPortraitProps> = ({
       const clipTop = wearingCap && activeCustomHair?.capBehavior !== 'keep';
       for (const sp of spans) {
         if (clipTop && sp.y + sp.h <= 13) continue;
-        if (clipTop && sp.y < 13) {
-          const cutY = 13;
-          const remH = sp.y + sp.h - cutY;
-          if (remH > 0) hpx(sp.x, cutY, sp.w, remH, sp.tone);
+        const drawY = clipTop && sp.y < 13 ? 13 : sp.y;
+        const drawH = clipTop && sp.y < 13 ? sp.y + sp.h - 13 : sp.h;
+        if (drawH <= 0) continue;
+        if (sp.tone === 'gold') {
+          px(sp.x, drawY, sp.w, drawH, cuffCol);
+        } else if (sp.tone === 'goldHi') {
+          px(sp.x, drawY, sp.w, drawH, cuffHi);
+        } else if (sp.tone === 'tie') {
+          px(sp.x, drawY, sp.w, drawH, hairTieCol);
+        } else if (sp.tone === 'tieHi') {
+          px(sp.x, drawY, sp.w, drawH, hairTieHi);
         } else {
-          hpx(sp.x, sp.y, sp.w, sp.h, sp.tone);
+          hpx(sp.x, drawY, sp.w, drawH, sp.tone);
         }
       }
     };

@@ -51,8 +51,9 @@ interface TrophyDrawerProps {
   onReplayTutorial: () => void;
 }
 
-const CATEGORY_TABS: Array<{ id: AchievementCategory | 'all'; label: string }> = [
+const CATEGORY_TABS: Array<{ id: AchievementCategory | 'all' | 'hall'; label: string }> = [
   { id: 'all', label: 'All' },
+  { id: 'hall', label: 'Hall of Fame' },
   { id: 'first', label: 'First Steps' },
   { id: 'career', label: 'Career' },
   { id: 'survival', label: 'Survival' },
@@ -141,7 +142,7 @@ export const TrophyDrawer: React.FC<TrophyDrawerProps> = ({
   onTogglePerks,
   onReplayTutorial,
 }) => {
-  const [category, setCategory] = useState<AchievementCategory | 'all'>(initialCategory);
+  const [category, setCategory] = useState<AchievementCategory | 'all' | 'hall'>(initialCategory);
 
   useEffect(() => {
     if (open) setCategory(initialCategory);
@@ -170,6 +171,7 @@ export const TrophyDrawer: React.FC<TrophyDrawerProps> = ({
   );
 
   const filtered = useMemo(() => {
+    if (category === 'hall') return [];
     const base =
       category === 'all'
         ? ACHIEVEMENT_CATALOG
@@ -279,9 +281,34 @@ export const TrophyDrawer: React.FC<TrophyDrawerProps> = ({
           ))}
         </div>
 
-        {/* Achievement Rows */}
+        {/* Achievement Rows / Hall of Fame */}
         <div className="touch-scroll flex-1 divide-y divide-[#1e1e26] overflow-y-auto px-4 py-1">
-          {filtered.map((ach) => {
+          {category === 'hall' ? (
+            (profile.hallOfFame ?? []).length === 0 ? (
+              <div className="py-10 text-center text-xs text-[#9896a3]">
+                No retired victories archived yet. Unlock any Victory Path under Self → Profile to enshrine a run here.
+              </div>
+            ) : (
+              (profile.hallOfFame ?? []).map((entry) => (
+                <div key={entry.id} className="space-y-1 py-3 text-xs">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="truncate font-semibold text-[#ecebe4]">{entry.name}</span>
+                    <span className="shrink-0 text-[10px] font-semibold text-[#d6a754] tabular-nums">
+                      {entry.legacyScore.toLocaleString()} pts
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-[#4fb477]">{entry.pathTitle}</div>
+                  <div className="text-[10px] text-[#9896a3] tabular-nums">
+                    {entry.cityName} · {entry.year} · Age {entry.ageYears} · Gen {entry.generation}
+                  </div>
+                  <div className="text-[10px] text-[#6c6a76] tabular-nums">
+                    Net Worth ${entry.netWorth.toLocaleString()} · {entry.homeCount}/9 homes · {entry.propertiesCount} props · {entry.clout} clout
+                  </div>
+                </div>
+              ))
+            )
+          ) : (
+          filtered.map((ach) => {
             const record = profile.unlocked[ach.id];
             const isUnlocked = Boolean(record);
             const rawProgress = ach.progress(state, profile);
@@ -347,7 +374,8 @@ export const TrophyDrawer: React.FC<TrophyDrawerProps> = ({
                 </div>
               </div>
             );
-          })}
+          })
+          )}
         </div>
       </aside>
     </div>

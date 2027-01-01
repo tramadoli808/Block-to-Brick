@@ -162,6 +162,84 @@ function matureWorldRoleForAge(npc: Npc): string {
   return r;
 }
 
+function coolCityHeatAndSweep(state: GameState): void {
+  state.city.heatLevel = clamp(Math.round((state.city.heatLevel ?? 16) * 0.35), 10, 35);
+  const crisisKind = state.city.activeCrisis?.kind ?? null;
+  state.city.policeSweepActive =
+    state.city.activeModifier === 'taskforce' ||
+    crisisKind === 'crackdown' ||
+    crisisKind === 'armageddon';
+}
+
+function scrubRegionForNewGen(
+  state: GameState,
+  prevPlayerName: string,
+  mode: 'stranger' | 'heir',
+  keepHeirGangBeef: boolean
+): void {
+  const region = state.region;
+  if (!region?.sectors) return;
+  const activeKey = region.activeSectorKey;
+  const prevNameLow = prevPlayerName.trim().toLowerCase();
+  const isStranger = mode === 'stranger';
+
+  for (const key of Object.keys(region.sectors) as Array<keyof typeof region.sectors>) {
+    const sec = region.sectors[key];
+    if (!sec) continue;
+    const isActive = key === activeKey;
+
+    if (isStranger) {
+      sec.playerHeat = isActive ? 4 : 0;
+      sec.saturation = 0;
+      sec.policeSweepActive = false;
+      sec.heatLevel = Math.min(sec.heatLevel ?? 16, 28);
+    } else {
+      sec.playerHeat = isActive ? 6 : clamp(Math.round((sec.playerHeat ?? 0) * 0.25), 0, 12);
+      sec.heatLevel = isActive
+        ? state.city.heatLevel
+        : Math.min(sec.heatLevel ?? 16, 40);
+      sec.policeSweepActive = isActive ? state.city.policeSweepActive : false;
+    }
+
+    const snap = sec.snapshot;
+    if (!snap) continue;
+
+    snap.playerHeat = sec.playerHeat;
+
+    if (isStranger) {
+      delete snap.homeTileId;
+      snap.tilePatches = (snap.tilePatches ?? []).map((patch) =>
+        patch.owner === 'player'
+          ? {
+              ...patch,
+              owner: patch.gangId ?? null,
+              upgradeLevel: 0,
+              isFront: false,
+              heat: 0,
+            }
+          : patch
+      );
+    }
+
+    if (snap.localGangs && snap.localGangs.length > 0) {
+      snap.localGangs = snap.localGangs.map((lg) => {
+        const nextLg = { ...lg };
+        if (prevNameLow && nextLg.leaderName && nextLg.leaderName.trim().toLowerCase() === prevNameLow) {
+          nextLg.leaderName = '';
+          nextLg.leaderVacancyUntilTurn = Math.max(nextLg.leaderVacancyUntilTurn ?? 0, state.turn + 1);
+          nextLg.lastMove = `${prevPlayerName} left the seat vacant.`;
+        }
+        if (isStranger || !keepHeirGangBeef) {
+          nextLg.grudge = 'none';
+          nextLg.relation = clamp(Math.round((nextLg.relation ?? 0) * 0.25), -18, 16);
+          nextLg.cavalryActive = false;
+        }
+        return nextLg;
+      });
+    }
+  }
+}
+
 export function continueAsHeirWithFactories(prev: GameState, heirNpcId: string, factories: LegacyRunFactories): GameState {
   const next = cloneGameState(prev, { tiles: true });
   const heir = next.npcs.find((n) => n.id === heirNpcId && n.alive);
@@ -837,6 +915,8 @@ export function continueAsHeirWithFactories(prev: GameState, heirNpcId: string, 
     debtMonths: 0,
     evictionStrikes: 0,
     rentedTileId: null,
+    rentedSectorKey: null,
+    primaryHomeInfo: null,
     housingStatus: homeTile?.owner === 'player' ? 'owned' : 'starter',
     homelessMonths: 0,
     couchHostNpcId: null,
@@ -852,13 +932,22 @@ export function continueAsHeirWithFactories(prev: GameState, heirNpcId: string, 
     drugStash: { herb: 0, pills: 0, hard: 0 },
     drugTolerance: 0,
     trapHeat: 0,
+    labelDealActive: false,
+    labelDealAdvanceTurn: undefined,
+    focus: undefined,
+    jobInterviews: {},
     tileCol: homeTile?.col ?? 1,
     tileRow: homeTile?.row ?? 1,
     homeTileId,
     sectorHomes: { [getActiveSectorKey(next)]: homeTileId },
+    sectorLeases: {},
+    securityDetailTier: 0,
+    legalRetainerTier: 0,
     cargoManifest: {},
     hasStarted: true,
     dead: false,
+    retired: false,
+    retirementInfo: null,
     worldExtinct: false,
     causeOfDeath: '',
     timelineGen: newGen,
@@ -874,6 +963,9 @@ export function continueAsHeirWithFactories(prev: GameState, heirNpcId: string, 
   next.pregnancies = [];
   next.worldPregnancies = remainingWorldPregnancies;
   next.pendingAlerts = [];
+  next.monthlyLeads = [];
+  coolCityHeatAndSweep(next);
+  scrubRegionForNewGen(next, prev.player.name, 'heir', Boolean(heir.gangId && heir.gangId === prev.player.gangId));
 
   repairLineageState(next);
 
@@ -981,7 +1073,7 @@ export function sameTimelineNewRunWithFactories(prev: GameState, factories: Lega
     .map((n) => ({
       ...n,
       age: n.age + jump,
-      bond: clamp(Math.round((n.bond ?? 0) * 0.1), -12, 12),
+      bond: 0,
       romance: 0,
       engaged: false,
       married: false,
@@ -1065,11 +1157,18 @@ export function sameTimelineNewRunWithFactories(prev: GameState, factories: Lega
     tileRow: Number.isFinite(tlHomeRow) ? tlHomeRow : 1,
     homeTileId: tlHomeId,
     sectorHomes: {},
+    sectorLeases: {},
+    securityDetailTier: 0,
+    legalRetainerTier: 0,
+    penthouseLevel: 0,
+    civicEndowment: 0,
     boats: [],
     activeBoatId: null,
     cargoManifest: {},
     hasStarted: true,
     dead: false,
+    retired: false,
+    retirementInfo: null,
     worldExtinct: false,
     causeOfDeath: '',
     timelineGen: newGen,
@@ -1112,6 +1211,10 @@ export function sameTimelineNewRunWithFactories(prev: GameState, factories: Lega
   next.turnActions = {};
   next.pregnancies = [];
   next.worldPregnancies = [];
+  next.pendingAlerts = [];
+  next.monthlyLeads = [];
+  coolCityHeatAndSweep(next);
+  scrubRegionForNewGen(next, prev.player.name, 'stranger', false);
   stampInitialFamilyLineage(next);
   repairLineageState(next);
 

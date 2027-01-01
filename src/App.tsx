@@ -65,6 +65,7 @@ const IsoPrisonCanvas = lazy(() => import('./components/IsoPrisonCanvas').then((
 const PrisonConsole = lazy(() => import('./components/PrisonConsole').then((m) => ({ default: m.PrisonConsole })));
 const SettingsModal = lazy(() => import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })));
 const TrophyDrawer = lazy(() => import('./components/TrophyDrawer').then((m) => ({ default: m.TrophyDrawer })));
+const VictoryScreen = lazy(() => import('./components/VictoryScreen').then((m) => ({ default: m.VictoryScreen })));
 import { ambientAudio } from './game/ambientAudio';
 import { playSfx } from './game/audio';
 import { DEFAULT_RADIO_SETTINGS, radioEngine } from './game/radioEngine';
@@ -229,6 +230,7 @@ import {
   takeOrPayLoan,
   treatCondition,
 } from './game/lifeSim';
+import { appendHallOfFame, retireWithVictory } from './game/empire';
 import { computeReminders, isPluginActive, runTransitPlugins, togglePluginSafe } from './game/plugins';
 import {
   buyBoat,
@@ -338,6 +340,7 @@ import type {
   OutfitStyle,
   PendingAmbush,
   RelationshipActionId,
+  VictoryPathId,
   SelfSubTab,
   SkillKey,
   StatDelta,
@@ -3358,6 +3361,49 @@ export default function App() {
 
   /* ---------------- DEATH OBITUARY & INHERITANCE SCREEN ---------------- */
 
+  const applyGenerationTransition = (nextState: GameState, sfx: 'milestone' | 'turn') => {
+    const nextHome = nextState.player.homeTileId || getFallbackHomeTileId(nextState);
+    const homeTile = nextState.tiles.find((t) => t.id === nextHome);
+    setState(nextState);
+    setSelectedNpcId(null);
+    setSelectedRegionKey(null);
+    setShowTerritories(false);
+    setToast(null);
+    setSelectedTileId(nextHome);
+    if (homeTile) setFocusRequest({ col: homeTile.col, row: homeTile.row, nonce: Date.now() });
+    setSelfSubTab('profile');
+    setActiveTab('map');
+    playSfx(sfx, state.settings.muted);
+  };
+
+  if (state.player.retired && !state.player.dead) {
+    return (
+      <Suspense
+        fallback={
+          <div className="flex h-screen w-screen items-center justify-center bg-[#0a0a0c] text-xs text-[#9896a3]">
+            Loading victory record...
+          </div>
+        }
+      >
+        <VictoryScreen
+          state={state}
+          playerGang={playerGang}
+          onKeepPlaying={() => {
+            setState((prev) => ({
+              ...prev,
+              player: { ...prev.player, retired: false },
+            }));
+            setToast('Back in the city. Your Hall of Fame entry stays archived.');
+            playSfx('click', state.settings.muted);
+          }}
+          onContinueAsHeir={(heirId) => applyGenerationTransition(continueAsHeir(state, heirId), 'milestone')}
+          onSameTimeline={() => applyGenerationTransition(sameTimelineNewRun(state), 'turn')}
+          onWipeNewCity={handleWipeNewCity}
+        />
+      </Suspense>
+    );
+  }
+
   if (state.player.dead) {
     return (
       <Suspense
@@ -3370,31 +3416,8 @@ export default function App() {
         <DeathScreen
           state={state}
           playerGang={playerGang}
-          onContinueAsHeir={(heirId) => {
-            const nextState = continueAsHeir(state, heirId);
-            const nextHome = nextState.player.homeTileId || getFallbackHomeTileId(nextState);
-            const homeTile = nextState.tiles.find((t) => t.id === nextHome);
-            setState(nextState);
-            setSelectedNpcId(null);
-            setSelectedTileId(nextHome);
-            if (homeTile) setFocusRequest({ col: homeTile.col, row: homeTile.row, nonce: Date.now() });
-            setSelfSubTab('profile');
-            setShowTerritories(false);
-            setActiveTab('map');
-            playSfx('milestone', state.settings.muted);
-          }}
-          onSameTimeline={() => {
-            const nextState = sameTimelineNewRun(state);
-            const nextHome = nextState.player.homeTileId || getFallbackHomeTileId(nextState);
-            const homeTile = nextState.tiles.find((t) => t.id === nextHome);
-            setState(nextState);
-            setSelectedNpcId(null);
-            setSelectedTileId(nextHome);
-            if (homeTile) setFocusRequest({ col: homeTile.col, row: homeTile.row, nonce: Date.now() });
-            setSelfSubTab('profile');
-            setActiveTab('map');
-            playSfx('turn', state.settings.muted);
-          }}
+          onContinueAsHeir={(heirId) => applyGenerationTransition(continueAsHeir(state, heirId), 'milestone')}
+          onSameTimeline={() => applyGenerationTransition(sameTimelineNewRun(state), 'turn')}
           onWipeNewCity={handleWipeNewCity}
         />
       </Suspense>
@@ -3770,9 +3793,9 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => handleMoveHome(selectedTile)}
-                  className="col-span-2 h-9 border border-[#4fb477] bg-[#122118] text-[11px] text-[#ecebe4]"
+                  className="col-span-2 h-9 border border-[#4fb477] bg-[#122118] text-[11px] text-[#ecebe4] truncate px-2"
                 >
-                  {selectedTile.zone === 'suburbs' ? 'Move Home to Suburbs' : 'Set as Home Tile'}
+                  Make {state.city.name} Home
                 </button>
               )}
 
@@ -5360,6 +5383,22 @@ export default function App() {
                       onSetState={setState}
                       onToast={setToast}
                       onStartInterview={handleStartJobInterview}
+                      onRetire={(pathId: VictoryPathId) => {
+                        const res = retireWithVictory(state, pathId);
+                        if (!res.ok) {
+                          setToast(res.msg);
+                          playSfx('click', state.settings.muted);
+                          return;
+                        }
+                        setState(res.state);
+                        setLifetimeProfile((prev) => {
+                          const updated = appendHallOfFame(prev, res.entry);
+                          saveLifetimeProfile(updated);
+                          return updated;
+                        });
+                        setToast(res.msg);
+                        playSfx('milestone', state.settings.muted);
+                      }}
                     />
                   )}
 
@@ -5432,6 +5471,10 @@ export default function App() {
                       onQuashWarrant={handleQuashWarrant}
                       onSetHousing={handleSetHousing}
                       onSetFocusSlot={handleSetFocusSlot}
+                      onJumpToHome={(_secKey, tileId) => {
+                        const t = state.tiles.find((x) => x.id === tileId);
+                        if (t) jumpToTile(t.col, t.row);
+                      }}
                     />
                   )}
 

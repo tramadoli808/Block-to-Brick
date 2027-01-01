@@ -93,11 +93,29 @@ export interface UnlockedAchievementRecord {
   year: number;
 }
 
+export interface HallOfFameEntry {
+  id: string;
+  name: string;
+  cityName: string;
+  pathId: 'mogul' | 'sovereign' | 'kingmaker';
+  pathTitle: string;
+  year: number;
+  ageYears: number;
+  generation: number;
+  netWorth: number;
+  legacyScore: number;
+  homeCount: number;
+  propertiesCount: number;
+  clout: number;
+  recordedAt: string;
+}
+
 export interface LifetimeProfile {
   version: 1;
   tutorialStatus: 'pending' | 'completed' | 'skipped';
   perksEnabled: boolean;
   unlocked: Record<string, UnlockedAchievementRecord>;
+  hallOfFame?: HallOfFameEntry[];
   stats: LifetimeStats;
 }
 
@@ -174,6 +192,7 @@ export function defaultLifetimeProfile(): LifetimeProfile {
     tutorialStatus: 'pending',
     perksEnabled: true,
     unlocked: {},
+    hallOfFame: [],
     stats: defaultLifetimeStats(),
   };
 }
@@ -224,11 +243,23 @@ export function loadLifetimeProfile(): LifetimeProfile {
           )
         )
       : [];
+    const rawHall = Array.isArray(parsed.hallOfFame) ? parsed.hallOfFame : [];
+    const hallOfFame: HallOfFameEntry[] = rawHall
+      .filter(
+        (h): h is HallOfFameEntry =>
+          Boolean(h) &&
+          typeof h === 'object' &&
+          typeof h.id === 'string' &&
+          typeof h.name === 'string' &&
+          (h.pathId === 'mogul' || h.pathId === 'sovereign' || h.pathId === 'kingmaker')
+      )
+      .slice(0, 25);
     return {
       version: 1,
       tutorialStatus,
       perksEnabled: parsed.perksEnabled !== false,
       unlocked,
+      hallOfFame,
       stats: {
         ...base.stats,
         ...rawStats,

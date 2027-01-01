@@ -43,6 +43,7 @@ import {
 } from '../game/interviews';
 import { checkJobEligibility } from '../game/lifeSim';
 import { getActiveSectorKey } from '../game/region';
+import { evaluateVictoryPaths } from '../game/empire';
 import type {
   CityCrisisKind,
   FacialHair,
@@ -52,6 +53,7 @@ import type {
   HairStyle,
   JobDef,
   OutfitStyle,
+  VictoryPathId,
 } from '../game/types';
 import { canUseTurnAction, getTurnActionCount } from '../game/utils';
 import { PixelPortrait } from './PixelPortrait';
@@ -82,6 +84,7 @@ export interface SelfProfileTabProps {
   onSetState: React.Dispatch<React.SetStateAction<GameState>>;
   onToast: (msg: string) => void;
   onStartInterview: (job: JobDef) => void;
+  onRetire?: (pathId: VictoryPathId) => void;
 }
 
 export const SelfProfileTab: React.FC<SelfProfileTabProps> = React.memo(({
@@ -105,6 +108,7 @@ export const SelfProfileTab: React.FC<SelfProfileTabProps> = React.memo(({
   onSetState,
   onToast,
   onStartInterview,
+  onRetire,
 }) => {
   const [jobFilter, setJobFilter] = useState<'all' | 'eligible' | 'locked'>('all');
 
@@ -290,6 +294,57 @@ export const SelfProfileTab: React.FC<SelfProfileTabProps> = React.memo(({
             </button>
           </div>
         </div>
+
+        {/* Victory & Retirement Paths */}
+        {onRetire && (
+          <div className="border-t border-[#262632] pt-3 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-semibold text-[#d6a754]">v1 Victory &amp; Retirement Paths</span>
+              <span className="text-[10px] text-[#9896a3]">Cash out anytime unlocked</span>
+            </div>
+            <div className="space-y-1.5">
+              {evaluateVictoryPaths(state).map((vp) => (
+                <div
+                  key={vp.id}
+                  className="border bg-[#0a0a0c] p-2.5 text-[11px]"
+                  style={{ borderColor: vp.unlocked ? vp.accent : '#262632' }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-[#ecebe4]">{vp.title}</span>
+                    {vp.unlocked ? (
+                      <button
+                        type="button"
+                        onClick={() => onRetire(vp.id)}
+                        className="h-7 shrink-0 border px-2 text-[10px] font-semibold text-[#0a0a0c]"
+                        style={{ borderColor: vp.accent, backgroundColor: vp.accent }}
+                      >
+                        Retire &amp; Claim
+                      </button>
+                    ) : (
+                      <span className="text-[10px] text-[#6c6a76]">Locked</span>
+                    )}
+                  </div>
+                  <div className="mt-1 space-y-0.5 text-[10px] text-[#9896a3] tabular-nums">
+                    {vp.requirements.map((r) => (
+                      <div key={r.label} className="flex items-center justify-between gap-2">
+                        <span>{r.label}</span>
+                        <span className={r.met ? 'font-semibold text-[#4fb477]' : 'text-[#6c6a76]'}>
+                          {r.goal === 1
+                            ? r.met
+                              ? 'Done'
+                              : 'Needed'
+                            : r.unit === '$'
+                              ? `$${r.current.toLocaleString()} / $${r.goal.toLocaleString()}`
+                              : `${r.current} / ${r.goal}`}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </section>
 
       <div className="flex flex-col gap-4">

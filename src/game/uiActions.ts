@@ -381,24 +381,9 @@ export function moveHomeAction(prev: GameState, tile: Tile): GameState {
   if (prev.prison || tile.owner !== 'player' || prev.player.homeTileId === tile.id) return prev;
   const next = cloneGameState(prev, { tiles: true });
   const activeKey = getActiveSectorKey(next);
-  const prevLeaseKey =
-    next.player.rentedSectorKey ??
-    (next.player.housingStatus === 'starter' || next.player.housingStatus === 'leased'
-      ? next.player.primaryHomeInfo?.sectorKey
-      : undefined);
   const nextSectorHomes = { ...(next.player.sectorHomes ?? {}) };
-  if (prevLeaseKey && prevLeaseKey !== activeKey) {
-    const prevTileId = nextSectorHomes[prevLeaseKey];
-    const isOwnedPrev = Boolean(
-      prevTileId &&
-        next.properties.some((pr) => (pr.sectorKey ?? 'C') === prevLeaseKey && pr.tileId === prevTileId)
-    );
-    if (!isOwnedPrev) {
-      delete nextSectorHomes[prevLeaseKey];
-      const snap = next.region?.sectors[prevLeaseKey]?.snapshot;
-      if (snap) delete snap.homeTileId;
-    }
-  }
+  const nextSectorLeases = { ...(next.player.sectorLeases ?? {}) };
+  delete nextSectorLeases[activeKey];
   next.tiles.forEach((t) => (t.isHome = t.id === tile.id));
   next.player.homeTileId = tile.id;
   next.player.rentedTileId = null;
@@ -409,6 +394,7 @@ export function moveHomeAction(prev: GameState, tile: Tile): GameState {
   next.player.homelessMonths = 0;
   nextSectorHomes[activeKey] = tile.id;
   next.player.sectorHomes = nextSectorHomes;
+  next.player.sectorLeases = nextSectorLeases;
   next.player.primaryHomeInfo = {
     sectorKey: activeKey,
     tileId: tile.id,

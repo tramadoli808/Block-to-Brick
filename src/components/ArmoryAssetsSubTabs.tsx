@@ -28,6 +28,18 @@ import {
   wipeWeaponSerial,
   withdrawWeaponFromGangStash,
 } from '../game/engine';
+import {
+  CIVIC_DONATION_AMOUNTS,
+  LEGAL_TIERS,
+  PENTHOUSE_TIERS,
+  SECURITY_TIERS,
+  computeEmpireOverhead,
+  computeNetWorth,
+  donateCivicEndowment,
+  getPenthouseSpec,
+  setRetainerTier,
+  upgradePenthouse,
+} from '../game/empire';
 import { playSfx } from '../game/audio';
 import { canUseTurnAction, getTurnActionCount } from '../game/utils';
 import type { GameState, RegionSectorKey, Tile, WeaponInstance, WeaponTier } from '../game/types';
@@ -788,6 +800,152 @@ export const AssetsSubTab: React.FC<AssetsSubTabProps> = ({
           </div>
         )}
       </section>
+
+      {/* Late-Game Money Sinks: Retainers, Penthouse & Civic Endowment */}
+      {(() => {
+        const secTier = state.player.securityDetailTier ?? 0;
+        const legTier = state.player.legalRetainerTier ?? 0;
+        const phLvl = state.player.penthouseLevel ?? 0;
+        const phCur = getPenthouseSpec(state);
+        const phNext = phLvl < 3 ? PENTHOUSE_TIERS[(phLvl + 1) as 1 | 2 | 3] : null;
+        const emp = computeEmpireOverhead(state);
+        const netWorth = computeNetWorth(state);
+        const endowed = state.player.civicEndowment ?? 0;
+
+        return (
+          <section className="space-y-3 border border-[#262632] bg-[#111115] p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold text-[#ecebe4]">Retainers, Estates &amp; Civic Sinks</h3>
+              <span className="text-[10px] text-[#d6a754] tabular-nums">
+                Net Worth ${netWorth.toLocaleString()} · Burn ${emp.total.toLocaleString()}/mo
+              </span>
+            </div>
+
+            {/* Security Detail */}
+            <div className="space-y-1.5 border border-[#262632] bg-[#0a0a0c] p-2.5 text-[11px]">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-[#ecebe4]">Security Detail</span>
+                <span className="text-[10px] text-[#9896a3] tabular-nums">
+                  {SECURITY_TIERS[secTier].name} (${SECURITY_TIERS[secTier].monthlyCost}/mo)
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-1 sm:grid-cols-4">
+                {SECURITY_TIERS.map((s) => (
+                  <button
+                    key={s.tier}
+                    type="button"
+                    disabled={secTier === s.tier || Boolean(state.prison)}
+                    onClick={() => {
+                      const r = setRetainerTier(state, 'security', s.tier);
+                      onSetState(r.state);
+                      onToast(r.msg);
+                      playSfx(r.ok ? 'coin' : 'click', state.settings.muted);
+                    }}
+                    className={`border px-2 py-1.5 text-left text-[10px] disabled:opacity-50 ${
+                      secTier === s.tier
+                        ? 'border-[#4fb477] bg-[#132118] text-[#ecebe4]'
+                        : 'border-[#262632] bg-[#111115] text-[#9896a3] hover:border-[#d6a754]'
+                    }`}
+                  >
+                    <div className="truncate font-semibold text-[#ecebe4]">T{s.tier} {s.tier === 0 ? 'None' : `$${s.monthlyCost}/m`}</div>
+                    <div className="truncate text-[9px]">{s.tier > secTier ? `+$${s.setupCost.toLocaleString()} fee` : s.tier === 0 ? 'Drop' : 'Active'}</div>
+                  </button>
+                ))}
+              </div>
+              <div className="text-[10px] text-[#6c6a76]">{SECURITY_TIERS[secTier].benefit}</div>
+            </div>
+
+            {/* Legal Retainer */}
+            <div className="space-y-1.5 border border-[#262632] bg-[#0a0a0c] p-2.5 text-[11px]">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-[#ecebe4]">Legal Retainer</span>
+                <span className="text-[10px] text-[#9896a3] tabular-nums">
+                  {LEGAL_TIERS[legTier].name} (${LEGAL_TIERS[legTier].monthlyCost}/mo)
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-1 sm:grid-cols-4">
+                {LEGAL_TIERS.map((l) => (
+                  <button
+                    key={l.tier}
+                    type="button"
+                    disabled={legTier === l.tier || Boolean(state.prison)}
+                    onClick={() => {
+                      const r = setRetainerTier(state, 'legal', l.tier);
+                      onSetState(r.state);
+                      onToast(r.msg);
+                      playSfx(r.ok ? 'coin' : 'click', state.settings.muted);
+                    }}
+                    className={`border px-2 py-1.5 text-left text-[10px] disabled:opacity-50 ${
+                      legTier === l.tier
+                        ? 'border-[#6fa2d4] bg-[#141d26] text-[#ecebe4]'
+                        : 'border-[#262632] bg-[#111115] text-[#9896a3] hover:border-[#6fa2d4]'
+                    }`}
+                  >
+                    <div className="truncate font-semibold text-[#ecebe4]">T{l.tier} {l.tier === 0 ? 'None' : `$${l.monthlyCost}/m`}</div>
+                    <div className="truncate text-[9px]">{l.tier > legTier ? `+$${l.setupCost.toLocaleString()} fee` : l.tier === 0 ? 'Drop' : 'Active'}</div>
+                  </button>
+                ))}
+              </div>
+              <div className="text-[10px] text-[#6c6a76]">{LEGAL_TIERS[legTier].benefit}</div>
+            </div>
+
+            {/* Penthouse Estate */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border border-[#262632] bg-[#0a0a0c] p-2.5 text-[11px]">
+              <div className="min-w-0">
+                <div className="font-semibold text-[#ecebe4]">
+                  {phCur.name} <span className="text-[10px] font-normal text-[#d6a754]">L{phLvl}/3</span>
+                </div>
+                <div className="text-[10px] text-[#9896a3] tabular-nums">
+                  Equity ${phCur.equity.toLocaleString()} · HOA ${phCur.hoaMonthly}/mo
+                </div>
+              </div>
+              {phNext ? (
+                <button
+                  type="button"
+                  disabled={Boolean(state.prison) || state.player.cash + state.player.bank < phNext.cost}
+                  onClick={() => {
+                    const r = upgradePenthouse(state);
+                    onSetState(r.state);
+                    onToast(r.msg);
+                    playSfx(r.ok ? 'milestone' : 'click', state.settings.muted);
+                  }}
+                  className="h-8 shrink-0 border border-[#d6a754] bg-[#211a10] px-2.5 text-[10px] font-semibold text-[#ecebe4] disabled:opacity-40 tabular-nums"
+                >
+                  Buy L{phNext.level} (${phNext.cost.toLocaleString()})
+                </button>
+              ) : (
+                <span className="text-[10px] font-semibold text-[#4fb477]">Max Estate</span>
+              )}
+            </div>
+
+            {/* Civic Endowment */}
+            <div className="space-y-1.5 border border-[#262632] bg-[#0a0a0c] p-2.5 text-[11px]">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-[#ecebe4]">Civic Endowment</span>
+                <span className="text-[10px] text-[#4fb477] tabular-nums">Given ${endowed.toLocaleString()}</span>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {CIVIC_DONATION_AMOUNTS.map((amt) => (
+                  <button
+                    key={amt}
+                    type="button"
+                    disabled={Boolean(state.prison) || state.player.cash + state.player.bank < amt}
+                    onClick={() => {
+                      const r = donateCivicEndowment(state, amt);
+                      onSetState(r.state);
+                      onToast(r.msg);
+                      playSfx(r.ok ? 'coin' : 'click', state.settings.muted);
+                    }}
+                    className="h-8 border border-[#4fb477]/70 bg-[#132118] text-[10px] font-semibold text-[#ecebe4] disabled:opacity-40 tabular-nums"
+                  >
+                    Give ${amt.toLocaleString()}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </section>
+        );
+      })()}
     </div>
   </div>
 );

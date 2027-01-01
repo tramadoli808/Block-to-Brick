@@ -23,6 +23,7 @@ import {
 import { PRISON_GANGS, PRISON_JOBS } from '../game/data';
 import {
   bayer01,
+  computeGroundTileDrawRect,
   drawSkewedGroundShadow,
 } from '../game/pixelCityFx';
 import {
@@ -778,6 +779,16 @@ export const IsoPrisonCanvas: React.FC<IsoPrisonCanvasProps> = React.memo(({
 
       // Ground pass: baked integer-pixel tiles + turf markings
       const N = campus.gridSize;
+      // Solid compound underlay diamond so skybox never bleeds through subpixel seams
+      ctx.beginPath();
+      ctx.moveTo(camX, camY + 0.5);
+      ctx.lineTo(N * halfW + camX - 0.5, N * halfH + camY);
+      ctx.lineTo(camX, 2 * N * halfH + camY - 0.5);
+      ctx.lineTo(-N * halfW + camX + 0.5, N * halfH + camY);
+      ctx.closePath();
+      ctx.fillStyle = '#1b1f26';
+      ctx.fill();
+
       for (let i = 0; i < campus.tiles.length; i++) {
         const t = campus.tiles[i];
         const sx = (t.col - t.row) * halfW + camX;
@@ -793,15 +804,8 @@ export const IsoPrisonCanvas: React.FC<IsoPrisonCanvasProps> = React.memo(({
               ? { ...t, kind: 'turf_dirt' }
               : t;
         const gSpr = getPrisonGroundSprite(gTile, campus.materialVariant, campus.seed);
-        const dx = Math.floor(sx - gSpr.anchorX * zoom);
-        const dy = Math.floor(sy - gSpr.anchorY * zoom);
-        ctx.drawImage(
-          gSpr.canvas,
-          dx,
-          dy,
-          Math.ceil(gSpr.w * zoom) + 1,
-          Math.ceil(gSpr.h * zoom) + 1
-        );
+        const { dx, dy, dw, dh } = computeGroundTileDrawRect(sx, sy, halfW, halfH * 2, true);
+        ctx.drawImage(gSpr.canvas, dx, dy, dw, dh);
 
         // Highlight hovered or active yard zone ground tiles
         if (t.zoneId && t.height === 0 && (hoverZ === t.zoneId || activeZoneId === t.zoneId)) {
@@ -930,10 +934,12 @@ export const IsoPrisonCanvas: React.FC<IsoPrisonCanvasProps> = React.memo(({
               );
             }
 
-            const dx = Math.round(sx - spr.anchorX * zoom);
-            const dy = Math.round(sy - spr.anchorY * zoom);
-            const dw = Math.round(spr.w * zoom);
-            const dh = Math.round(spr.h * zoom);
+            const dx = Math.floor(sx - spr.anchorX * zoom);
+            const dy = Math.floor(sy - spr.anchorY * zoom);
+            const dx1 = Math.ceil(sx + (spr.w - spr.anchorX) * zoom);
+            const dy1 = Math.ceil(sy + (spr.h - spr.anchorY) * zoom);
+            const dw = Math.max(1, dx1 - dx);
+            const dh = Math.max(1, dy1 - dy);
             ctx.drawImage(spr.canvas, dx, dy, dw, dh);
 
             if (spr.emissiveCanvas && !isDimmedByLock) {

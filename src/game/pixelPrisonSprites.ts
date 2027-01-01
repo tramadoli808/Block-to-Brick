@@ -215,7 +215,7 @@ function paintCityIsoBlock(
   const roofCenterY = baseBotY - Math.round(halfSpan * 0.5) - wallH;
 
   // 1) Left (SW, warm lit) & Right (SE, cool shadow) walls
-  for (let dx = -halfSpan; dx < halfSpan; dx++) {
+  for (let dx = -halfSpan; dx <= halfSpan; dx++) {
     const px = centerX + dx;
     if (px < 0 || px >= w) continue;
     const isLeftFace = dx < 0;
@@ -373,7 +373,7 @@ export function getPrisonGroundSprite(
   seed: number
 ): PrisonBakedSprite {
   const mask = tile.neighborMask ?? 0;
-  const key = `g2:${tile.kind}:${material}:${tile.isDoor ? 1 : 0}:${mask}:${(tile.col * 7 + tile.row * 13 + seed) & 7}`;
+  const key = `g3:${tile.kind}:${material}:${tile.isDoor ? 1 : 0}:${mask}:${(tile.col * 7 + tile.row * 13 + seed) & 7}`;
   const cached = spriteCache.get(key);
   if (cached) return cached;
 
@@ -388,9 +388,9 @@ export function getPrisonGroundSprite(
     for (let x = 0; x < PRISON_TILE_W; x++) {
       const nx = x - PRISON_HALF_W + 0.5;
       const ny = y - PRISON_HALF_H + 0.5;
-      const manhattan = Math.abs(nx) + 2 * Math.abs(ny);
-      if (manhattan > PRISON_HALF_W) continue;
-      const edgeDist = 1 - manhattan / PRISON_HALF_W;
+      const normDist = Math.abs(nx) / PRISON_HALF_W + Math.abs(ny) / PRISON_HALF_H;
+      if (normDist > 1.035) continue;
+      const edgeDist = Math.max(0, 1 - normDist);
       const h = hash3(x + v * 17, y + v * 31, seed);
       const dither = bayer01(x, y);
 
@@ -470,7 +470,7 @@ export function getPrisonWingSprite(
   const mask = tile.neighborMask ?? 0;
   const role = tile.tierRole ?? 'wing';
   const variantHash = hash3(tile.col, tile.row, seed) & 7;
-  const key = `w2:${tile.kind}:${role}:${material}:${timeOfDay}:${mask}:${variantHash}:${tile.height}:${isDimmedBySolitary ? 1 : 0}`;
+  const key = `w3:${tile.kind}:${role}:${material}:${timeOfDay}:${mask}:${variantHash}:${tile.height}:${isDimmedBySolitary ? 1 : 0}`;
   const cached = spriteCache.get(key);
   if (cached) return cached;
 
