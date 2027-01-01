@@ -18,6 +18,7 @@ import {
   HERITAGE_META,
   JOBS,
   MALE_HAIR_STYLES,
+  MONTHS,
   OUTFIT_COLORS,
   OUTFIT_STYLES,
   STREET_RANKS,
@@ -28,6 +29,9 @@ import {
   formatPersonName,
   getKarmaPrice,
   getMealActionCost,
+  getZodiacSign,
+  inferBirthMonthFromAge,
+  normalizeBirthMonth,
   pronouns,
   stepDownFromGang,
   uid,
@@ -178,9 +182,17 @@ export const SelfProfileTab: React.FC<SelfProfileTabProps> = React.memo(({
           />
           <div className="min-w-0 flex-1">
             <h2 className="truncate text-lg font-semibold text-[#ecebe4]">{formatPersonName(state.player)}</h2>
-            <p className="text-xs text-[#9896a3] capitalize">
-              {state.player.gender} ({pronouns(state.player.gender).subj}/{pronouns(state.player.gender).obj}) · {state.player.origin} · {state.player.ageYears}y {state.player.ageMonths}m
-            </p>
+            {(() => {
+              const bm = normalizeBirthMonth(
+                state.player.birthMonth ?? inferBirthMonthFromAge(state.month, state.player.ageMonths)
+              );
+              const z = getZodiacSign(bm);
+              return (
+                <p className="text-xs text-[#9896a3] capitalize">
+                  {state.player.gender} ({pronouns(state.player.gender).subj}/{pronouns(state.player.gender).obj}) · {state.player.origin} · {state.player.ageYears}y {state.player.ageMonths}m · Born {MONTHS[bm - 1]} ({z.symbol} {z.name})
+                </p>
+              );
+            })()}
             <p className="mt-1 text-xs text-[#d8d4c8]">{displayRank}</p>
             <p className="mt-1 text-[10px] text-[#9896a3] tabular-nums">
               STR <span className="text-[#4fb477] font-semibold">{str}</span> ({frm}) · Karma{' '}

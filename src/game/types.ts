@@ -726,6 +726,7 @@ export interface Npc {
   tileId: string;
   rumor: string;
   age: number;
+  birthMonth?: number;
   shirtColor: string;
   outfitStyle?: OutfitStyle;
   gangAccessory?: GangAccessory;
@@ -977,6 +978,7 @@ export interface GraveyardEntry {
   gender: Gender;
   ageYears: number;
   ageMonths: number;
+  birthMonth?: number;
   yearBorn: number;
   yearDied: number;
   rank: string;
@@ -1095,6 +1097,7 @@ export interface PlayerState {
   bruises: number;
   ageYears: number;
   ageMonths: number;
+  birthMonth?: number;
   cash: number;
   bank: number;
   peakCash: number;

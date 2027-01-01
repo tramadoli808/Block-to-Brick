@@ -21,7 +21,7 @@ import { defaultSkills, ensureLifeFields } from './lifeSim';
 import { repairLineageState } from './lineage';
 import { ALL_PLUGINS } from './plugins';
 import { seedAllGangNpcs } from './worldDrama';
-import { createRng, pick } from './utils';
+import { createRng, inferBirthMonthFromAge, normalizeBirthMonth, pick } from './utils';
 import type { CreateNpcFn } from './gangOps';
 import type {
   FacialHair,
@@ -115,6 +115,10 @@ function repairSavedNpc(n: Npc, seed: number, idx: number): Npc {
     ...n,
     name: fixedName,
     gender,
+    birthMonth:
+      n.birthMonth !== undefined && Number.isFinite(n.birthMonth)
+        ? normalizeBirthMonth(n.birthMonth)
+        : ((Math.abs(seed) + idx * 7 + (n.name?.length ?? 0)) % 12) + 1,
     heritage,
     hairStyle,
     hairColor: n.hairColor ?? pick(NATURAL_HAIR_COLORS, rng),
@@ -282,6 +286,10 @@ export function hydrateParsedGameStateWithFactory(
       ...base.player,
       ...parsed.player,
       gender: pGender,
+      birthMonth:
+        parsed.player.birthMonth !== undefined && Number.isFinite(parsed.player.birthMonth)
+          ? normalizeBirthMonth(parsed.player.birthMonth)
+          : inferBirthMonthFromAge(parsed.month ?? 1, parsed.player.ageMonths ?? 0),
       hairStyle: pHair,
       hairColor: parsed.player.hairColor ?? '#171414',
       hairDyed: parsed.player.hairDyed ?? false,

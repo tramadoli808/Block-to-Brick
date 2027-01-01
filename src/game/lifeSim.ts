@@ -1,5 +1,5 @@
 import { getFallbackHomeTileId, isValidResidentialHomeTile } from './cityGenerator';
-import { EDUCATION_ORDER, EDUCATION_PROGRAMS, SKILL_META, ZONE_LIVING_COST } from './data';
+import { FULL_MONTHS, EDUCATION_ORDER, EDUCATION_PROGRAMS, SKILL_META, ZONE_LIVING_COST } from './data';
 import type {
   EducationLevel,
   FeedEntry,
@@ -17,7 +17,16 @@ import { computeEmpireOverhead, getLegalSpec } from './empire';
 import { killNpc } from './mortality';
 import { ensureHoodCultureFields } from './hoodCulture';
 import { nieceNephewRoleLabel, repairLineageState } from './lineage';
-import { canUseTurnAction, clamp, cloneGameState, recordTurnAction, uid } from './utils';
+import {
+  canUseTurnAction,
+  clamp,
+  cloneGameState,
+  getZodiacSign,
+  inferBirthMonthFromAge,
+  normalizeBirthMonth,
+  recordTurnAction,
+  uid,
+} from './utils';
 import type { RegionSectorKey, Tile, ZoneType } from './types';
 
 export type HousingStatus = NonNullable<GameState['player']['housingStatus']>;
@@ -104,6 +113,18 @@ export function ensureLifeFields(state: GameState): void {
   if (p.artistName === undefined) {
     p.artistName = p.nickname || p.name;
   }
+  if (p.birthMonth === undefined || !Number.isFinite(p.birthMonth)) {
+    p.birthMonth = inferBirthMonthFromAge(state.month ?? 1, p.ageMonths ?? 0);
+  } else {
+    p.birthMonth = normalizeBirthMonth(p.birthMonth);
+  }
+  state.npcs.forEach((n, idx) => {
+    if (n.birthMonth === undefined || !Number.isFinite(n.birthMonth)) {
+      n.birthMonth = ((Math.abs(state.city.seed ?? 1337) + idx * 7 + (n.name?.length ?? 0)) % 12) + 1;
+    } else {
+      n.birthMonth = normalizeBirthMonth(n.birthMonth);
+    }
+  });
   if (!p.musicLabel && p.labelDealActive) {
     p.musicLabel = {
       labelId: 'regional_syndicate',
@@ -536,89 +557,92 @@ export function tickAgingBillsAndHealth(
   ensureLifeFields(state);
   const p = state.player;
   const isJailed = Boolean(state.prison && state.prison.monthsLeft > 0);
-  const isBirthday = p.ageMonths === 0;
+  const isPlayerBirthday = p.ageMonths === 0;
 
-  // 1. Annual aging, kid growth & natural mortality
-  if (isBirthday) {
-    for (const npc of state.npcs) {
-      if (!npc.alive) continue;
-      npc.age += 1;
-      if (npc.isChild) {
-        if (npc.age === 6 && npc.role.toLowerCase().includes('kid')) npc.role = 'Your Kid (School)';
-        if (npc.age === 13) {
-          npc.role = 'Your Teen';
-          addFeed({
-            category: 'milestone',
-            location: 'Home',
-            title: `${npc.name} Turned 13`,
-            body: `Your kid just hit teenage years and started catching the block’s vibe.`,
-            speakerName: npc.name,
-            speakerId: npc.id,
-            deltas: [{ label: 'age 13', tone: 'blue' }],
-          });
-        }
-        if (npc.age === 18) {
-          npc.role = 'Your Adult Child';
-          addBanner({ title: `${npc.name} Turned 18`, detail: 'Grown & eligible heir.', tone: 'emerald' });
-          addFeed({
-            category: 'milestone',
-            location: 'Home',
-            title: `${npc.name} Came of Age`,
-            body: `No longer a dependent — ${npc.name} stepped into adulthood cleanly.`,
-            speakerName: npc.name,
-            speakerId: npc.id,
-            deltas: [{ label: 'age 18', tone: 'pos' }],
-          });
-        }
-      } else if (npc.parentNpcId || npc.motherNpcId || npc.fatherNpcId) {
-        if (npc.age === 1 && npc.role.endsWith("'s Baby")) {
-          npc.role = npc.role.replace(/'s Baby$/, "'s Kid");
-        } else if (npc.age === 1 && npc.role === "Sibling's Baby") {
-          npc.role = "Sibling's Kid";
-        } else if (npc.age === 15 && npc.role.endsWith("'s Kid")) {
-          npc.role = npc.role.replace(/'s Kid$/, "'s Teen");
-        } else if (npc.age === 18 && (npc.role.endsWith("'s Teen") || npc.role.endsWith("'s Kid"))) {
-          npc.role = 'Young Local';
-          if (npc.group === 'family' || npc.bond >= 25) {
-            addFeed({
-              category: 'social',
-              location: state.city.name,
-              title: `${npc.name} Turned 18`,
-              body: `Grew up right on the block—${npc.name} stepped into adulthood.`,
-              speakerName: npc.name,
-              speakerId: npc.id,
-              deltas: [{ label: 'age 18', tone: 'blue' }],
-            });
-          }
-        } else if (npc.age === 18 && /\b(niece|nephew|sibling's kid)\b/i.test(npc.role)) {
-          npc.role = nieceNephewRoleLabel(npc.gender, npc.age);
-        }
+  // 1a. Individual per-NPC annual aging, kid growth & elder natural mortality on each NPC's own birth month
+  for (const npc of state.npcs) {
+    if (!npc.alive) continue;
+    const npcBirthMonth = normalizeBirthMonth(npc.birthMonth ?? 1);
+    if (state.month !== npcBirthMonth) continue;
+
+    npc.age += 1;
+    if (npc.isChild) {
+      if (npc.age === 6 && npc.role.toLowerCase().includes('kid')) npc.role = 'Your Kid (School)';
+      if (npc.age === 13) {
+        npc.role = 'Your Teen';
+        addFeed({
+          category: 'milestone',
+          location: 'Home',
+          title: `${npc.name} Turned 13`,
+          body: `Your kid just hit teenage years and started catching the block’s vibe.`,
+          speakerName: npc.name,
+          speakerId: npc.id,
+          deltas: [{ label: 'age 13', tone: 'blue' }],
+        });
       }
-
-      // Elder natural mortality (68+)
-      if (npc.age >= 68) {
-        const deathChance = clamp((npc.age - 66) * 0.032, 0.04, 0.45);
-        if (rng() < deathChance) {
-          killNpc(
-            state,
-            npc,
-            {
-              cause: `Passed peacefully at age ${npc.age}.`,
-              title: `${npc.name} Passed Away`,
-              body: `${npc.role} passed peacefully at age ${npc.age}. People dropped flowers outside the stoop.`,
-              location: 'Memorial',
-              category: 'milestone',
-              deltaLabel: `age ${npc.age}`,
-              deltaTone: 'neutral',
-            },
-            addFeed,
-            addBanner
-          );
+      if (npc.age === 18) {
+        npc.role = 'Your Adult Child';
+        addBanner({ title: `${npc.name} Turned 18`, detail: 'Grown & eligible heir.', tone: 'emerald' });
+        addFeed({
+          category: 'milestone',
+          location: 'Home',
+          title: `${npc.name} Came of Age`,
+          body: `No longer a dependent — ${npc.name} stepped into adulthood cleanly.`,
+          speakerName: npc.name,
+          speakerId: npc.id,
+          deltas: [{ label: 'age 18', tone: 'pos' }],
+        });
+      }
+    } else if (npc.parentNpcId || npc.motherNpcId || npc.fatherNpcId) {
+      if (npc.age === 1 && npc.role.endsWith("'s Baby")) {
+        npc.role = npc.role.replace(/'s Baby$/, "'s Kid");
+      } else if (npc.age === 1 && npc.role === "Sibling's Baby") {
+        npc.role = "Sibling's Kid";
+      } else if (npc.age === 15 && npc.role.endsWith("'s Kid")) {
+        npc.role = npc.role.replace(/'s Kid$/, "'s Teen");
+      } else if (npc.age === 18 && (npc.role.endsWith("'s Teen") || npc.role.endsWith("'s Kid"))) {
+        npc.role = 'Young Local';
+        if (npc.group === 'family' || npc.bond >= 25) {
+          addFeed({
+            category: 'social',
+            location: state.city.name,
+            title: `${npc.name} Turned 18`,
+            body: `Grew up right on the block—${npc.name} stepped into adulthood.`,
+            speakerName: npc.name,
+            speakerId: npc.id,
+            deltas: [{ label: 'age 18', tone: 'blue' }],
+          });
         }
+      } else if (npc.age === 18 && /\b(niece|nephew|sibling's kid)\b/i.test(npc.role)) {
+        npc.role = nieceNephewRoleLabel(npc.gender, npc.age);
       }
     }
 
-    // Player natural wear & mortality
+    // Elder natural mortality (68+)
+    if (npc.age >= 68) {
+      const deathChance = clamp((npc.age - 66) * 0.032, 0.04, 0.45);
+      if (rng() < deathChance) {
+        killNpc(
+          state,
+          npc,
+          {
+            cause: `Passed peacefully at age ${npc.age}.`,
+            title: `${npc.name} Passed Away`,
+            body: `${npc.role} passed peacefully at age ${npc.age}. People dropped flowers outside the stoop.`,
+            location: 'Memorial',
+            category: 'milestone',
+            deltaLabel: `age ${npc.age}`,
+            deltaTone: 'neutral',
+          },
+          addFeed,
+          addBanner
+        );
+      }
+    }
+  }
+
+  // 1b. Player natural wear, mortality & annual birthday recognition
+  if (isPlayerBirthday) {
     if (p.ageYears >= 55) {
       p.maxHp = Math.max(55, p.maxHp - 1);
       if (p.ageYears >= 60 && rng() < 0.2 && !p.conditions!.some((c) => c.id === 'hypertension')) {
@@ -642,6 +666,24 @@ export function tickAgingBillsAndHealth(
         p.causeOfDeath = `Passed peacefully of natural causes at age ${p.ageYears}.`;
         return;
       }
+    }
+    if (!p.dead && state.turn > 1) {
+      const bm = normalizeBirthMonth(p.birthMonth ?? 1);
+      const zodiac = getZodiacSign(bm);
+      p.stress = clamp(p.stress - 4, 0, 100);
+      p.fresh = clamp(p.fresh + 4, 0, 100);
+      addFeed({
+        category: 'milestone',
+        location: isJailed ? 'County Pod' : state.city.name,
+        title: `Turned ${p.ageYears}! (${FULL_MONTHS[bm - 1]})`,
+        body: isJailed
+          ? `Another year clicked over inside County—${zodiac.symbol} ${zodiac.name} season hits different behind the wall.`
+          : `Celebrated turning ${p.ageYears} in ${FULL_MONTHS[bm - 1]} (${zodiac.symbol} ${zodiac.name}).`,
+        deltas: [
+          { label: `age ${p.ageYears}`, tone: 'blue' },
+          { label: '-4 stress', tone: 'pos' },
+        ],
+      });
     }
   }
 

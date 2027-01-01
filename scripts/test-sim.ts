@@ -66,6 +66,12 @@ import {
   getCareerPerformanceBonus,
   getJobFamilyMoves,
   getPlayerArtistName,
+  computeAgeMonths,
+  getBirthYear,
+  getZodiacSign,
+  hydrateImportedGameState,
+  inferBirthMonthFromAge,
+  normalizeBirthMonth,
 } from '../src/game/engine';
 import { ASSET_REGISTRY } from '../src/game/assetRegistry';
 import { pickCityBiome } from '../src/game/biomeGen';
@@ -3779,7 +3785,9 @@ test('neighboring region finale: plugin-off parity, multi-sector isolation, npc 
   // Pick an adjacent land neighbor sector (prefer E, W, N, or S)
   const neighborKey = (['E', 'W', 'N', 'S'] as const).find((k) => !isWaterSector(reg.sectors[k]))!;
   assert.ok(neighborKey, 'Expected at least one adjacent land sector');
-  const homeContact = s.npcs.find((n) => n.alive && !n.inPrison && n.group === 'homie') ?? s.npcs.find((n) => n.alive && !n.inPrison)!;
+  const homeContact =
+    s.npcs.find((n) => n.alive && !n.inPrison && n.age >= 18 && n.group === 'homie') ??
+    s.npcs.find((n) => n.alive && !n.inPrison && n.age >= 18)!;
   const homeContactId = homeContact.id;
 
   // Buy a boat before crossing and verify boat discount + increased cargo capacity
@@ -5195,6 +5203,128 @@ test('48. Deep careers (8 families, Boxing, Chef), overtime, venue bonuses, Musi
   const evResolved = resolveEventChoiceState(evBase, 'nail');
   assert.equal(evResolved.pendingEvent, null);
   assert.ok(evResolved.player.bank > evBase.player.bank);
+});
+
+test('49. Individual Birth Months, Zodiac, Calendar Aging & Legacy Migration', () => {
+  // 1) Player created with birthMonth=8 (Aug) starts in Month 1 at 18y 5m and ages in Aug, NOT Jan
+  let s = createNewGameState(9091, undefined, undefined, 2026, 'auto', 8);
+  assert.equal(s.month, 1);
+  assert.equal(s.player.birthMonth, 8);
+  assert.equal(s.player.ageYears, 18);
+  assert.equal(s.player.ageMonths, 5);
+  assert.equal(getZodiacSign(8).name, 'Leo');
+  assert.equal(getBirthYear(2026, 1, 18, 8), 2007);
+
+  // Initial NPCs have varied birth months (not all 1)
+  const npcMonths = new Set(s.npcs.map((n) => n.birthMonth));
+  assert.ok(npcMonths.size > 3, `Expected varied NPC birth months, got ${[...npcMonths].join(',')}`);
+
+  // Place tracked test NPCs with distinct birth months (Mar=3, Sep=9, Dec=12)
+  const marNpc = createNpc('bm_mar', 'Homie', 'homie', null, s.player.homeTileId, 20, 40, createRng(11), { birthMonth: 3 });
+  const sepNpc = createNpc('bm_sep', 'Homie', 'homie', null, s.player.homeTileId, 25, 40, createRng(12), { birthMonth: 9 });
+  const decNpc = createNpc('bm_dec', 'Homie', 'homie', null, s.player.homeTileId, 30, 40, createRng(13), { birthMonth: 12 });
+  s.npcs.push(marNpc, sepNpc, decNpc);
+
+  const trackAges: Record<number, { playerAge: number; marAge: number; sepAge: number; decAge: number }> = {};
+  for (let i = 0; i < 12; i++) {
+    s.pendingEvent = null;
+    s.pendingEncounter = null;
+    s.pendingTrial = null;
+    s.player.food = 90;
+    s.player.hp = 100;
+    s = advanceTurnState(s);
+    trackAges[s.month] = {
+      playerAge: s.player.ageYears,
+      marAge: s.npcs.find((n) => n.id === 'bm_mar')!.age,
+      sepAge: s.npcs.find((n) => n.id === 'bm_sep')!.age,
+      decAge: s.npcs.find((n) => n.id === 'bm_dec')!.age,
+    };
+  }
+
+  // Player ages strictly on Month 8 (Aug), stays 19 through Dec & Jan
+  assert.equal(trackAges[7].playerAge, 18, 'Player must still be 18 in July');
+  assert.equal(trackAges[8].playerAge, 19, 'Player must turn 19 in August');
+  assert.equal(trackAges[1].playerAge, 19, 'Player must NOT double-age in January');
+  assert.equal(getBirthYear(s.timeline_year, s.month, s.player.ageYears, s.player.birthMonth), 2007);
+
+  // Each NPC ages strictly on their own birth month
+  assert.equal(trackAges[2].marAge, 20);
+  assert.equal(trackAges[3].marAge, 21, 'March NPC must age in March');
+  assert.equal(trackAges[8].sepAge, 25);
+  assert.equal(trackAges[9].sepAge, 26, 'September NPC must age in September');
+  assert.equal(trackAges[11].decAge, 30);
+  assert.equal(trackAges[12].decAge, 31, 'December NPC must age in December');
+
+  // 2) Newborn baby stamped with current calendar month as birthMonth
+  const pregState = createNewGameState(9092);
+  pregState.month = 7;
+  const partner = createNpc('preg_mom', 'Girlfriend', 'partner', null, pregState.player.homeTileId, 22, 70, createRng(21), {
+    gender: 'woman',
+    birthMonth: 4,
+  });
+  pregState.npcs.push(partner);
+  pregState.pregnancies!.push({
+    id: 'pr_jul_test',
+    carrier: 'npc',
+    motherNpcId: partner.id,
+    fatherNpcId: null,
+    partnerName: partner.name,
+    conceivedTurn: 1,
+    monthsElapsed: 8,
+    discoveryMonth: 2,
+    discovered: true,
+    status: 'accepted',
+    wasAffair: false,
+    abortionAsked: false,
+  });
+  tickPregnancies(pregState, createRng(22), createNpc, () => {}, () => {});
+  const newborn = pregState.npcs.find((n) => n.isChild);
+  assert.ok(newborn, 'Newborn should spawn when pregnancy reaches 9 months');
+  assert.equal(newborn!.birthMonth, 7, 'Newborn must receive birthMonth equal to delivery month (July)');
+
+  // 3) Heir inherits birthMonth and syncs ageMonths cleanly
+  const heirloom = createNewGameState(9093, undefined, undefined, 2026, 'auto', 5);
+  const sepHeir = createNpc('heir_sep', 'Your Kid', 'family', null, heirloom.player.homeTileId, 16, 90, createRng(31), {
+    isChild: true,
+    birthMonth: 9,
+  });
+  heirloom.npcs.push(sepHeir);
+  heirloom.player.dead = true;
+  heirloom.player.causeOfDeath = 'Retired from block';
+  const nextGen = continueAsHeir(heirloom, sepHeir.id);
+  assert.equal(nextGen.player.birthMonth, 9, 'Heir must retain their own birthMonth (9)');
+  assert.equal(nextGen.player.ageMonths, computeAgeMonths(nextGen.month, 9), 'Heir ageMonths must match calendar month vs birthMonth');
+  assert.equal(nextGen.graveyard[0]?.birthMonth, 5, 'Graveyard entry must record deceased player birthMonth');
+
+  // 4) Legacy save hydration & inferBirthMonthFromAge back-calculation
+  assert.equal(inferBirthMonthFromAge(5, 4), 1);
+  assert.equal(inferBirthMonthFromAge(1, 5), 8);
+  assert.equal(normalizeBirthMonth(15), 3);
+
+  const legacyRaw = JSON.parse(JSON.stringify(createNewGameState(9094)));
+  legacyRaw.month = 3;
+  legacyRaw.player.ageMonths = 7; // 3 - 7 mod 12 => birthMonth 8 (Aug)
+  delete legacyRaw.player.birthMonth;
+  delete legacyRaw.npcs[0].birthMonth;
+  const hydrated = hydrateImportedGameState(legacyRaw);
+  assert.equal(hydrated.player.birthMonth, 8, 'Hydrated legacy save must infer exact birthMonth=8 from month=3, ageMonths=7');
+  assert.ok(
+    hydrated.npcs.every((n) => typeof n.birthMonth === 'number' && n.birthMonth >= 1 && n.birthMonth <= 12),
+    'All legacy NPCs must receive valid 1..12 birthMonths'
+  );
+
+  // 5) Birthday surprise drama triggers on player's birthMonth (never locked to January)
+  const bdayState = createNewGameState(9095, undefined, undefined, 2026, 'auto', 10);
+  bdayState.month = 10;
+  let sawBdayInOct = false;
+  for (let seed = 1; seed <= 80; seed++) {
+    const ev = rollAutoProgressionEvent(bdayState, createRng(seed));
+    if (ev?.templateId === 'auto_birthday_love') {
+      sawBdayInOct = true;
+      break;
+    }
+  }
+  assert.ok(sawBdayInOct, 'Birthday surprise event must trigger in October when birthMonth === 10');
 });
 
 console.log('\nAll simulation tests passed!');

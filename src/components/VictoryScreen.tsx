@@ -1,7 +1,8 @@
 import React from 'react';
 import { Award, Play, RotateCcw } from 'lucide-react';
 import { PixelPortrait } from './PixelPortrait';
-import { formatPersonName } from '../game/engine';
+import { MONTHS } from '../game/data';
+import { formatPersonName, getZodiacSign, normalizeBirthMonth } from '../game/engine';
 import { getEligibleHeirs } from '../game/lineage';
 import type { GameState, Gang } from '../game/types';
 
@@ -84,7 +85,7 @@ export const VictoryScreen: React.FC<VictoryScreenProps> = ({
           <div className="bg-[#0a0a0c] p-2.5">
             <div className="text-[10px] text-[#9896a3]">Age</div>
             <div className="font-semibold text-[#ecebe4]">
-              {state.player.ageYears}y {state.player.ageMonths}m
+              {state.player.ageYears}y {state.player.ageMonths}m · {MONTHS[normalizeBirthMonth(state.player.birthMonth) - 1]} {getZodiacSign(state.player.birthMonth).symbol}
             </div>
           </div>
           <div className="bg-[#0a0a0c] p-2.5">

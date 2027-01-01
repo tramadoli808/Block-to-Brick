@@ -88,8 +88,10 @@ import {
   EYE_EXPR_OPTIONS,
   FACIAL_HAIRS,
   FEMALE_HAIR_STYLES,
+  FULL_MONTHS,
   GANG_ACCESSORIES,
   GENDERS,
+  MONTH_ZODIAC_SIGNS,
   MOUTH_EXPR_OPTIONS,
   getHairSwatchBackground,
   DRUG_TIER_CATALOG,
@@ -315,7 +317,7 @@ import {
   signMusicLabel,
   triggerVenueWorkBonus,
 } from './game/careers';
-import { canUseTurnAction, getTurnActionCount, recordTurnAction } from './game/utils';
+import { canUseTurnAction, computeAgeMonths, getTurnActionCount, normalizeBirthMonth, recordTurnAction } from './game/utils';
 import type {
   BrowStyle,
   CityCrisisKind,
@@ -448,6 +450,7 @@ export default function App() {
   const [setupFacial, setSetupFacial] = useState<FacialHair>(state.player.facialHair);
   const [setupSkin, setSetupSkin] = useState<string>(state.player.skinTone);
   const [setupYear, setSetupYear] = useState<string>(() => String(state.timeline_year));
+  const [setupBirthMonth, setSetupBirthMonth] = useState<number>(() => 1 + Math.floor(Math.random() * 12));
   const [setupGeoMode, setSetupGeoMode] = useState<GeographyMode>(state.city.geographyMode ?? 'auto');
   const [trainTriggerNonce, setTrainTriggerNonce] = useState(0);
   const [setupGangs, setSetupGangs] = useState<Gang[]>(() => state.gangs.map((g) => ({ ...g })));
@@ -818,6 +821,7 @@ export default function App() {
     baseState: GameState;
     cleanCity: string;
     cleanYear: number;
+    birthMonth: number;
     cleanName: string;
     gender: Gender;
     origin: OriginType;
@@ -857,12 +861,16 @@ export default function App() {
         : validHairs[0];
     const safeFacial: FacialHair = cfg.gender === 'man' ? cfg.facialHair : 'none';
 
+    const bm = normalizeBirthMonth(cfg.birthMonth);
     const perkedPlayer = applyLifetimePerksToPlayer(
       {
         ...cfg.baseState.player,
         name: cfg.cleanName,
         nickname: undefined,
         gender: cfg.gender,
+        birthMonth: bm,
+        ageYears: 18,
+        ageMonths: computeAgeMonths(cfg.baseState.month ?? 1, bm),
         earrings: cfg.earrings,
         goldChain: cfg.goldChain,
         glasses: cfg.glasses,
@@ -975,6 +983,7 @@ export default function App() {
       baseState,
       cleanCity,
       cleanYear,
+      birthMonth: setupBirthMonth,
       cleanName,
       gender: setupGender,
       origin: setupOrigin,
@@ -1049,8 +1058,11 @@ export default function App() {
         ? freshWorld.gangs[Math.floor(rng() * freshWorld.gangs.length)].id
         : null;
 
+    const birthMonth = 1 + Math.floor(rng() * 12);
+
     setSetupCityName(freshWorld.city.name);
     setSetupYear(String(freshWorld.timeline_year));
+    setSetupBirthMonth(birthMonth);
     setSetupName(look.name);
     setSetupGender(gender);
     setSetupSkin(look.skinTone);
@@ -1077,6 +1089,7 @@ export default function App() {
       baseState: freshWorld,
       cleanCity: freshWorld.city.name,
       cleanYear: freshWorld.timeline_year,
+      birthMonth,
       cleanName: look.name,
       gender,
       origin: originDef.id,
@@ -1133,6 +1146,7 @@ export default function App() {
     setSetupFacial(fresh.player.facialHair);
     setSetupSkin(fresh.player.skinTone);
     setSetupYear(String(fresh.timeline_year));
+    setSetupBirthMonth(1 + Math.floor(Math.random() * 12));
     setSetupGangs(fresh.gangs.map((g) => ({ ...g })));
     setSelectedTileId(freshHome);
     if (freshTile) setFocusRequest({ col: freshTile.col, row: freshTile.row, nonce: Date.now() });
@@ -3243,6 +3257,37 @@ export default function App() {
                         >
                           Roll (80s–2000s)
                         </button>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5 sm:col-span-2">
+                      <label className="text-[11px] text-[#9896a3]">Birth month &amp; zodiac</label>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select
+                          value={setupBirthMonth}
+                          onChange={(e) => setSetupBirthMonth(Number(e.target.value))}
+                          className="h-10 min-w-0 flex-1 border border-[#262632] bg-[#0a0a0c] px-3 text-xs text-[#ecebe4]"
+                        >
+                          {FULL_MONTHS.map((mName, idx) => {
+                            const mNum = idx + 1;
+                            const z = MONTH_ZODIAC_SIGNS[idx];
+                            return (
+                              <option key={mNum} value={mNum}>
+                                {mName} ({z.symbol} {z.name})
+                              </option>
+                            );
+                          })}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => setSetupBirthMonth(1 + Math.floor(Math.random() * 12))}
+                          className="h-10 border border-[#262632] bg-[#18181f] px-3 text-[11px] text-[#d8d4c8] hover:border-[#d8d4c8]"
+                        >
+                          Roll
+                        </button>
+                        <span className="text-[11px] text-[#9896a3] tabular-nums whitespace-nowrap">
+                          Starts 18y {computeAgeMonths(1, setupBirthMonth)}m (Jan {setupYear || state.timeline_year})
+                        </span>
                       </div>
                     </div>
 

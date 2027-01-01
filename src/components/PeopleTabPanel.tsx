@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Footprints, UserPlus, X } from 'lucide-react';
 import { playSfx } from '../game/audio';
-import { INITIATION_LABELS } from '../game/data';
+import { INITIATION_LABELS, MONTHS } from '../game/data';
 import {
   RELATIONSHIP_ACTIONS,
   borrowWeaponFromNpc,
@@ -9,6 +9,8 @@ import {
   formatPersonName,
   getKarmaPrice,
   getRelationshipActionRule,
+  getZodiacSign,
+  normalizeBirthMonth,
   pronouns,
   retrieveWeaponFromNpc,
 } from '../game/engine';
@@ -161,7 +163,7 @@ export const PeopleTabPanel: React.FC<PeopleTabPanelProps> = React.memo(({
             )}
           </div>
           <p className="truncate text-[10px] text-[#9896a3]">
-            {npc.role} · {npc.inPrison ? `County ${npc.prisonMonths}m` : npc.alive ? `${npc.age}y · ${npc.gender}` : 'Dead'}
+            {npc.role} · {npc.inPrison ? `County ${npc.prisonMonths}m` : npc.alive ? `${npc.age}y (${MONTHS[normalizeBirthMonth(npc.birthMonth) - 1]}) · ${npc.gender}` : 'Dead'}
             {regionEnabled && npc.alive && !npc.inPrison ? (
               <span
                 className={
@@ -399,7 +401,7 @@ export const PeopleTabPanel: React.FC<PeopleTabPanelProps> = React.memo(({
                   <div>
                     <h3 className="text-sm font-semibold text-[#ecebe4]">{formatPersonName(selectedNpc)}</h3>
                     <p className="text-[11px] text-[#9896a3]">
-                      {selectedNpc.role} · {selectedNpc.gender} ({nPr.subj}/{nPr.obj}) · {selectedNpc.traits.join(', ')} · age {selectedNpc.age}
+                      {selectedNpc.role} · {selectedNpc.gender} ({nPr.subj}/{nPr.obj}) · {selectedNpc.traits.join(', ')} · age {selectedNpc.age} · Born {MONTHS[normalizeBirthMonth(selectedNpc.birthMonth) - 1]} ({getZodiacSign(selectedNpc.birthMonth).symbol} {getZodiacSign(selectedNpc.birthMonth).name})
                       {regionEnabled && selectedNpc.alive && !selectedNpc.inPrison ? (
                         <span
                           className={

@@ -28,6 +28,36 @@ export const STORAGE_KEY = 'block_to_brick_full_v3';
 
 export const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
+export const FULL_MONTHS = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+] as const;
+
+export const MONTH_ZODIAC_SIGNS: ReadonlyArray<{ month: number; name: string; symbol: string }> = [
+  { month: 1, name: 'Capricorn', symbol: '♑' },
+  { month: 2, name: 'Aquarius', symbol: '♒' },
+  { month: 3, name: 'Pisces', symbol: '♓' },
+  { month: 4, name: 'Aries', symbol: '♈' },
+  { month: 5, name: 'Taurus', symbol: '♉' },
+  { month: 6, name: 'Gemini', symbol: '♊' },
+  { month: 7, name: 'Cancer', symbol: '♋' },
+  { month: 8, name: 'Leo', symbol: '♌' },
+  { month: 9, name: 'Virgo', symbol: '♍' },
+  { month: 10, name: 'Libra', symbol: '♎' },
+  { month: 11, name: 'Scorpio', symbol: '♏' },
+  { month: 12, name: 'Sagittarius', symbol: '♐' },
+];
+
 export const GENDERS: Array<{ id: Gender; label: string; subj: string; obj: string; poss: string }> = [
   { id: 'man', label: 'Man', subj: 'he', obj: 'him', poss: 'his' },
   { id: 'woman', label: 'Woman', subj: 'she', obj: 'her', poss: 'her' },

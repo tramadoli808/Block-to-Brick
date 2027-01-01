@@ -1,7 +1,7 @@
 import React from 'react';
 import { Anchor, Building2, Crosshair, Package, Skull } from 'lucide-react';
 import { PixelPortrait } from './PixelPortrait';
-import { BIOME_META, INITIATION_LABELS, ZONE_META } from '../game/data';
+import { BIOME_META, INITIATION_LABELS, MONTHS, ZONE_META } from '../game/data';
 import {
   exportGangPoliticsJson,
   getActiveBoat,
@@ -10,6 +10,7 @@ import {
   getPlayerCargoUsed,
   getSectorDisplayName,
   isRecordInActiveSector,
+  normalizeBirthMonth,
 } from '../game/engine';
 import { REGION_COMMODITIES } from '../game/region';
 import { RegionCompassPanel } from './RegionOverlay';
@@ -382,7 +383,7 @@ export const CityTabPanel: React.FC<CityTabPanelProps> = ({
                     />
                     <div className="min-w-0 flex-1">
                       <div className="font-semibold text-[#ecebe4]">
-                        {g.name} ({g.yearBorn}–{g.yearDied})
+                        {g.name} ({g.yearBorn}–{g.yearDied}){g.birthMonth ? ` · Born ${MONTHS[normalizeBirthMonth(g.birthMonth) - 1]}` : ''}
                       </div>
                       <div className="truncate text-[10px] text-[#9896a3]">
                         {g.rank} · Peak ${g.peakCash} · {g.causeOfDeath}

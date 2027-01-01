@@ -349,6 +349,7 @@ export function tickPregnancies(
         rng,
         {
           heritage: childHeritage,
+          birthMonth: state.month,
           isChild: true,
           skinTone: childSkin,
           motherNpcId: bioMotherId,
@@ -792,6 +793,7 @@ export function tickWorldNpcPregnancies(
         rng,
         {
           gender: childGender,
+          birthMonth: state.month,
           heritage: childHeritage,
           skinTone: childSkin,
           facialHair: 'none',

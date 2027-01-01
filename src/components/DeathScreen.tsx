@@ -1,7 +1,8 @@
 import React from 'react';
 import { RotateCcw } from 'lucide-react';
 import { PixelPortrait } from './PixelPortrait';
-import { formatPersonName } from '../game/engine';
+import { MONTHS } from '../game/data';
+import { formatPersonName, getBirthYear, getZodiacSign, normalizeBirthMonth } from '../game/engine';
 import { getTopMasteredHabit } from '../game/focusSlots';
 import { getEligibleHeirs } from '../game/lineage';
 import type { GameState, Gang } from '../game/types';
@@ -58,7 +59,7 @@ export const DeathScreen: React.FC<DeathScreenProps> = ({
         </p>
         <h1 className="font-pixel mt-1 text-4xl text-[#ecebe4]">{formatPersonName(state.player)}</h1>
         <p className="mt-1 text-xs text-[#9896a3]">
-          {state.timeline_year - state.player.ageYears}–{state.timeline_year} · Gen {state.player.timelineGen}
+          {getBirthYear(state.timeline_year, state.month, state.player.ageYears, state.player.birthMonth ?? 1)}–{state.timeline_year} · Born {MONTHS[normalizeBirthMonth(state.player.birthMonth) - 1]} ({getZodiacSign(state.player.birthMonth).symbol} {getZodiacSign(state.player.birthMonth).name}) · Gen {state.player.timelineGen}
         </p>
         <p className="mt-3 border-y border-[#262632] py-3 text-sm text-[#d8d4c8]">{state.player.causeOfDeath}</p>
 
@@ -119,6 +120,8 @@ export const DeathScreen: React.FC<DeathScreenProps> = ({
                   </div>
                   <span className="mt-0.5 text-[10px] text-[#9896a3]">
                     {h.age < 18 ? `Age ${h.age} → ${startAge} (+${ageJump} yrs)` : `Age ${h.age} → ${startAge}`}
+                    {' · Born '}
+                    {MONTHS[normalizeBirthMonth(h.birthMonth) - 1]}
                     {h.inPrison ? ' · Freed on time-skip' : ''}
                   </span>
                   {parentsPreview && <span className="mt-0.5 truncate text-[10px] text-[#7e9cc4]">{parentsPreview}</span>}

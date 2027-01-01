@@ -36,7 +36,7 @@ import {
 } from './lineage';
 import { eliminateGangLeader, getPairTreaty, setPairTreaty } from './gangPolitics';
 import { getActiveSectorKey } from './region';
-import { clamp, cloneGameState, createRng, pick, uid } from './utils';
+import { clamp, cloneGameState, computeAgeMonths, createRng, getBirthYear, normalizeBirthMonth, pick, uid } from './utils';
 import type { CreateNpcFn } from './gangOps';
 import type {
   FacialHair,
@@ -72,7 +72,8 @@ export function recordDeath(state: GameState): void {
     gender: p.gender,
     ageYears: p.ageYears,
     ageMonths: p.ageMonths,
-    yearBorn: state.timeline_year - p.ageYears,
+    birthMonth: normalizeBirthMonth(p.birthMonth ?? 1),
+    yearBorn: getBirthYear(state.timeline_year, state.month, p.ageYears, p.birthMonth ?? 1),
     yearDied: state.timeline_year,
     rank: getDisplayRank(state),
     job: p.jobId ? JOBS.find((j) => j.id === p.jobId)?.title ?? 'Street' : 'Street',
@@ -883,7 +884,8 @@ export function continueAsHeirWithFactories(prev: GameState, heirNpcId: string, 
     body: defaultBodyState(),
     injuries: [],
     ageYears: newHeirAge,
-    ageMonths: 0,
+    ageMonths: computeAgeMonths(next.month, heir.birthMonth ?? 1),
+    birthMonth: normalizeBirthMonth(heir.birthMonth ?? 1),
     cash: Math.max(180, Math.round(inherited * 0.5)),
     bank: Math.max(0, Math.round(inherited * 0.5)),
     peakCash: Math.max(180, inherited),
@@ -1114,6 +1116,8 @@ export function sameTimelineNewRunWithFactories(prev: GameState, factories: Lega
     t.isHome = t.id === tlHomeId;
   });
 
+  const newBirthMonth = 1 + Math.floor(rng() * 12);
+
   next.player = {
     name: look.name,
     nickname: undefined,
@@ -1147,7 +1151,8 @@ export function sameTimelineNewRunWithFactories(prev: GameState, factories: Lega
     body: defaultBodyState(),
     injuries: [],
     ageYears: 18,
-    ageMonths: 0,
+    ageMonths: computeAgeMonths(next.month, newBirthMonth),
+    birthMonth: newBirthMonth,
     cash: 260,
     bank: 80,
     peakCash: 340,

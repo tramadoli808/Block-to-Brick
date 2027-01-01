@@ -94,7 +94,23 @@ import {
   makeCrisisState,
   triggerManualCrisis,
 } from './cityCrises';
-import { canUseTurnAction, clamp, cloneGameState, createRng, formatDate, pick, pronouns, recordTurnAction, uid } from './utils';
+import {
+  canUseTurnAction,
+  clamp,
+  cloneGameState,
+  computeAgeMonths,
+  createRng,
+  formatBirthMonth,
+  formatDate,
+  getBirthYear,
+  getZodiacSign,
+  inferBirthMonthFromAge,
+  normalizeBirthMonth,
+  pick,
+  pronouns,
+  recordTurnAction,
+  uid,
+} from './utils';
 import {
   assignStreetNickname,
   blendSkinFromHeritage,
@@ -276,6 +292,12 @@ export {
   createRng,
   pick,
   formatDate,
+  formatBirthMonth,
+  normalizeBirthMonth,
+  computeAgeMonths,
+  inferBirthMonthFromAge,
+  getBirthYear,
+  getZodiacSign,
   uid,
   pronouns,
   getTile,
@@ -530,6 +552,10 @@ export function createNpc(
     ...overrides,
     // Enforce gender & age invariants after spread so overrides can never put a beard on a woman or young child
     gender,
+    birthMonth:
+      overrides.birthMonth !== undefined
+        ? normalizeBirthMonth(overrides.birthMonth)
+        : 1 + Math.floor(rng() * 12),
     hairStyle,
     hairColor: overrides.hairColor ?? pick(NATURAL_HAIR_COLORS, rng),
     facialHair,
@@ -688,11 +714,13 @@ export function createNewGameState(
   customCityName?: string,
   customGangs?: Gang[],
   customStartYear?: number,
-  geographyMode: GeographyMode = 'auto'
+  geographyMode: GeographyMode = 'auto',
+  customBirthMonth?: number
 ): GameState {
   const worldSeed = seed ?? Math.floor(Math.random() * 900000 + 100000);
   const rng = createRng(worldSeed);
   const packs = loadCustomPacks();
+  const startBirthMonth = customBirthMonth !== undefined ? normalizeBirthMonth(customBirthMonth) : 1;
   const startYear =
     typeof customStartYear === 'number' && Number.isFinite(customStartYear)
       ? clamp(Math.round(customStartYear), 1920, 2100)
@@ -802,7 +830,8 @@ export function createNewGameState(
       body: defaultBodyState(),
       injuries: [],
       ageYears: 18,
-      ageMonths: 0,
+      ageMonths: computeAgeMonths(1, startBirthMonth),
+      birthMonth: startBirthMonth,
       cash: 340,
       bank: 120,
       peakCash: 460,

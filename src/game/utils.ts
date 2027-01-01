@@ -1,4 +1,4 @@
-import { GENDERS, MONTHS } from './data';
+import { FULL_MONTHS, GENDERS, MONTH_ZODIAC_SIGNS, MONTHS } from './data';
 import type { GameState, Gender } from './types';
 
 export function clamp(v: number, min: number, max: number): number {
@@ -21,6 +21,45 @@ export function pick<T>(arr: T[], rng: () => number): T {
 
 export function formatDate(month: number, year: number): string {
   return `${MONTHS[(month - 1) % 12]} ${year}`;
+}
+
+export function normalizeBirthMonth(month?: number): number {
+  if (typeof month !== 'number' || !Number.isFinite(month)) return 1;
+  const rounded = Math.round(month);
+  return ((((rounded - 1) % 12) + 12) % 12) + 1;
+}
+
+export function computeAgeMonths(currentMonth: number, birthMonth: number): number {
+  const cm = normalizeBirthMonth(currentMonth);
+  const bm = normalizeBirthMonth(birthMonth);
+  return (((cm - bm) % 12) + 12) % 12;
+}
+
+export function inferBirthMonthFromAge(currentMonth: number, ageMonths: number): number {
+  const cm = normalizeBirthMonth(currentMonth);
+  const am = typeof ageMonths === 'number' && Number.isFinite(ageMonths) ? Math.round(ageMonths) : 0;
+  return ((((cm - 1 - am) % 12) + 12) % 12) + 1;
+}
+
+export function getBirthYear(
+  currentYear: number,
+  currentMonth: number,
+  ageYears: number,
+  birthMonth = 1
+): number {
+  const cm = normalizeBirthMonth(currentMonth);
+  const bm = normalizeBirthMonth(birthMonth);
+  return currentYear - ageYears - (cm < bm ? 1 : 0);
+}
+
+export function getZodiacSign(birthMonth?: number): { month: number; name: string; symbol: string } {
+  const bm = normalizeBirthMonth(birthMonth);
+  return MONTH_ZODIAC_SIGNS[bm - 1] ?? MONTH_ZODIAC_SIGNS[0];
+}
+
+export function formatBirthMonth(birthMonth?: number, full = false): string {
+  const bm = normalizeBirthMonth(birthMonth);
+  return full ? FULL_MONTHS[bm - 1] : MONTHS[bm - 1];
 }
 
 export function uid(prefix: string): string {

@@ -1310,7 +1310,7 @@ export function rollAutoProgressionEvent(state: GameState, rng: () => number): P
       }, 5);
     }
 
-    if (state.month === 1 && (warmFam.length > 0 || homies.length > 0 || committed)) {
+    if (state.month === (p.birthMonth ?? 1) && (warmFam.length > 0 || homies.length > 0 || committed)) {
       const host = committed ?? warmFam[0] ?? homies[0];
       push(3.8, {
         id: `auto_birthday_love_${state.turn}`,

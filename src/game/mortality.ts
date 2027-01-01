@@ -4,7 +4,7 @@ import { eliminateGangLeader, getPairTreaty, recordPoliticsEvent } from './gangP
 import { applyBereavementShock } from './npcStats';
 import { getActiveSectorKey, isNpcInActiveSector, isRegionActive } from './region';
 import type { FeedEntry, GameState, Gang, MilestoneBanner, Npc, Tile } from './types';
-import { clamp, pick, uid } from './utils';
+import { clamp, normalizeBirthMonth, pick, uid } from './utils';
 
 type FeedAddFn = (entry: Omit<FeedEntry, 'id' | 'turn' | 'month' | 'year'>) => void;
 type BannerAddFn = (banner: Omit<MilestoneBanner, 'id'>) => void;
@@ -132,7 +132,6 @@ export function tickNpcMortality(
   addFeed: FeedAddFn,
   addBanner: BannerAddFn
 ): void {
-  const isBirthday = state.player.ageMonths === 0;
   const activeGangs = state.gangs.filter((g) => g.isActive);
 
   // Build active blood-war pairs once
@@ -144,33 +143,32 @@ export function tickNpcMortality(
     }
   }
 
-  // 1. Mid-life natural illness / heart attack (ages 45–67, annual on birthday)
+  // 1. Mid-life natural illness / heart attack (ages 45–67, annual on each NPC's own birth month)
   //    (68+ elder mortality stays in lifeSim.ts)
-  if (isBirthday) {
-    for (const npc of state.npcs) {
-      if (!npc.alive || npc.age < 45 || npc.age >= 68) continue;
-      // 0.6% at age 45 scaling up to ~2.2% at age 67
-      const risk = clamp(0.006 + (npc.age - 45) * 0.00072, 0.006, 0.022);
-      if (rng() < risk) {
-        const illness = pick(
-          ['sudden heart attack', 'stroke at home', 'late-stage organ failure', 'severe pneumonia'],
-          rng
-        );
-        killNpc(
-          state,
-          npc,
-          {
-            cause: `Died of a ${illness} at age ${npc.age}.`,
-            title: `${npc.name} Passed Suddenly`,
-            body: `${npc.role} suffered a ${illness} at age ${npc.age}. Neighbors lit candles on the stoop.`,
-            category: 'milestone',
-            deltaLabel: `age ${npc.age}`,
-            deltaTone: 'neutral',
-          },
-          addFeed,
-          addBanner
-        );
-      }
+  for (const npc of state.npcs) {
+    if (!npc.alive || npc.age < 45 || npc.age >= 68) continue;
+    if (state.month !== normalizeBirthMonth(npc.birthMonth ?? 1)) continue;
+    // 0.6% at age 45 scaling up to ~2.2% at age 67
+    const risk = clamp(0.006 + (npc.age - 45) * 0.00072, 0.006, 0.022);
+    if (rng() < risk) {
+      const illness = pick(
+        ['sudden heart attack', 'stroke at home', 'late-stage organ failure', 'severe pneumonia'],
+        rng
+      );
+      killNpc(
+        state,
+        npc,
+        {
+          cause: `Died of a ${illness} at age ${npc.age}.`,
+          title: `${npc.name} Passed Suddenly`,
+          body: `${npc.role} suffered a ${illness} at age ${npc.age}. Neighbors lit candles on the stoop.`,
+          category: 'milestone',
+          deltaLabel: `age ${npc.age}`,
+          deltaTone: 'neutral',
+        },
+        addFeed,
+        addBanner
+      );
     }
   }
 
