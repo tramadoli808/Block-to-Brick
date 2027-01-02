@@ -92,6 +92,10 @@ export function ensureLifeFields(state: GameState): void {
       p.sectorHomes = cleaned;
     }
   }
+  for (const t of state.tiles) {
+    const shouldBeHome = Boolean(p.homeTileId && t.id === p.homeTileId);
+    if (t.isHome !== shouldBeHome) t.isHome = shouldBeHome;
+  }
   if (!p.housingStatus) {
     const homeTile = p.homeTileId ? state.tiles.find((t) => t.id === p.homeTileId) : undefined;
     if (homeTile?.owner === 'player') p.housingStatus = 'owned';

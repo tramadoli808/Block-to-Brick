@@ -6263,4 +6263,27 @@ test('addiction tracks substances/withdrawal/rehab/interventions, clubs generate
   tickNightlifeFrontsMonthly(clubState, createRng(123), () => {});
 });
 
+test('city generation assigns strictly one isHome tile matching player.homeTileId and self-heals duplicate isHome on load', () => {
+  for (const seed of [1, 2, 3, 4, 5, 424242, 202701]) {
+    const s = createNewGameState(seed);
+    const homeTiles = s.tiles.filter((t) => t.isHome);
+    assert.equal(homeTiles.length, 1, `Seed ${seed} should have exactly 1 isHome tile, found ${homeTiles.length}`);
+    assert.equal(homeTiles[0].id, s.player.homeTileId, `Seed ${seed} isHome tile must match player.homeTileId`);
+    assert.equal(
+      ASSET_REGISTRY[homeTiles[0].assetKey]?.procedural?.tag,
+      'APT',
+      'Starter apartment asset should use APT fallback tag rather than hardcoded HOME'
+    );
+  }
+
+  // Inject phantom second isHome tile (legacy save) and confirm ensureLifeFields clears it
+  const dirty = createNewGameState(1);
+  const bogus = dirty.tiles.find((t) => !t.isHome && !t.isWater && !t.isRoad)!;
+  bogus.isHome = true;
+  assert.equal(dirty.tiles.filter((t) => t.isHome).length, 2);
+  ensureLifeFields(dirty);
+  assert.equal(dirty.tiles.filter((t) => t.isHome).length, 1, 'ensureLifeFields must scrub duplicate isHome flags');
+  assert.equal(dirty.tiles.find((t) => t.isHome)?.id, dirty.player.homeTileId);
+});
+
 console.log('\nAll simulation tests passed!');

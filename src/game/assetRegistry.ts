@@ -369,7 +369,7 @@ export const ASSET_REGISTRY: Record<string, AssetDefinition> = {
       strokeColor: '#c8963e',
       groundColor: '#28231c',
       accentColor: '#c8963e',
-      tag: 'HOME',
+      tag: 'APT',
       heightScale: 1.0,
     },
   },

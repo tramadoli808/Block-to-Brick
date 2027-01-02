@@ -3266,6 +3266,11 @@ export function generateProceduralCity(
     }
   }
 
+  // Reconcile isHome now that homeTileId may have updated mid-loop when visiting the 'home' POI
+  for (const t of tiles) {
+    t.isHome = t.id === homeTileId;
+  }
+
   // Compute District Summaries & Bounds
   const districts: District[] = [];
   for (let di = 0; di < allDistrictDefs.length; di++) {
