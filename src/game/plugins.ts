@@ -31,6 +31,13 @@ import {
   REGION_PLUGIN_ID,
   tickRegionMonthly,
 } from './region';
+import {
+  getMusicReduxReminders,
+  hibernateMusicRedux,
+  MUSIC_REDUX_PLUGIN_ID,
+  tickMusicReduxMonthly,
+  wakeAndReconcileMusicRedux,
+} from './musicRedux';
 import { clamp, cloneGameState, pick } from './utils';
 
 export const worldNewsPlugin: GamePlugin = {
@@ -1720,8 +1727,8 @@ export const worldPregnanciesPlugin: GamePlugin = {
 export const neighborRegionPlugin: GamePlugin = {
   id: REGION_PLUGIN_ID,
   name: 'Neighboring Region & Sea Travel',
-  description: 'Optional 8-sector ring of ghosted cities, towns, bridges, ferries, and open water around your city.',
-  defaultEnabled: false,
+  description: '8-sector ring of neighboring cities, towns, bridges, ferries, and open water around your city.',
+  defaultEnabled: true,
   disableNote: 'Turning off returns you and regional NPCs safely to your home city.',
   onEnable: (state) => {
     ensureRegionState(state);
@@ -1743,6 +1750,19 @@ export const cataclysmsPlugin: GamePlugin = {
   onDisable: (state) => clearCataclysmIfDisabled(state),
 };
 
+export const musicReduxPlugin: GamePlugin = {
+  id: MUSIC_REDUX_PLUGIN_ID,
+  name: 'Music Redux',
+  description: 'Era-aware NPC rappers & producers, regional subgenres, cover art studio, video shoots, dynamic 360 labels, player imprints, beef wars, RICO self-snitching & The Whammies.',
+  defaultEnabled: false,
+  disableNote: 'Safely hibernates Redux progress without wiping artists, covers, imprints, or plaques.',
+  onEnable: (state) => wakeAndReconcileMusicRedux(state),
+  onDisable: (state) => hibernateMusicRedux(state),
+  onTurnTick: ({ state, rng, addFeed, addBanner }) => {
+    tickMusicReduxMonthly(state, rng, addFeed, addBanner);
+  },
+};
+
 export const ALL_PLUGINS: GamePlugin[] = [
   worldNewsPlugin,
   survivalPlugin,
@@ -1753,6 +1773,7 @@ export const ALL_PLUGINS: GamePlugin[] = [
   eventsPlugin,
   transitAmbushPlugin,
   musicCulturePlugin,
+  musicReduxPlugin,
   drugTrapPlugin,
   npcSpiralsPlugin,
   worldPregnanciesPlugin,
@@ -2015,5 +2036,7 @@ export function computeReminders(state: GameState): ReminderItem[] {
       targetTab: 'people',
     });
   }
+  const mReduxRems = getMusicReduxReminders(state);
+  if (mReduxRems.length > 0) items.push(...mReduxRems);
   return items;
 }

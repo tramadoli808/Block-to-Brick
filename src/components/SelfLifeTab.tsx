@@ -30,10 +30,12 @@ import {
   meetsEducation,
   resolveHousingStatus,
 } from '../game/lifeSim';
+import { isMusicReduxActive } from '../game/musicRedux';
 import { getActiveSectorKind } from '../game/presenceAndLeads';
 import { isRegionActive } from '../game/region';
 import type { EducationLevel, FocusHabitId, GameState, MusicGigTier, RegionSectorKey, SkillKey } from '../game/types';
 import { canUseTurnAction, getTurnActionCount } from '../game/utils';
+import { MusicReduxHubPanel } from './MusicReduxHubPanel';
 
 interface SelfLifeTabProps {
   state: GameState;
@@ -667,26 +669,42 @@ export const SelfLifeTab: React.FC<SelfLifeTabProps> = ({
           const regionOn = isRegionActive(state);
           const inCityHub = getActiveSectorKind(state) === 'city';
           const canGig = canUseTurnAction(state, 'music:gig', 1) && !state.prison;
-          const promoMult = lbl ? 1 + lbl.promoBoostPct / 100 : p.labelDealActive ? 1.45 : 1;
-          const artistSplit = lbl ? lbl.royaltyPct / 100 : 1;
-          const activeEst = releases
-            .filter((r) => r.monthsLeft > 0)
-            .reduce(
-              (s, r) =>
-                s +
-                Math.max(
-                  8,
-                  Math.round(
-                    Math.max(12, Math.round(r.monthlyBase * (0.45 + r.buzz / 105) * (r.dissTargetName ? 1.25 : 1) * promoMult)) *
-                      artistSplit
-                  )
-                ),
-              0
-            );
+          const reduxOn = isMusicReduxActive(state) && Boolean(onSetState);
+          const dynLbl = reduxOn ? state.musicRedux?.activeDynamicLabel ?? null : null;
+          const promoMult = dynLbl
+            ? 1 + dynLbl.promoBoostPct / 100
+            : lbl
+              ? 1 + lbl.promoBoostPct / 100
+              : p.labelDealActive
+                ? 1.45
+                : 1;
+          const artistSplit = dynLbl ? dynLbl.royaltyPct / 100 : lbl ? lbl.royaltyPct / 100 : 1;
+          const estateEst = reduxOn
+            ? (state.musicRedux?.estateCatalog ?? [])
+                .filter((e) => e.monthsLeft > 0)
+                .reduce((s, e) => s + e.monthlyEstateRoyalty, 0)
+            : 0;
+          const activeEst =
+            releases
+              .filter((r) => r.monthsLeft > 0)
+              .reduce(
+                (s, r) =>
+                  s +
+                  Math.max(
+                    8,
+                    Math.round(
+                      Math.max(12, Math.round(r.monthlyBase * (0.45 + r.buzz / 105) * (r.dissTargetName ? 1.25 : 1) * promoMult)) *
+                        artistSplit
+                    )
+                  ),
+                0
+              ) + estateEst;
           return (
             <>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-xs font-semibold text-[#ecebe4]">Music, Labels &amp; Touring</h3>
+                <h3 className="text-xs font-semibold text-[#ecebe4]">
+                  {reduxOn ? 'Music Redux · Labels & Touring' : 'Music, Labels & Touring'}
+                </h3>
                 <span className="text-[11px] text-[#6fa2d4] tabular-nums">
                   {releases.filter((r) => r.monthsLeft > 0).length} active · est. +${activeEst}/mo · streak {p.cypherStreak ?? 0} · tours {p.musicToursCount ?? 0}
                 </span>
@@ -737,7 +755,7 @@ export const SelfLifeTab: React.FC<SelfLifeTabProps> = ({
                   </div>
                 )}
 
-                {lbl ? (
+                {!reduxOn && (lbl ? (
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#262632] pt-2 text-[10px]">
                     <div className="min-w-0 space-y-0.5">
                       <div className="font-semibold text-[#d6a754]">{lbl.labelName} (Tier {lbl.tier})</div>
@@ -799,7 +817,7 @@ export const SelfLifeTab: React.FC<SelfLifeTabProps> = ({
                       </div>
                     )}
                   </div>
-                )}
+                ))}
 
                 {onSetState && (
                   <div className="border-t border-[#262632] pt-2 space-y-1.5">
@@ -840,9 +858,11 @@ export const SelfLifeTab: React.FC<SelfLifeTabProps> = ({
                 )}
               </div>
 
-              {releases.length === 0 && beefs.length === 0 ? (
+              {reduxOn && onSetState ? (
+                <MusicReduxHubPanel state={state} onSetState={onSetState} onToast={onToast} />
+              ) : releases.length === 0 && beefs.length === 0 ? (
                 <p className="text-[11px] text-[#9896a3]">
-                  Visit Midnight Sound Studio to cut named singles, mixtapes, or EPs for monthly royalties, or run free cyphers at Parks &amp; Courts.
+                  Visit Midnight Sound Studio to cut named singles, mixtapes, EPs, or albums for monthly royalties, or run free cyphers at Parks &amp; Courts.
                 </p>
               ) : (
                 <div className="divide-y divide-[#262632]">

@@ -11,6 +11,7 @@ import { getInterviewFamily, getJobRegionStatus } from './interviews';
 import { defaultSkills } from './lifeSim';
 import { getActiveSectorKind } from './presenceAndLeads';
 import { getActiveSectorKey, isRegionActive } from './region';
+import { applyColonizationShift, getReleaseMeta, isMusicReduxActive } from './musicRedux';
 import type {
   GameState,
   InterviewFamily,
@@ -706,6 +707,12 @@ export function performMusicGig(
 
   for (const rel of activeReleases) {
     rel.buzz = clamp(rel.buzz + spec.buzzGain, 0, 100);
+  }
+  if (isMusicReduxActive(next) && activeReleases.length > 0) {
+    const latestMeta = getReleaseMeta(next, activeReleases[0].id);
+    if (latestMeta?.subgenre) {
+      applyColonizationShift(next, latestMeta.subgenre, tier === 'tour' ? 28 : tier === 'venue' ? 16 : 9);
+    }
   }
 
   const alias = getPlayerArtistName(next);

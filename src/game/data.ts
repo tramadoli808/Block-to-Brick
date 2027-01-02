@@ -742,7 +742,7 @@ export const RUMOR_POOL = [
 ];
 
 export const MUSIC_RELEASE_CATALOG: Record<
-  'single' | 'mixtape' | 'ep',
+  'single' | 'mixtape' | 'ep' | 'album',
   {
     label: string;
     cost: number;
@@ -779,6 +779,15 @@ export const MUSIC_RELEASE_CATALOG: Record<
     cloutGain: 24,
     buzzGain: 68,
     blurb: 'Full studio project · 12m heavy royalties',
+  },
+  album: {
+    label: 'Album',
+    cost: 550,
+    durationMonths: 18,
+    baseRoyalty: 310,
+    cloutGain: 42,
+    buzzGain: 88,
+    blurb: 'Flagship LP · 18m major royalties, 3 vault cuts & awards push',
   },
 };
 

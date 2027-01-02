@@ -5,6 +5,7 @@
  * directly from live GameState records.
  */
 
+import { getMusicReduxRagBlurbs } from './musicRedux';
 import type { GameState, MemorialRecord, PoiType } from './types';
 
 export type RagPhotoTheme =
@@ -270,6 +271,9 @@ export function buildCityRagEdition(state: GameState): CityRagEdition {
       tag: 'SOUND',
       text: `${stageName}'s "${topRelease.title}" (${topRelease.format.toUpperCase()}) making noise on local speakers.`,
     });
+  }
+  for (const b of getMusicReduxRagBlurbs(state).slice(0, 2)) {
+    blotter.push(b);
   }
 
   for (const f of recentFeed.slice(0, 2)) {

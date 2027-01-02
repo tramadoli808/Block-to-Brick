@@ -79,6 +79,7 @@ interface SpotlightTutorialProps {
   onStepChange: (nextIndex: number) => void;
   onComplete: () => void;
   onSkip: () => void;
+  regionEnabled?: boolean;
 }
 
 export const SpotlightTutorial: React.FC<SpotlightTutorialProps> = ({
@@ -89,10 +90,19 @@ export const SpotlightTutorial: React.FC<SpotlightTutorialProps> = ({
   onStepChange,
   onComplete,
   onSkip,
+  regionEnabled = true,
 }) => {
   const maskId = useId();
   const safeIndex = Math.max(0, Math.min(CORE_TUTORIAL_STEPS.length - 1, stepIndex));
-  const step = CORE_TUTORIAL_STEPS[safeIndex];
+  const rawStep = CORE_TUTORIAL_STEPS[safeIndex];
+  const step =
+    rawStep.id === 'city' && !regionEnabled
+      ? {
+          ...rawStep,
+          title: 'Jobs, Deeds & School',
+          body: 'Browse steady work, real estate listings, and classes to grow your income and clean your record across the city.',
+        }
+      : rawStep;
   const [rect, setRect] = useState<SpotlightRect | null>(null);
   const [viewport, setViewport] = useState(() => ({
     w: typeof window !== 'undefined' ? window.innerWidth : 1280,

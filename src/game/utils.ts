@@ -62,8 +62,11 @@ export function formatBirthMonth(birthMonth?: number, full = false): string {
   return full ? FULL_MONTHS[bm - 1] : MONTHS[bm - 1];
 }
 
+let uidCounter = 0;
+
 export function uid(prefix: string): string {
-  return `${prefix}_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+  uidCounter = (uidCounter + 1) % 1000000;
+  return `${prefix}_${Date.now()}_${uidCounter.toString(36)}_${Math.floor(Math.random() * 10000)}`;
 }
 
 export function pronouns(gender: Gender): { subj: string; obj: string; poss: string } {

@@ -765,7 +765,7 @@ export interface Npc {
   } | null;
 }
 
-export type MusicReleaseFormat = 'single' | 'mixtape' | 'ep';
+export type MusicReleaseFormat = 'single' | 'mixtape' | 'ep' | 'album';
 export type MusicLabelId = 'local_imprint' | 'regional_syndicate' | 'metro_major';
 export type MusicGigTier = 'club' | 'venue' | 'tour';
 
@@ -825,6 +825,311 @@ export interface MusicBeef {
   startedTurn: number;
   tracksDropped: number;
   lastReplyTurn?: number;
+}
+
+/* ---------- Music Redux Plugin Types (Strictly Namespaced) ---------- */
+
+export type MusicCoverTemplate = 'pen_and_pixel' | 'abstract';
+export type MusicCoverPaletteId =
+  | 'gold_chrome'
+  | 'crimson_ice'
+  | 'emerald_cash'
+  | 'purple_haze'
+  | 'midnight_matte'
+  | 'bone_oxide';
+export type MusicCoverTitlePos = 'top' | 'center' | 'bottom';
+export type MusicCoverTitleAlign = 'left' | 'center' | 'right';
+
+export interface MusicCoverRecipe {
+  template: MusicCoverTemplate;
+  palette: MusicCoverPaletteId;
+  titlePos: MusicCoverTitlePos;
+  titleAlign: MusicCoverTitleAlign;
+  advisory: boolean;
+  motif: number; // 0..3 visual overlay/accent index
+}
+
+export type MusicSubgenreStyle = 'raw_roots' | 'street' | 'melodic_pop' | 'regional_wave';
+
+export type MusicArtistBlueprint =
+  | 'mononym'
+  | 'prefix_root'
+  | 'name_flip'
+  | 'moniker_suffix'
+  | 'crew_tag'
+  | 'producer_dj';
+
+export type MusicArtistRole = 'rapper' | 'producer' | 'dj';
+
+export interface MusicArtistProfile {
+  id: string;
+  npcId: string | null;
+  stageName: string;
+  role: MusicArtistRole;
+  blueprint: MusicArtistBlueprint;
+  eraTag: '80s_90s' | 'late90s_00s' | '10s_20s';
+  homeSectorKey: string;
+  subgenre: string;
+  clout: number;
+  labelId?: string | null;
+  alive: boolean;
+}
+
+export interface MusicHostDj {
+  id: string;
+  name: string;
+  dropLine: string;
+  cost: number;
+  buzzBoost: number;
+  streetBonus: number;
+  eraMinYear?: number;
+}
+
+export interface MusicSectorSceneBias {
+  sectorKey: string;
+  cityRoot: string;
+  modifier: string;
+  suffix: string;
+  subgenre: string;
+  colonizationPct: number; // 0..100 toward player's outsider sound
+  colonizedBySubgenre?: string | null;
+  lastShiftTurn?: number;
+}
+
+export interface MusicVaultTrack {
+  id: string;
+  title: string;
+  subgenre: string;
+  quality: number;
+  violent: boolean;
+  recordedTurn: number;
+  producerName?: string;
+  isPosthumous?: boolean;
+  originArtistName?: string;
+  originGen?: number;
+}
+
+export type MusicVideoLocation = 'home_turf' | 'rival_hood';
+
+export interface MusicVideoShootRecord {
+  id: string;
+  releaseId: string;
+  releaseTitle: string;
+  location: MusicVideoLocation;
+  multiplier: number;
+  buzzGain: number;
+  cloutGain: number;
+  outcome: 'viral_clean' | 'block_love' | 'ambushed' | 'police_sweep' | 'chaotic_viral';
+  summary: string;
+  shotTurn: number;
+}
+
+export type MusicLabelBossArchetype = 'corporate_vulture' | 'hood_mogul' | 'indie_backer';
+
+export interface MusicDynamicLabel {
+  id: string;
+  name: string;
+  bossName: string;
+  bossNpcId?: string | null;
+  archetype: MusicLabelBossArchetype;
+  tier: 1 | 2 | 3;
+  isPredatory360: boolean;
+  advanceTotal: number;
+  advanceRemaining: number;
+  royaltyPct: number;
+  promoBoostPct: number;
+  releasesRequired: number;
+  releasesDelivered: number;
+  buyoutCost: number;
+  shakedownRiskPct: number;
+  signedTurn?: number;
+  expiryTurn?: number;
+  monthsDuration: number;
+  activeShakedownAmount?: number;
+  shelvedAlert?: boolean;
+  eraTag: string;
+}
+
+export type MusicImprintType = 'independent_llc' | 'gang_imprint';
+
+export interface MusicImprintRosterMember {
+  id: string;
+  npcId: string | null;
+  artistName: string;
+  role: MusicArtistRole;
+  subgenre: string;
+  cutPct: number; // artist's share; player keeps (100 - cutPct)
+  buzz: number;
+  quality: number;
+  releasesCount: number;
+  loyalty: number; // 0..100
+  status: 'active' | 'beefing' | 'retired' | 'fallen';
+  signedTurn: number;
+  totalGenerated: number;
+}
+
+export interface MusicImprintState {
+  id: string;
+  name: string;
+  tag: string;
+  type: MusicImprintType;
+  linkedGangId: GangId | null;
+  foundedTurn: number;
+  treasury: number;
+  dirtyCashWashed: number;
+  lastWashTurn?: number;
+  roster: MusicImprintRosterMember[];
+  totalEarned: number;
+  reputation: number; // 0..100
+}
+
+export type MusicBeefStage =
+  | 'subliminals'
+  | 'diss_track'
+  | 'defaced_mural'
+  | 'party_shooting'
+  | 'blood_feud'
+  | 'label_war';
+
+export interface MusicReduxBeef {
+  id: string;
+  targetName: string;
+  targetNpcId: string | null;
+  rivalLabelId?: string | null;
+  rivalLabelName?: string | null;
+  gangId?: GangId | null;
+  stage: MusicBeefStage;
+  intensity: 1 | 2 | 3 | 4 | 5;
+  startedTurn: number;
+  tracksDropped: number;
+  muralDefaced: boolean;
+  shootingOccurred: boolean;
+  casualties: number;
+  lastActionTurn: number;
+  resolved: boolean;
+}
+
+export type MusicWhammyCategory =
+  | 'street_tape'
+  | 'diss_of_year'
+  | 'rookie'
+  | 'producer'
+  | 'mogul';
+
+export interface MusicWhammyPlaque {
+  id: string; // stable id: `${year}_${category}` for zero double-grant
+  year: number;
+  category: MusicWhammyCategory;
+  categoryLabel: string;
+  winnerName: string;
+  workTitle: string;
+  isPlayerWinner: boolean;
+  cloutBonus: number;
+  charismaBonus: number;
+  generation?: number;
+  isLegacyPlaque?: boolean;
+}
+
+export interface MusicEstateRelease {
+  id: string;
+  title: string;
+  artistName: string;
+  format: MusicReleaseFormat;
+  subgenre: string;
+  coverRecipe: MusicCoverRecipe;
+  quality: number;
+  monthsLeft: number;
+  monthlyEstateRoyalty: number;
+  totalEstateEarned: number;
+  originGen: number;
+  posthumousBumpApplied: boolean;
+}
+
+export interface MusicHallOfFameEntry {
+  id: string;
+  artistName: string;
+  generation: number;
+  year: number;
+  plaquesCount: number;
+  imprintName?: string | null;
+  signatureSubgenre?: string | null;
+  totalEarned: number;
+  topReleaseTitle?: string | null;
+}
+
+export interface MusicWhammyNominee {
+  name: string;
+  workTitle: string;
+  score: number;
+  isPlayer: boolean;
+}
+
+export interface MusicWhammyCeremony {
+  year: number;
+  turn: number;
+  results: Array<{
+    category: MusicWhammyCategory;
+    categoryLabel: string;
+    winner: MusicWhammyNominee;
+    nominees: MusicWhammyNominee[];
+    isPlayerWinner: boolean;
+  }>;
+  plaquesWonCount: number;
+}
+
+export interface MusicReduxReleaseMeta {
+  releaseId: string;
+  subgenre: string;
+  style: MusicSubgenreStyle;
+  hostDjId?: string | null;
+  hostDjName?: string | null;
+  producerName?: string | null;
+  coverRecipe: MusicCoverRecipe;
+  authenticityScore: number; // 0..100
+  isCapRap: boolean;
+  violentLyrics: boolean;
+  deluxeCount: number;
+  deluxeBoostedMonthsLeft: number;
+  videoShoot?: MusicVideoShootRecord | null;
+  lyricalHeatAdded: number;
+  yearReleased: number;
+  sceneMatchBonus: number; // -20..+25
+  sectorKey: string;
+}
+
+export interface MusicReduxState {
+  version: 1;
+  active: boolean;
+  initializedTurn: number;
+  lastActiveTurn: number;
+  lastReconciledTurn: number;
+  sectorBiases: Record<string, MusicSectorSceneBias>;
+  artistProfiles: MusicArtistProfile[];
+  vault: MusicVaultTrack[];
+  releaseMeta: Record<string, MusicReduxReleaseMeta>;
+  dynamicLabelOffers: MusicDynamicLabel[];
+  activeDynamicLabel: MusicDynamicLabel | null;
+  playerImprint: MusicImprintState | null;
+  beefs: MusicReduxBeef[];
+  selloutLevel: number; // 0..100
+  rootsCleansedCount: number;
+  daInvestigationMeter: number; // 0..100
+  daRaidsCount: number;
+  daIndictmentsCount: number;
+  daLyricsEvidenceLog: string[];
+  whammyPlaques: MusicWhammyPlaque[];
+  appliedPlaqueIds: string[];
+  pendingWhammyCeremony: MusicWhammyCeremony | null;
+  lastWhammyYear: number;
+  totalVideoShoots: number;
+  lastVideoResult: MusicVideoShootRecord | null;
+  lastReleaseCoverDraft?: MusicCoverRecipe;
+  lastPressingTurn?: number;
+  lastLabelOfferTurn?: number;
+  estateCatalog?: MusicEstateRelease[];
+  silverSpoonDrag?: number; // 0..25 authenticity drag on a famous legend's heir until they build their own record
+  hallOfFame?: MusicHallOfFameEntry[];
+  lastLegacyHandoffNote?: string | null;
 }
 
 export type DrugTierId = 'herb' | 'pills' | 'hard';
@@ -1590,6 +1895,7 @@ export interface GameState {
   monthlyLeads?: MonthlyLead[];
   lastSavedAt: string | null;
   region?: RegionState;
+  musicRedux?: MusicReduxState;
 }
 
 export type MonthlyLeadKind =

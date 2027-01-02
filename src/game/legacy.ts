@@ -19,6 +19,7 @@ import {
   getDisplayRank,
   nameFromHeritage,
 } from './heritage';
+import { archiveMusicReduxOnHeir, archiveMusicReduxOnNewStranger } from './musicRedux';
 import { defaultSkills } from './lifeSim';
 import {
   deriveOriginForHeir,
@@ -980,6 +981,12 @@ export function continueAsHeirWithFactories(prev: GameState, heirNpcId: string, 
   next.pendingAlerts = [];
   next.monthlyLeads = [];
   coolCityHeatAndSweep(next);
+  archiveMusicReduxOnHeir(
+    next,
+    prev.player,
+    prev.player.artistName || prev.player.nickname || prev.player.name,
+    prev.player.timelineGen
+  );
   scrubRegionForNewGen(next, prev.player.name, 'heir', Boolean(heir.gangId && heir.gangId === prev.player.gangId));
 
   repairLineageState(next);
@@ -1235,6 +1242,12 @@ export function sameTimelineNewRunWithFactories(prev: GameState, factories: Lega
   };
 
   next.player = applyLifetimePerksToPlayer(next.player);
+  archiveMusicReduxOnNewStranger(
+    next,
+    prev.player,
+    prev.player.artistName || prev.player.nickname || prev.player.name,
+    prev.player.timelineGen
+  );
 
   next.pendingAmbush = null;
   next.pendingCheckpoint = null;

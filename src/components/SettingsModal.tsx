@@ -109,6 +109,7 @@ interface SettingsModalProps {
   onDevFocusTile?: (col: number, row: number) => void;
   onSendTrain?: () => void;
   onReplayTutorial?: () => void;
+  onResetRegionTips?: () => void;
 }
 
 interface PoolFieldEditorProps {
@@ -194,6 +195,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onDevFocusTile,
   onSendTrain,
   onReplayTutorial,
+  onResetRegionTips,
 }) => {
   const fileRef = useRef<HTMLInputElement | null>(null);
   const packFileRef = useRef<HTMLInputElement | null>(null);
@@ -653,7 +655,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   {onReplayTutorial && state.player.hasStarted && !state.player.dead && (
                     <div className="space-y-1.5 sm:col-span-2">
                       <span className="text-[11px] text-[#9896a3]">Guided walkthrough</span>
-                      <div>
+                      <div className="flex flex-wrap gap-2">
                         <button
                           type="button"
                           onClick={onReplayTutorial}
@@ -661,6 +663,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         >
                           Replay Spotlight Tutorial
                         </button>
+                        {onResetRegionTips && (
+                          <button
+                            type="button"
+                            onClick={onResetRegionTips}
+                            className="h-9 border border-[#262632] bg-[#0a0a0c] px-3 text-[11px] text-[#9896a3] transition-colors hover:border-[#6fa2d4] hover:text-[#9ecbf0]"
+                          >
+                            Reset Region Tips
+                          </button>
+                        )}
                       </div>
                     </div>
                   )}

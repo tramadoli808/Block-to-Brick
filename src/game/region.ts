@@ -48,7 +48,7 @@ import type {
   RegionTilePatch,
   Tile,
 } from './types';
-import { clamp, cloneGameState, pick, uid } from './utils';
+import { canUseTurnAction, clamp, cloneGameState, pick, recordTurnAction, uid } from './utils';
 
 export const REGION_PLUGIN_ID = 'neighbor_region';
 export const REGION_BUFFER_TILES = 0;
@@ -1122,6 +1122,7 @@ export function buyRegionCargo(
 ): { state: GameState; ok: boolean; msg: string } {
   if (!isRegionActive(prev)) return { state: prev, ok: false, msg: 'Regional trade requires Neighboring Region plugin.' };
   if (prev.prison) return { state: prev, ok: false, msg: 'Cannot trade regional cargo from County.' };
+  if (prev.pendingCheckpoint) return { state: prev, ok: false, msg: 'Resolve your current border checkpoint first.' };
   if (!Number.isFinite(qty) || qty <= 0) return { state: prev, ok: false, msg: 'Invalid cargo quantity.' };
   const amount = Math.max(1, Math.floor(qty));
   const activeKey = getActiveSectorKey(prev);
@@ -1173,6 +1174,7 @@ export function sellRegionCargo(
 ): { state: GameState; ok: boolean; msg: string } {
   if (!isRegionActive(prev)) return { state: prev, ok: false, msg: 'Regional trade requires Neighboring Region plugin.' };
   if (prev.prison) return { state: prev, ok: false, msg: 'Cannot move cargo from County.' };
+  if (prev.pendingCheckpoint) return { state: prev, ok: false, msg: 'Resolve your current border checkpoint first.' };
   const manifest = prev.player.cargoManifest ?? {};
   const lot = manifest[commodityId];
   if (!lot || lot.qty <= 0) {
@@ -1275,6 +1277,7 @@ export function buyBoat(
   if (!isRegionActive(prev)) return { state: prev, ok: false, msg: 'Boats require Neighboring Region plugin.' };
   if (!regionHasWater(prev)) return { state: prev, ok: false, msg: 'No navigable water in this landlocked region.' };
   if (prev.prison) return { state: prev, ok: false, msg: 'Cannot register watercraft from County.' };
+  if (prev.pendingCheckpoint) return { state: prev, ok: false, msg: 'Resolve your current border checkpoint first.' };
   const def = REGION_BOAT_CATALOG.find((b) => b.id === boatDefId);
   if (!def) return { state: prev, ok: false, msg: 'Boat model unavailable.' };
   if (prev.player.cash + prev.player.bank < def.price) {
@@ -1316,6 +1319,7 @@ export function buyBoat(
 }
 
 export function setActiveBoat(prev: GameState, boatId: string): GameState {
+  if (!isRegionActive(prev) || prev.prison || prev.pendingCheckpoint) return prev;
   const boats = prev.player.boats ?? [];
   if (!boats.some((b) => b.id === boatId)) return prev;
   return { ...prev, player: { ...prev.player, activeBoatId: boatId } };
@@ -1325,6 +1329,9 @@ export function sellBoat(
   prev: GameState,
   boatId: string
 ): { state: GameState; ok: boolean; msg: string } {
+  if (!isRegionActive(prev)) return { state: prev, ok: false, msg: 'Boats require Neighboring Region plugin.' };
+  if (prev.prison) return { state: prev, ok: false, msg: 'Cannot sell watercraft from County.' };
+  if (prev.pendingCheckpoint) return { state: prev, ok: false, msg: 'Resolve your current border checkpoint first.' };
   const boats = prev.player.boats ?? [];
   const target = boats.find((b) => b.id === boatId);
   if (!target) return { state: prev, ok: false, msg: 'Boat not found.' };
@@ -1332,6 +1339,15 @@ export function sellBoat(
   next.player.boats = (next.player.boats ?? []).filter((b) => b.id !== boatId);
   if (next.player.activeBoatId === boatId) {
     next.player.activeBoatId = next.player.boats[0]?.id ?? null;
+  }
+  const cargoUsed = getPlayerCargoUsed(prev);
+  const nextCap = getPlayerCargoCapacity(next);
+  if (cargoUsed > nextCap) {
+    return {
+      state: prev,
+      ok: false,
+      msg: `Unload excess cargo before selling ${target.name} (${cargoUsed}/${nextCap}u left without it).`,
+    };
   }
   const payout = Math.max(80, Math.round(target.value * clamp(target.condition / 100, 0.5, 1)));
   next.player.bank += payout;
@@ -1417,7 +1433,9 @@ export function getActiveRegionExits(state: GameState): RegionExitInfo[] {
 
   const dockTile = state.tiles.find((t) => t.poiType === 'dock' || t.landmark === 'dock');
   if (dockTile && !exits.some((e) => e.tileId === dockTile.id)) {
-    const waterTarget = NEIGHBOR_SECTOR_KEYS.map((k) => region.sectors[k]).find((s) => isWaterKind(s.kind));
+    const waterTarget = NEIGHBOR_SECTOR_KEYS.map((k) => region.sectors[k]).find(
+      (s) => isWaterKind(s.kind) && isAdjacentKeys(activeKey, s.key)
+    );
     if (waterTarget) {
       exits.push({
         targetKey: waterTarget.key,
@@ -1475,7 +1493,11 @@ export function getCrossingOptions(state: GameState, targetKey: RegionSectorKey)
     return isWaterKind(other.kind) && isAdjacentKeys(target.key, other.key);
   });
   const isSea = isWaterKind(target.kind) || conn?.kind === 'ferry' || conn?.kind === 'boat_lane';
-  const hasCar = Boolean(state.player.activeVehicleId || state.player.hasCar);
+  const activeVeh = state.player.vehicles.find((v) => v.id === state.player.activeVehicleId && !v.impounded);
+  const activeVehImpounded = state.player.vehicles.some(
+    (v) => v.id === state.player.activeVehicleId && v.impounded
+  );
+  const hasCar = Boolean(activeVeh || (state.player.hasCar && !activeVehImpounded));
   const ownedBoat = getActiveBoat(state);
   const cargoUsed = getPlayerCargoUsed(state);
   const cargoHeat = Math.min(20, cargoUsed * 2);
@@ -1972,7 +1994,7 @@ export function finalizeSectorArrival(
       leaders: g.leaders ? g.leaders.map((l) => ({ ...l })) : undefined,
       fallenLeaders: g.fallenLeaders ? g.fallenLeaders.map((l) => ({ ...l })) : undefined,
     }));
-  } else if (target.key === 'C' && leaving.snapshot?.localGangs) {
+  } else if (target.key === 'C' && fromKey === 'C') {
     nextGangs = next.gangs;
   } else {
     const built = buildSectorLocalGangsAndNpcs(next, target, fromKey, next.gangs, rng, npcFactory);
@@ -2044,14 +2066,20 @@ export function finalizeSectorArrival(
       seed: target.seed,
       gridSize: generated.gridSize,
       geographyType: generated.geographyType,
+      geographyMode: undefined,
       biome: generated.biome,
       waterName: generated.waterName,
       railLine: generated.railLine ?? null,
       economy: target.economy,
       heatLevel: target.heatLevel,
       policeSweepActive: target.policeSweepActive,
+      activeModifier: null,
+      activeModifierLabel: null,
+      chaosScore: 0,
+      lastCataclysmTurn: undefined,
       autoLot: undefined,
       autoLotTurn: undefined,
+      autoLotRerolls: undefined,
       activeCrisis: target.crisisHint
         ? {
             kind: target.crisisHint,
@@ -2227,7 +2255,7 @@ export function finalizeSectorArrival(
 
   next.feed.unshift({
     ...feedEntry,
-    id: `reg_${next.turn}_${Math.floor(rng() * 99999)}`,
+    id: uid('reg'),
     turn: next.turn,
     month: next.month,
     year: next.timeline_year,
@@ -2251,6 +2279,9 @@ export function travelToNeighborSector(
   rng: () => number = Math.random,
   opts?: { interactiveCheckpoint?: boolean; createNpcFn?: SectorNpcFactory }
 ): TravelResult {
+  if (!isRegionActive(state)) {
+    return { ok: false, msg: 'Neighboring regions are turned off.', state };
+  }
   if (state.player.dead) {
     return { ok: false, msg: 'Cannot travel while dead.', state };
   }
@@ -2355,6 +2386,7 @@ export function resolveRegionCheckpoint(
   rng: () => number = Math.random,
   createNpcFn?: SectorNpcFactory
 ): TravelResult {
+  if (!isRegionActive(prev)) return { ok: false, msg: 'Neighboring regions are turned off.', state: prev };
   const chk = prev.pendingCheckpoint;
   if (!chk) return { ok: false, msg: 'No active checkpoint stop.', state: prev };
   const npcFactory = createNpcFn ?? fallbackCreateLocalNpc;
@@ -2487,6 +2519,19 @@ export function resolveRegionCheckpoint(
       next.prison = createPrisonState(5, rng, p.gender);
       p.prisonMonths = next.prison.monthsLeft;
       recordPlayerCrime(p, 'assault');
+      next.feed.unshift({
+        id: uid('chk_run_arr'),
+        turn: next.turn,
+        month: next.month,
+        year: next.timeline_year,
+        category: 'law',
+        sectorKey: chk.fromKey,
+        location: chk.location,
+        title: `Boxed In at ${target?.name ?? 'Border'} Checkpoint`,
+        body: `Failed escape attempt outside ${target?.name ?? 'the next sector'} (-${dmg} HP). Booked into County for 5 months.`,
+        deltas: [{ label: '5m County', tone: 'heat' }, { label: `-${dmg} HP`, tone: 'neg' }],
+      });
+      next.feed = next.feed.slice(0, 120);
       return {
         ok: true,
         msg: 'Boxed in after a failed checkpoint run — booked into County (5m)!',
@@ -2516,6 +2561,20 @@ export function resolveRegionCheckpoint(
     const months = carryHot ? 6 : 4;
     next.prison = createPrisonState(months, rng, p.gender);
     p.prisonMonths = next.prison.monthsLeft;
+    if (target) target.playerHeat = clamp(target.playerHeat + 14, 0, 100);
+    next.feed.unshift({
+      id: uid('chk_arr'),
+      turn: next.turn,
+      month: next.month,
+      year: next.timeline_year,
+      category: 'law',
+      sectorKey: chk.fromKey,
+      location: chk.location,
+      title: `Arrested at ${target?.name ?? 'Border'} Checkpoint`,
+      body: `Search uncovered ${carryHot ? 'a hot firearm' : 'an active warrant'} before you could enter ${target?.name ?? 'the next sector'}. Sentenced to ${months} months in County.`,
+      deltas: [{ label: `${months}m County`, tone: 'heat' }],
+    });
+    next.feed = next.feed.slice(0, 120);
     return {
       ok: true,
       msg: `Search uncovered ${carryHot ? 'a hot firearm' : 'an active warrant'} — hauled into County (${months}m)!`,
@@ -2597,13 +2656,22 @@ export function executeSeaAction(
   rng: () => number = Math.random,
   createNpcFn?: SectorNpcFactory
 ): TravelResult {
+  if (!isRegionActive(state)) {
+    return { ok: false, msg: 'Neighboring regions are turned off.', state };
+  }
   if (state.prison && state.prison.monthsLeft > 0) {
     return { ok: false, msg: 'Cannot launch sea runs while locked up.', state };
+  }
+  if (state.pendingCheckpoint) {
+    return { ok: false, msg: 'Resolve your current border checkpoint first.', state };
   }
   const region = ensureRegionState(state);
   const water = region.sectors[waterKey];
   if (!water || !isWaterKind(water.kind)) {
     return { ok: false, msg: 'Select an ocean or lake sector.', state };
+  }
+  if (!isAdjacentKeys(getActiveSectorKey(state), waterKey)) {
+    return { ok: false, msg: 'Move to a coastal city bordering that water first.', state };
   }
 
   if (action === 'charter_around') {
@@ -2612,6 +2680,13 @@ export function executeSeaAction(
       return { ok: false, msg: 'Pick a coastal destination.', state };
     }
     return travelToNeighborSector(state, destKey, 'charter_boat', rng, { createNpcFn });
+  }
+
+  if (action === 'lay_low' && !canUseTurnAction(state, 'sea:lay_low', 1)) {
+    return { ok: false, msg: 'Already laid low offshore this month.', state };
+  }
+  if (action === 'dump_hot_evidence' && !canUseTurnAction(state, 'sea:dump_evidence', 1)) {
+    return { ok: false, msg: 'Already ran an offshore dump this month.', state };
   }
 
   const next = cloneGameState(state);
@@ -2627,11 +2702,12 @@ export function executeSeaAction(
     next.player.heat = clamp(next.player.heat - 14, 0, 100);
     next.player.stress = clamp(next.player.stress - 16, 0, 100);
     next.player.food = clamp(next.player.food - 4, 0, 100);
+    recordTurnAction(next, 'sea:lay_low');
     if (next.region?.sectors[activeKey]) {
       next.region.sectors[activeKey].playerHeat = next.player.heat;
     }
     next.feed.unshift({
-      id: `sea_${next.turn}_${Math.floor(rng() * 99999)}`,
+      id: uid('sea'),
       turn: next.turn,
       month: next.month,
       year: next.timeline_year,
@@ -2668,6 +2744,7 @@ export function executeSeaAction(
     detail = 'Tossed loose evidence bags past the channel marker.';
   }
   next.player.heat = clamp(next.player.heat - 18, 0, 100);
+  recordTurnAction(next, 'sea:dump_evidence');
   if (next.player.recentCrimes) {
     const nextCrimes = { ...next.player.recentCrimes };
     const firstKey = Object.keys(nextCrimes)[0] as keyof typeof nextCrimes | undefined;
@@ -2681,7 +2758,7 @@ export function executeSeaAction(
     next.region.sectors[activeKey].playerHeat = next.player.heat;
   }
   next.feed.unshift({
-    id: `sea_ev_${next.turn}_${Math.floor(rng() * 99999)}`,
+    id: uid('sea_ev'),
     turn: next.turn,
     month: next.month,
     year: next.timeline_year,
@@ -3175,6 +3252,7 @@ export function reinforceSatelliteGang(
 ): { state: GameState; ok: boolean; msg: string } {
   if (!isRegionActive(prev)) return { state: prev, ok: false, msg: 'Neighboring regions are turned off.' };
   if (prev.prison && prev.prison.monthsLeft > 0) return { state: prev, ok: false, msg: 'Cannot run border logistics from county.' };
+  if (prev.pendingCheckpoint) return { state: prev, ok: false, msg: 'Resolve your current border checkpoint first.' };
   const playerGang = prev.gangs.find((g) => g.id === prev.player.gangId && g.isActive);
   if (!playerGang) return { state: prev, ok: false, msg: 'Join or found a crew first.' };
   const cost = 150;
@@ -3188,6 +3266,9 @@ export function reinforceSatelliteGang(
   const sec = region.sectors[targetSectorKey];
   const lg = sec?.snapshot?.localGangs?.find((g) => g.id === targetGangId);
   if (!sec || !lg) return { state: prev, ok: false, msg: 'Sister set not found in that sector.' };
+  if (lg.parentRegionalGangId !== playerGang.id && lg.regionalPosture !== 'allied') {
+    return { state: prev, ok: false, msg: `${lg.name} isn't allied — broker a pact first.` };
+  }
 
   const nGang = next.gangs.find((g) => g.id === playerGang.id)!;
   next.player.cash -= cost;
@@ -3227,8 +3308,13 @@ export function brokerRegionalPact(
 ): { state: GameState; ok: boolean; msg: string } {
   if (!isRegionActive(prev)) return { state: prev, ok: false, msg: 'Neighboring regions are turned off.' };
   if (prev.prison && prev.prison.monthsLeft > 0) return { state: prev, ok: false, msg: 'Cannot negotiate pacts from county.' };
+  if (prev.pendingCheckpoint) return { state: prev, ok: false, msg: 'Resolve your current border checkpoint first.' };
   const playerGang = prev.gangs.find((g) => g.id === prev.player.gangId && g.isActive);
   if (!playerGang) return { state: prev, ok: false, msg: 'Join or found a crew first.' };
+  const pactKey = `region:pact:${targetSectorKey}:${targetGangId}`;
+  if (!canUseTurnAction(prev, pactKey, 1)) {
+    return { state: prev, ok: false, msg: 'Already sent pact envoys to this crew this month.' };
+  }
   const cost = 120;
   if (prev.player.cash < cost) return { state: prev, ok: false, msg: `Need $${cost} cash for pact tribute.` };
 
@@ -3237,13 +3323,17 @@ export function brokerRegionalPact(
   const sec = region.sectors[targetSectorKey];
   const lg = sec?.snapshot?.localGangs?.find((g) => g.id === targetGangId);
   if (!sec || !lg) return { state: prev, ok: false, msg: 'Crew not scouted in that sector.' };
+  if (lg.regionalPosture === 'allied' || lg.parentRegionalGangId === playerGang.id) {
+    return { state: prev, ok: false, msg: `${lg.name} is already allied with your crew.` };
+  }
 
+  recordTurnAction(next, pactKey);
   const lawSkill = next.player.skills?.law ?? 0;
   const streetSkill = next.player.skills?.street ?? 0;
   const chance = clamp(0.46 + lawSkill * 0.004 + streetSkill * 0.003 + (playerGang.strength - lg.strength) * 0.005, 0.22, 0.9);
   const roll = (Math.sin(next.turn * 17.3 + sec.seed) + 1) * 0.5;
   next.player.cash -= cost;
-  const accepted = roll <= chance || lg.parentRegionalGangId === playerGang.id;
+  const accepted = roll <= chance;
 
   if (accepted) {
     lg.regionalPosture = 'allied';
@@ -3269,6 +3359,19 @@ export function brokerRegionalPact(
 
   lg.regionalPosture = 'strained';
   syncSnapshotSummaries(sec);
+  next.feed.unshift({
+    id: uid('reg_pact_rej'),
+    turn: next.turn,
+    month: next.month,
+    year: next.timeline_year,
+    category: 'gang',
+    sectorKey: targetSectorKey,
+    location: sec.name,
+    title: `Border Pact Rejected by ${lg.tag}`,
+    body: `${lg.name} pocketed the $${cost} envoy tribute and kept the line tense.`,
+    deltas: [{ label: `-$${cost}`, tone: 'neg' }, { label: 'strained', tone: 'heat' }],
+  });
+  next.feed = next.feed.slice(0, 120);
   return { state: next, ok: false, msg: `${lg.name} rejected the pact (posture strained).` };
 }
 
@@ -3279,6 +3382,7 @@ export function launchRegionalBorderRaid(
 ): { state: GameState; ok: boolean; msg: string } {
   if (!isRegionActive(prev)) return { state: prev, ok: false, msg: 'Neighboring regions are turned off.' };
   if (prev.prison && prev.prison.monthsLeft > 0) return { state: prev, ok: false, msg: 'Cannot call border raids from county.' };
+  if (prev.pendingCheckpoint) return { state: prev, ok: false, msg: 'Resolve your current border checkpoint first.' };
   const regionPrev = ensureRegionState(prev);
   if (!isAdjacentKeys(regionPrev.activeSectorKey, targetSectorKey)) {
     return { state: prev, ok: false, msg: 'Can only raid directly adjacent sectors.' };
@@ -3295,26 +3399,58 @@ export function launchRegionalBorderRaid(
   const sec = region.sectors[targetSectorKey];
   const lg = sec?.snapshot?.localGangs?.find((g) => g.id === targetGangId);
   if (!sec || !lg) return { state: prev, ok: false, msg: 'Target crew not found in that sector.' };
-  if (lg.parentRegionalGangId === playerGang.id) return { state: prev, ok: false, msg: 'Cannot raid your own sister set.' };
+  if (lg.parentRegionalGangId === playerGang.id || lg.regionalPosture === 'allied') {
+    return { state: prev, ok: false, msg: 'Cannot raid your own sister set or allied crew.' };
+  }
 
   const nGang = next.gangs.find((g) => g.id === playerGang.id)!;
   nGang.lastBorderRaidTurn = next.turn;
-  const loot = 180;
-  lg.strength = clamp(lg.strength - 10, 14, 95);
-  lg.treasury = Math.max(0, (lg.treasury ?? 0) - 220);
-  lg.regionalPosture = 'hostile';
-  nGang.strength = clamp(nGang.strength + 4, 10, 100);
-  nGang.treasury = (nGang.treasury ?? 0) + loot;
+  const winOdds = clamp(0.48 + (nGang.strength - lg.strength) * 0.008 + ((next.player.skills?.street ?? 0) * 0.002), 0.22, 0.88);
+  const raidRoll = (Math.sin(next.turn * 23.7 + sec.seed + lg.strength) + 1) * 0.5;
+  const succeeded = raidRoll <= winOdds;
+
   next.player.heat = clamp(next.player.heat + 6, 0, 100);
   sec.heatLevel = clamp(sec.heatLevel + 6, 5, 95);
+  lg.regionalPosture = 'hostile';
   sec.borderRaid = {
     fromKey: region.activeSectorKey,
     aggressorTag: nGang.tag,
     targetTag: lg.tag,
     turn: next.turn,
     expiresTurn: next.turn + 2,
-    summary: `${nGang.tag} struck ${lg.tag} inside ${sec.name}.`,
+    summary: succeeded
+      ? `${nGang.tag} struck ${lg.tag} inside ${sec.name}.`
+      : `${lg.tag} pushed back a ${nGang.tag} border raid in ${sec.name}.`,
   };
+
+  if (!succeeded) {
+    nGang.strength = clamp(nGang.strength - 5, 10, 100);
+    lg.strength = clamp(lg.strength + 3, 14, 95);
+    syncSnapshotSummaries(sec);
+    next.feed.unshift({
+      id: uid('reg_raid_fail'),
+      turn: next.turn,
+      month: next.month,
+      year: next.timeline_year,
+      category: 'conflict',
+      sectorKey: targetSectorKey,
+      location: sec.name,
+      title: `Border Raid Repelled by ${lg.tag}`,
+      body: `${lg.name} caught ${nGang.name} at the ${sec.name} line (-5 str, +6 heat).`,
+      deltas: [
+        { label: `${nGang.tag} -5 str`, tone: 'neg' },
+        { label: '+6 heat', tone: 'heat' },
+      ],
+    });
+    next.feed = next.feed.slice(0, 120);
+    return { state: next, ok: false, msg: `Border raid repelled by ${lg.name} (-5 crew strength).` };
+  }
+
+  const loot = 180;
+  lg.strength = clamp(lg.strength - 10, 14, 95);
+  lg.treasury = Math.max(0, (lg.treasury ?? 0) - 220);
+  nGang.strength = clamp(nGang.strength + 4, 10, 100);
+  nGang.treasury = (nGang.treasury ?? 0) + loot;
   syncSnapshotSummaries(sec);
 
   // Directed flight: a rival contact in targetSec may flee to a safer land neighbor
@@ -3393,13 +3529,29 @@ export function consolidateRegionOnDisable(
 
   const activeKey = region.activeSectorKey ?? 'C';
   if (activeKey !== 'C' && region.sectors.C) {
-    // Restore main city C via standard travel flow without charging fare or triggering checkpoints
-    const res = travelToNeighborSector(next, 'C', 'drive', undefined, {
-      interactiveCheckpoint: false,
-      createNpcFn: npcFactory,
-    });
-    const base = res.ok ? res.state : next;
+    // Unconditionally restore main city 'C' via finalizeSectorArrival so disabling works even if
+    // the player has no car, $0 cash, is in County prison, or is separated by open water.
+    const savedPrison = next.prison ? { ...next.prison } : null;
+    const savedPrisonMonths = next.player.prisonMonths;
+    const res = finalizeSectorArrival(
+      next,
+      activeKey,
+      'C',
+      'walk',
+      0,
+      'Returned to home city (region paused).',
+      false,
+      () => 0.5,
+      npcFactory
+    );
+    const base = res.state;
     base.pendingCheckpoint = null;
+    base.pendingAmbush = null;
+    base.pendingEncounter = null;
+    if (savedPrison) {
+      base.prison = savedPrison;
+      base.player.prisonMonths = savedPrisonMonths;
+    }
     if (base.region) {
       base.region.activeSectorKey = 'C';
     }

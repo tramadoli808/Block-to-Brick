@@ -110,9 +110,16 @@ export interface HallOfFameEntry {
   recordedAt: string;
 }
 
+export interface RegionTipsSeen {
+  borders?: boolean;
+  sea?: boolean;
+  toggleNote?: boolean;
+}
+
 export interface LifetimeProfile {
   version: 1;
   tutorialStatus: 'pending' | 'completed' | 'skipped';
+  regionTipsSeen?: RegionTipsSeen;
   perksEnabled: boolean;
   unlocked: Record<string, UnlockedAchievementRecord>;
   hallOfFame?: HallOfFameEntry[];
@@ -190,6 +197,7 @@ export function defaultLifetimeProfile(): LifetimeProfile {
   return {
     version: 1,
     tutorialStatus: 'pending',
+    regionTipsSeen: {},
     perksEnabled: true,
     unlocked: {},
     hallOfFame: [],
@@ -254,9 +262,16 @@ export function loadLifetimeProfile(): LifetimeProfile {
           (h.pathId === 'mogul' || h.pathId === 'sovereign' || h.pathId === 'kingmaker')
       )
       .slice(0, 25);
+    const rawTips = parsed.regionTipsSeen && typeof parsed.regionTipsSeen === 'object' ? parsed.regionTipsSeen : {};
+    const regionTipsSeen: RegionTipsSeen = {
+      borders: Boolean(rawTips.borders),
+      sea: Boolean(rawTips.sea),
+      toggleNote: Boolean(rawTips.toggleNote),
+    };
     return {
       version: 1,
       tutorialStatus,
+      regionTipsSeen,
       perksEnabled: parsed.perksEnabled !== false,
       unlocked,
       hallOfFame,

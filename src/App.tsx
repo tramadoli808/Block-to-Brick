@@ -57,6 +57,7 @@ import type { SettingsModalTab } from './components/SettingsModal';
 import { SplashScreen } from './components/SplashScreen';
 import { SpotlightTutorial } from './components/SpotlightTutorial';
 import { TypewriterText } from './components/TypewriterText';
+import { WhammiesModal } from './components/WhammiesModal';
 
 const CityRagModal = lazy(() => import('./components/CityRagModal').then((m) => ({ default: m.CityRagModal })));
 const DeathScreen = lazy(() => import('./components/DeathScreen').then((m) => ({ default: m.DeathScreen })));
@@ -293,6 +294,12 @@ import {
   runStreetCypher,
 } from './game/hoodCulture';
 import {
+  MIXTAPE_HOST_DJS,
+  getActiveSectorBias,
+  isMusicReduxActive,
+  recordMusicReduxRelease,
+} from './game/musicRedux';
+import {
   claimBlockLead,
   estimateRouteRisk,
   generateMonthlyLeads,
@@ -487,6 +494,9 @@ export default function App() {
   const [studioTitle, setStudioTitle] = useState<string>('');
   const [studioFeature, setStudioFeature] = useState<boolean>(false);
   const [studioDissGangId, setStudioDissGangId] = useState<string>('');
+  const [studioStyle, setStudioStyle] = useState<'street' | 'raw_roots' | 'melodic_pop' | 'regional_wave'>('street');
+  const [studioHostDjId, setStudioHostDjId] = useState<string>('');
+  const [studioViolentLyrics, setStudioViolentLyrics] = useState<boolean>(false);
 
   const [lifetimeProfile, setLifetimeProfile] = useState<LifetimeProfile>(() => loadLifetimeProfile());
   const [trophyDrawerOpen, setTrophyDrawerOpen] = useState(false);
@@ -2043,6 +2053,29 @@ export default function App() {
     playSfx('click', stateRef.current.settings.muted);
   }, []);
 
+  const handleDismissRegionTip = useCallback((tip: 'borders' | 'sea' | 'toggleNote') => {
+    setLifetimeProfile((curr) => {
+      if (curr.regionTipsSeen?.[tip]) return curr;
+      const next: LifetimeProfile = {
+        ...curr,
+        regionTipsSeen: { ...(curr.regionTipsSeen ?? {}), [tip]: true },
+      };
+      saveLifetimeProfile(next);
+      return next;
+    });
+    playSfx('click', stateRef.current.settings.muted);
+  }, []);
+
+  const handleResetRegionTips = useCallback(() => {
+    setLifetimeProfile((curr) => {
+      const next: LifetimeProfile = { ...curr, regionTipsSeen: {} };
+      saveLifetimeProfile(next);
+      return next;
+    });
+    setToast('Regional tips reset — you will see them next time you explore.');
+    playSfx('click', stateRef.current.settings.muted);
+  }, []);
+
   const handleTogglePerks = useCallback((enabled: boolean) => {
     setLifetimeProfile((curr) => {
       const next: LifetimeProfile = { ...curr, perksEnabled: enabled };
@@ -2411,7 +2444,20 @@ export default function App() {
       if (method === 'rail') {
         setTrainTriggerNonce((n) => n + 1);
       }
-      setToast(res.msg);
+      let arrivalMsg = res.msg;
+      if (!lifetimeProfile.regionTipsSeen?.toggleNote) {
+        arrivalMsg = `${res.msg} Tip: Toggle Neighboring Regions off anytime in Settings to snap home safely.`;
+        setLifetimeProfile((curr) => {
+          if (curr.regionTipsSeen?.toggleNote) return curr;
+          const next: LifetimeProfile = {
+            ...curr,
+            regionTipsSeen: { ...(curr.regionTipsSeen ?? {}), toggleNote: true },
+          };
+          saveLifetimeProfile(next);
+          return next;
+        });
+      }
+      setToast(arrivalMsg);
       playSfx(res.checkpointTriggered ? 'ambush' : 'coin', state.settings.muted);
       const t2 = window.setTimeout(() => setRegionFade(false), 140);
       regionFadeTimersRef.current.push(t2);
@@ -2447,7 +2493,20 @@ export default function App() {
         if (chkMethod === 'rail') {
           setTrainTriggerNonce((n) => n + 1);
         }
-        setToast(res.msg);
+        let arrivalMsg = res.msg;
+        if (!lifetimeProfile.regionTipsSeen?.toggleNote) {
+          arrivalMsg = `${res.msg} Tip: Toggle Neighboring Regions off anytime in Settings to snap home safely.`;
+          setLifetimeProfile((curr) => {
+            if (curr.regionTipsSeen?.toggleNote) return curr;
+            const next: LifetimeProfile = {
+              ...curr,
+              regionTipsSeen: { ...(curr.regionTipsSeen ?? {}), toggleNote: true },
+            };
+            saveLifetimeProfile(next);
+            return next;
+          });
+        }
+        setToast(arrivalMsg);
         playSfx('coin', state.settings.muted);
         const t2 = window.setTimeout(() => setRegionFade(false), 140);
         regionFadeTimersRef.current.push(t2);
@@ -4163,30 +4222,40 @@ export default function App() {
               )}
 
               {selectedTile.landmark === 'studio' && (() => {
+                const reduxOn = isMusicReduxActive(state);
+                const selectedDj = reduxOn && studioHostDjId ? MIXTAPE_HOST_DJS.find((d) => d.id === studioHostDjId) ?? null : null;
                 const relSpec = MUSIC_RELEASE_CATALOG[studioFormat];
-                const relCost = relSpec.cost + (studioFeature ? 110 : 0);
+                const relCost = relSpec.cost + (studioFeature ? 110 : 0) + (selectedDj?.cost ?? 0);
                 const canDrop = canUseTurnAction(state, 'music:release', 1);
                 const canCypher = canUseTurnAction(state, 'music:cypher', 1);
                 const canGig = canUseTurnAction(state, 'music:gig', 1) && !state.prison;
                 const musicSkill = state.player.skills?.music ?? 8;
                 const relCount = state.player.musicReleases?.length ?? 0;
                 const inCityHub = getActiveSectorKind(state) === 'city';
-                const alias = getPlayerArtistName(state);
                 const lbl = state.player.musicLabel ?? null;
+                const alias = getPlayerArtistName(state);
                 const rivalGangs = state.gangs.filter((g) => g.isActive && g.id !== state.player.gangId);
+                const activeBias = reduxOn ? getActiveSectorBias(state) : null;
+                const npcRappers = reduxOn
+                  ? (state.musicRedux?.artistProfiles ?? []).filter((a) => a.alive && a.role === 'rapper').slice(0, 6)
+                  : [];
                 return (
                   <div className="col-span-2 space-y-1.5 border border-[#7c5cbf]/50 bg-[#14111d] p-2">
                     <div className="flex flex-wrap items-center justify-between gap-1 text-[10px]">
-                      <span className="font-semibold text-[#d5c6f2]">Studio Release &amp; Booth · {alias}</span>
-                      <span className="text-[#9896a3] tabular-nums">Music {musicSkill} · Streak {state.player.cypherStreak ?? 0}</span>
+                      <span className="font-semibold text-[#d5c6f2]">
+                        {reduxOn ? 'Music Redux Booth' : 'Studio Release & Booth'} · {alias}
+                      </span>
+                      <span className="text-[#9896a3] tabular-nums">
+                        {reduxOn && activeBias ? `${activeBias.subgenre} · ` : ''}Music {musicSkill} · Streak {state.player.cypherStreak ?? 0}
+                      </span>
                     </div>
-                    <div className="grid grid-cols-3 border border-[#262632] bg-[#0a0a0c]">
-                      {(['single', 'mixtape', 'ep'] as MusicReleaseFormat[]).map((fmt, idx) => (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 border border-[#262632] bg-[#0a0a0c]">
+                      {(['single', 'mixtape', 'ep', 'album'] as MusicReleaseFormat[]).map((fmt, idx) => (
                         <button
                           key={fmt}
                           type="button"
                           onClick={() => setStudioFormat(fmt)}
-                          className={`h-7 text-[10px] font-medium ${idx > 0 ? 'border-l border-[#262632]' : ''} ${
+                          className={`h-7 text-[10px] font-medium whitespace-nowrap ${idx > 0 ? 'border-l border-[#262632]' : ''} ${
                             studioFormat === fmt ? 'bg-[#231b35] text-[#ecebe4]' : 'text-[#9896a3] hover:text-[#ecebe4]'
                           }`}
                         >
@@ -4202,6 +4271,33 @@ export default function App() {
                       placeholder="Track / project title (optional)"
                       className="h-7 w-full border border-[#262632] bg-[#0a0a0c] px-2 text-[10px] text-[#ecebe4] placeholder-[#6c6a76] focus:border-[#7c5cbf] focus:outline-none"
                     />
+                    {reduxOn && (
+                      <div className="grid grid-cols-4 gap-1">
+                        {([
+                          ['street', 'Street'],
+                          ['raw_roots', 'Raw Roots'],
+                          ['melodic_pop', 'Pop Pivot'],
+                          ['regional_wave', 'Wave'],
+                        ] as const).map(([id, lbl]) => (
+                          <button
+                            key={id}
+                            type="button"
+                            onClick={() => setStudioStyle(id)}
+                            className={`h-6 border text-[9px] font-medium ${
+                              studioStyle === id
+                                ? id === 'melodic_pop'
+                                  ? 'border-[#d6a754] bg-[#211a10] text-[#d6a754]'
+                                  : id === 'raw_roots'
+                                    ? 'border-[#4fb477] bg-[#132118] text-[#4fb477]'
+                                    : 'border-[#7c5cbf] bg-[#231b35] text-[#ecebe4]'
+                                : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
+                            }`}
+                          >
+                            {lbl}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                     <div className="grid grid-cols-2 gap-1.5">
                       <button
                         type="button"
@@ -4219,28 +4315,77 @@ export default function App() {
                         className="h-7 border border-[#262632] bg-[#0a0a0c] px-1.5 text-[10px] text-[#ecebe4]"
                       >
                         <option value="">Clean Drop (No Diss)</option>
-                        <option value="__local__">Diss Local Artist</option>
+                        {!reduxOn && <option value="__local__">Diss Local Artist</option>}
+                        {npcRappers.map((ap) => (
+                          <option key={ap.id} value={`npc:${ap.stageName}`}>Diss {ap.stageName}</option>
+                        ))}
                         {rivalGangs.map((g) => (
                           <option key={g.id} value={g.id}>Diss {g.tag} ({g.name})</option>
                         ))}
                       </select>
                     </div>
+                    {reduxOn && (
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <select
+                          aria-label="Mixtape Host DJ"
+                          value={studioHostDjId}
+                          onChange={(e) => setStudioHostDjId(e.target.value)}
+                          className="col-span-2 h-7 border border-[#262632] bg-[#0a0a0c] px-1.5 text-[10px] text-[#ecebe4]"
+                        >
+                          <option value="">No Host DJ</option>
+                          {MIXTAPE_HOST_DJS.map((dj) => (
+                            <option key={dj.id} value={dj.id}>
+                              {dj.name} (+${dj.cost} · +{dj.buzzBoost} buzz)
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => setStudioViolentLyrics((v) => !v)}
+                          className={`h-7 border px-1.5 text-[9px] font-semibold ${
+                            studioViolentLyrics
+                              ? 'border-[#d96363] bg-[#221213] text-[#e08282]'
+                              : 'border-[#262632] bg-[#0a0a0c] text-[#9896a3]'
+                          }`}
+                        >
+                          Street Bars
+                        </button>
+                      </div>
+                    )}
                     <div className="grid grid-cols-3 gap-1.5">
                       <button
                         type="button"
                         disabled={!canDrop}
                         onClick={() => {
-                          const res = recordMusicRelease(state, {
-                            format: studioFormat,
-                            customTitle: studioTitle,
-                            withFeature: studioFeature,
-                            dissTargetGangId: studioDissGangId && studioDissGangId !== '__local__' ? studioDissGangId : null,
-                            dissArtistName: studioDissGangId === '__local__' ? 'Local Camp' : null,
-                          });
-                          setState(res.state);
-                          setToast(res.msg);
-                          if (res.ok) setStudioTitle('');
-                          playSfx(res.ok ? 'milestone' : 'click', state.settings.muted);
+                          if (reduxOn) {
+                            const isNpcDiss = studioDissGangId.startsWith('npc:');
+                            const res = recordMusicReduxRelease(state, {
+                              format: studioFormat,
+                              customTitle: studioTitle,
+                              withFeature: studioFeature,
+                              hostDjId: studioHostDjId || null,
+                              style: studioStyle,
+                              violentLyrics: studioViolentLyrics,
+                              dissTargetGangId: studioDissGangId && !isNpcDiss ? studioDissGangId : null,
+                              dissArtistName: isNpcDiss ? studioDissGangId.slice(4) : null,
+                            });
+                            setState(res.state);
+                            setToast(res.msg);
+                            if (res.ok) setStudioTitle('');
+                            playSfx(res.ok ? 'milestone' : 'click', state.settings.muted);
+                          } else {
+                            const res = recordMusicRelease(state, {
+                              format: studioFormat,
+                              customTitle: studioTitle,
+                              withFeature: studioFeature,
+                              dissTargetGangId: studioDissGangId && studioDissGangId !== '__local__' ? studioDissGangId : null,
+                              dissArtistName: studioDissGangId === '__local__' ? 'Local Camp' : null,
+                            });
+                            setState(res.state);
+                            setToast(res.msg);
+                            if (res.ok) setStudioTitle('');
+                            playSfx(res.ok ? 'milestone' : 'click', state.settings.muted);
+                          }
                         }}
                         className="col-span-2 h-8 border border-[#7c5cbf] bg-[#231b35] px-2 text-[10px] font-semibold text-[#ecebe4] disabled:opacity-40"
                       >
@@ -4260,6 +4405,11 @@ export default function App() {
                         {canCypher ? 'Cypher' : 'Done'}
                       </button>
                     </div>
+                    {reduxOn && (
+                      <div className="text-[9px] text-[#9896a3]">
+                        Custom covers, Deluxe drops &amp; video shoots are managed in Self &rarr; Life &rarr; Music Redux.
+                      </div>
+                    )}
                     <div className="grid grid-cols-2 gap-1.5">
                       {(['club', 'venue'] as const).map((tier) => {
                         const gSpec = MUSIC_GIG_CATALOG[tier];
@@ -4296,7 +4446,7 @@ export default function App() {
                     >
                       {canUseTurnAction(state, 'skill:music', 1) ? 'Train Music ($35)' : 'Train Music (Done)'}
                     </button>
-                    {lbl ? (
+                    {!reduxOn && (lbl ? (
                       <div className="border border-[#d6a754]/50 bg-[#18140e] px-2 py-1 text-center text-[10px] text-[#d6a754] tabular-nums">
                         {lbl.labelName} · {lbl.royaltyPct}% split · {lbl.releasesDelivered}/{lbl.releasesRequired} drops · ${lbl.advanceRemaining} unrecouped
                       </div>
@@ -4332,7 +4482,7 @@ export default function App() {
                             : `Label Track: Need Music ${nextOffer.minMusicSkill}+ & ${nextOffer.minReleases} Release`}
                         </button>
                       );
-                    })()}
+                    })())}
                   </div>
                 );
               })()}
@@ -4627,17 +4777,19 @@ export default function App() {
                     <div className="grid grid-cols-2 gap-1.5">
                       <button
                         type="button"
+                        disabled={!canUseTurnAction(state, 'sea:lay_low', 1)}
                         onClick={() => handleRegionSeaAction(waterNeighbor.key, 'lay_low')}
-                        className="h-8 border border-[#4a7ba7] bg-[#14202c] px-1.5 text-[10px] font-medium text-[#ecebe4] hover:border-[#6fa2d4]"
+                        className="h-8 border border-[#4a7ba7] bg-[#14202c] px-1.5 text-[10px] font-medium text-[#ecebe4] hover:border-[#6fa2d4] disabled:opacity-40"
                       >
-                        Lay Low Offshore
+                        {canUseTurnAction(state, 'sea:lay_low', 1) ? 'Lay Low Offshore' : 'Laid Low (Done)'}
                       </button>
                       <button
                         type="button"
+                        disabled={!canUseTurnAction(state, 'sea:dump_evidence', 1)}
                         onClick={() => handleRegionSeaAction(waterNeighbor.key, 'dump_hot_evidence')}
-                        className="h-8 border border-[#6fa2d4]/70 bg-[#121c26] px-1.5 text-[10px] font-medium text-[#9ecbf0] hover:border-[#ecebe4]"
+                        className="h-8 border border-[#6fa2d4]/70 bg-[#121c26] px-1.5 text-[10px] font-medium text-[#9ecbf0] hover:border-[#ecebe4] disabled:opacity-40"
                       >
-                        Dump Evidence
+                        {canUseTurnAction(state, 'sea:dump_evidence', 1) ? 'Dump Evidence' : 'Dumped (Done)'}
                       </button>
                     </div>
                     <button
@@ -5272,6 +5424,8 @@ export default function App() {
                   onBuyBoat={handleBuyBoat}
                   onSetActiveBoat={handleSetActiveBoat}
                   onSellBoat={handleSellBoat}
+                  regionTipsSeen={lifetimeProfile.regionTipsSeen}
+                  onDismissRegionTip={handleDismissRegionTip}
                 />
               )}
 
@@ -5610,6 +5764,8 @@ export default function App() {
                       onBrokerPact={handleBrokerPact}
                       onBorderRaid={handleBorderRaid}
                       onOpenRegionSector={handleOpenRegionSector}
+                      onSetState={setState}
+                      onToast={setToast}
                     />
                   )}
 
@@ -5911,6 +6067,7 @@ export default function App() {
             }
             onSendTrain={devMode ? () => setTrainTriggerNonce((n) => n + 1) : undefined}
             onReplayTutorial={handleReplayTutorial}
+            onResetRegionTips={handleResetRegionTips}
           />
         </Suspense>
       )}
@@ -5966,6 +6123,7 @@ export default function App() {
         }}
         onComplete={handleCompleteTutorial}
         onSkip={handleSkipTutorial}
+        regionEnabled={regionEnabled}
       />
 
       {/* PINNED + NEXT TURN & BOTTOM 5-TAB NAV */}
@@ -6017,6 +6175,7 @@ export default function App() {
           </nav>
         </div>
       </footer>
+      <WhammiesModal state={state} onSetState={setState} />
       <OfflineIndicator />
     </div>
   );

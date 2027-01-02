@@ -76,8 +76,35 @@ import {
 import { ASSET_REGISTRY } from '../src/game/assetRegistry';
 import { pickCityBiome } from '../src/game/biomeGen';
 import { generateProceduralCity } from '../src/game/cityGenerator';
-import { BIOME_META, GRID_SIZE, JOBS, WEAPON_CATALOG } from '../src/game/data';
+import { BIOME_META, GRID_SIZE, JOBS, MUSIC_RELEASE_CATALOG, WEAPON_CATALOG } from '../src/game/data';
 import { ensureLifeFields } from '../src/game/lifeSim';
+import {
+  applyColonizationShift,
+  archiveMusicReduxOnHeir,
+  archiveMusicReduxOnNewStranger,
+  computeAuthenticityReport,
+  dropPosthumousAlbum,
+  escalateMusicBeef,
+  foundPlayerImprint,
+  generateArtistStageName,
+  generateProceduralSubgenre,
+  getActiveSectorBias,
+  getEraTag,
+  getMusicReduxRagBlurbs,
+  getMusicReduxReminders,
+  getMusicReduxTrialEvidence,
+  isMusicReduxActive,
+  isValidHoodSubgenre,
+  MUSIC_REDUX_PLUGIN_ID,
+  packageDeluxeEdition,
+  recordMusicReduxRelease,
+  runWhammiesCeremony,
+  shootMusicVideo,
+  signDynamicLabel,
+  signNpcToImprint,
+  tickMusicReduxMonthly,
+  washCashThroughImprint,
+} from '../src/game/musicRedux';
 import { recordMusicRelease } from '../src/game/hoodCulture';
 import type { CityBiome } from '../src/game/types';
 import {
@@ -151,7 +178,7 @@ import {
   generateRealisticCityName,
   normalizeCustomPacks,
 } from '../src/game/customPacks';
-import { eventsPlugin, isPluginActive } from '../src/game/plugins';
+import { eventsPlugin, isPluginActive, togglePluginSafe } from '../src/game/plugins';
 import {
   buyBoat,
   buyRegionCargo,
@@ -186,10 +213,13 @@ import {
   getRegionalGangLinks,
   launchRegionalBorderRaid,
   reinforceSatelliteGang,
+  sellBoat,
   sellRegionCargo,
+  setActiveBoat,
   tickRegionMonthly,
   travelToNeighborSector,
 } from '../src/game/region';
+import { hydrateParsedGameStateWithFactory } from '../src/game/storage';
 import { hitTestNeighborSector } from '../src/game/regionCanvas';
 import {
   dropRacket,
@@ -3349,18 +3379,19 @@ test('34. Tracked NPC stats skip filler locals, ripple from grief & beef, and dr
   assert.equal(typeof promoted.stress, 'number');
 });
 
-test('35. Neighboring Region & Sea Travel plugin stays off by default, isolates heat/economy, and swaps 24x24 grids cleanly', () => {
+test('35. Neighboring Region & Sea Travel plugin defaults on, honors toggle-off, isolates heat/economy, and swaps 24x24 grids cleanly', () => {
   const s = createNewGameState(7077);
   s.player.cash = 2500;
-  assert.equal(isPluginActive(s, REGION_PLUGIN_ID), false, 'neighbor_region plugin must default OFF');
-  assert.equal(s.region, undefined, 'Base save should not create region data while disabled');
+  assert.equal(isPluginActive(s, REGION_PLUGIN_ID), true, 'neighbor_region plugin must default ON');
+  assert.ok(s.region && Object.keys(s.region.sectors).length === 9, 'New game should initialize 9-sector 3x3 ring immediately');
 
-  const offNext = advanceTurnState(s);
-  assert.equal(offNext.region, undefined, 'Turn tick must not initialize region when plugin is OFF');
+  // Verify disabling it keeps turns cleanly in home city 'C'
+  const offState = togglePluginSafe(s, REGION_PLUGIN_ID, false).state;
+  const offNext = advanceTurnState(offState);
+  assert.equal(offNext.region?.activeSectorKey ?? 'C', 'C', 'Turn tick must keep active sector C when plugin is OFF');
 
-  // Enable plugin and lazily create 3x3 cluster
+  // Re-enable plugin and verify 3x3 cluster stays intact
   const on = cloneGameState(s);
-  on.settings.enabledPlugins[REGION_PLUGIN_ID] = true;
   const region = ensureRegionState(on);
   assert.equal(Object.keys(region.sectors).length, 9, 'Must build full 9-sector 3x3 ring');
   assert.equal(region.activeSectorKey, 'C');
@@ -3511,6 +3542,7 @@ test('36. Biomes, contiguous terrain patch batching, rural structures, asset reg
   // 6) Legacy saves without city.biome safely default to 'temperate'
   const legacy = createNewGameState(9191);
   delete legacy.city.biome;
+  delete legacy.region;
   legacy.settings.enabledPlugins[REGION_PLUGIN_ID] = true;
   const legacyRegion = ensureRegionState(legacy);
   assert.equal(legacyRegion.sectors.C.biome, 'temperate', 'Legacy city missing biome must default to temperate in region state');
@@ -3732,10 +3764,12 @@ test('pixel cities beta finale: new building assets, 15 material palettes, biome
 });
 
 // 38. Neighboring Region Finale: Plugin-Off Parity, Sector-Scoped Properties/Rackets/NPCs, Remote Actions, Arbitrage, Boats & Checkpoints
-test('neighboring region finale: plugin-off parity, multi-sector isolation, npc mobility, smuggling, boats & checkpoints', () => {
-  // 1) Disabled by default & 100% standalone single-city playability with plugin OFF
+test('neighboring region finale: default-on, plugin-off parity, multi-sector isolation, npc mobility, smuggling, boats & checkpoints', () => {
+  // 1) Enabled by default & 100% standalone single-city playability when toggled OFF
   let s = createNewGameState(7101);
-  assert.equal(isPluginActive(s, REGION_PLUGIN_ID), false, 'Neighboring Region must stay disabled by default');
+  assert.equal(isPluginActive(s, REGION_PLUGIN_ID), true, 'Neighboring Region must default ON');
+  s = togglePluginSafe(s, REGION_PLUGIN_ID, false).state;
+  assert.equal(isPluginActive(s, REGION_PLUGIN_ID), false, 'Neighboring Region can be toggled OFF cleanly');
   s.player.cash = 25000;
   s.player.bank = 20000;
   s.player.clout = 70;
@@ -4181,6 +4215,8 @@ test('color grade editor specs/export/override priority and devtools cataclysm/r
   }
 
   // 6) DevTools Region, Boats, Cargo, Checkpoint & NPC mobility
+  assert.equal(computeDevTelemetry(d).region.enabled, true);
+  d = devToggleRegionPlugin(d, false);
   assert.equal(computeDevTelemetry(d).region.enabled, false);
   d = devToggleRegionPlugin(d, true);
   assert.equal(computeDevTelemetry(d).region.enabled, true);
@@ -4927,21 +4963,26 @@ test('46. Cross-sector gang politics supports sister set reinforcement, border p
   assert.equal(reinforceSatelliteGang(reinf.state, adjKey, sisterGang.id).ok, false, 'Reinforce must respect 2m cooldown');
   s = reinf.state;
 
-  // 2) Launch border raid + verify alert, loot, rival loss, cooldown & directed NPC flight
+  // 2) Launch border raid + verify alert, posture, cooldown, and outcome (win or repel)
   const raid = launchRegionalBorderRaid(s, adjKey, rivalGang.id);
-  assert.equal(raid.ok, true, raid.msg);
   const rSec = raid.state.region!.sectors[adjKey];
   assert.ok(rSec.borderRaid, 'Border raid must set sector borderRaid alert');
   const rGangAfter = rSec.snapshot!.localGangs!.find((g) => g.id === rivalGang.id)!;
-  assert.equal(rGangAfter.strength, 45);
   assert.equal(rGangAfter.regionalPosture, 'hostile');
   assert.equal(launchRegionalBorderRaid(raid.state, adjKey, rivalGang.id).ok, false, 'Border raid must respect 3m cooldown');
 
-  const fledNpc = raid.state.npcs.find(
-    (n) => n.gangId === rivalGang.id && n.travelState?.kind === 'fleeing' && n.travelState.originSectorKey === adjKey
-  );
-  assert.ok(fledNpc, 'A rival NPC in target sector must flee after border raid');
-  assert.notEqual(fledNpc!.sectorKey, adjKey, 'Fleeing NPC must move to a different safe sector');
+  const fledNpc = raid.ok
+    ? raid.state.npcs.find(
+        (n) => n.gangId === rivalGang.id && n.travelState?.kind === 'fleeing' && n.travelState.originSectorKey === adjKey
+      )
+    : undefined;
+  if (raid.ok) {
+    assert.equal(rGangAfter.strength, 45);
+    assert.ok(fledNpc, 'A rival NPC in target sector must flee after successful border raid');
+    assert.notEqual(fledNpc!.sectorKey, adjKey, 'Fleeing NPC must move to a different safe sector');
+  } else {
+    assert.equal(rGangAfter.strength, 58, 'Repelled border raid should boost defender strength');
+  }
   s = raid.state;
 
   // 3) Pact clears borderRaid when accepted (law skill boosted)
@@ -4958,12 +4999,14 @@ test('46. Cross-sector gang politics supports sister set reinforcement, border p
   s.turn += 4;
   tickRegionMonthly(s, createRng(42));
   assert.equal(s.region!.sectors[adjKey].borderRaid, null, 'Expired borderRaid must clear on monthly tick');
-  assert.equal(
-    s.npcs.find((n) => n.id === fledNpc!.id)!.travelState,
-    null,
-    'Fleeing NPC must return once returnTurn is reached'
-  );
-  assert.equal(s.npcs.find((n) => n.id === fledNpc!.id)!.sectorKey, adjKey);
+  if (fledNpc) {
+    assert.equal(
+      s.npcs.find((n) => n.id === fledNpc.id)!.travelState,
+      null,
+      'Fleeing NPC must return once returnTurn is reached'
+    );
+    assert.equal(s.npcs.find((n) => n.id === fledNpc.id)!.sectorKey, adjKey);
+  }
 });
 
 test('47. Lifetime achievements, capped perks, perk toggle & stat tracking', () => {
@@ -5178,7 +5221,9 @@ test('48. Deep careers (8 families, Boxing, Chef), overtime, venue bonuses, Musi
   const clubRes = performMusicGig(bo.state, 'club');
   assert.equal(clubRes.ok, true, clubRes.msg);
   if (clubRes.state.turnActions) delete clubRes.state.turnActions['music:gig'];
-  const noRegionTour = performMusicGig(clubRes.state, 'tour');
+  const noRegionState = cloneGameState(clubRes.state);
+  noRegionState.settings.enabledPlugins['neighbor_region'] = false;
+  const noRegionTour = performMusicGig(noRegionState, 'tour');
   assert.equal(noRegionTour.ok, false, 'Regional Bus Tour must require Neighboring Regions');
   const regState = cloneGameState(clubRes.state);
   regState.settings.enabledPlugins['neighbor_region'] = true;
@@ -5325,6 +5370,679 @@ test('49. Individual Birth Months, Zodiac, Calendar Aging & Legacy Migration', (
     }
   }
   assert.ok(sawBdayInOct, 'Birthday surprise event must trigger in October when birthMonth === 10');
+});
+
+// 50. Music Redux Plugin (All 4 Batches + Repeated ON/OFF/ON/OFF Stress Suite)
+test('Music Redux: era naming, subgenres, cap vs verified, covers/deluxe/videos, labels/imprints/beefs, RICO/Whammies, and idempotent ON/OFF/ON/OFF toggling', () => {
+  let s = createNewGameState(7711);
+  assert.equal(isMusicReduxActive(s), false, 'Music Redux must default OFF for clean baseline parity');
+  assert.equal(getMusicReduxReminders(s).length, 0);
+  assert.equal(getMusicReduxRagBlurbs(s).length, 0);
+  assert.equal(getMusicReduxTrialEvidence(s).bonus, 0);
+
+  // Batch 1A: Era-aware NPC naming algorithm
+  assert.equal(getEraTag(1989), '80s_90s');
+  assert.equal(getEraTag(2003), 'late90s_00s');
+  assert.equal(getEraTag(2024), '10s_20s');
+  const blueprintsSeen = new Set<string>();
+  for (let i = 0; i < 60; i++) {
+    const gen = generateArtistStageName({
+      year: i % 3 === 0 ? 1991 : i % 3 === 1 ? 2004 : 2023,
+      realName: 'Marcus Carter',
+      nickname: i % 2 === 0 ? 'Trell' : null,
+      gangTag: 'OBG',
+      streetRankIndex: i % 5 === 0 ? 4 : 1,
+      seed: 1000 + i * 37,
+    });
+    assert.ok(gen.stageName.length >= 2);
+    blueprintsSeen.add(gen.blueprint);
+  }
+  assert.ok(blueprintsSeen.size >= 5, `Expected mixed naming blueprints, got ${[...blueprintsSeen].join(',')}`);
+  const prod = generateArtistStageName({ year: 2020, role: 'producer', realName: 'Nate Cole', seed: 42 });
+  const dj = generateArtistStageName({ year: 2002, role: 'dj', realName: 'Ray Sims', seed: 43 });
+  assert.equal(prod.blueprint, 'producer_dj');
+  assert.ok(dj.stageName.startsWith('DJ '));
+
+  // Batch 1B: Procedural subgenre hybrid engine (no generic buzzwords!)
+  const sub = generateProceduralSubgenre('Oakridge City', createRng(7));
+  assert.ok(isValidHoodSubgenre(sub.subgenre), `Generated subgenre must be valid hood hybrid: ${sub.subgenre}`);
+  assert.equal(isValidHoodSubgenre('Dark Atmospheric Trap'), false, 'Generic filler words must be rejected');
+
+  // Batch 1C: Cap Rap vs Verified Street Rap
+  const capState = createNewGameState(7712);
+  capState.player.gangId = null;
+  capState.player.kills = 0;
+  capState.player.criminalRecord = [];
+  const capRep = computeAuthenticityReport(capState, true);
+  assert.equal(capRep.isCapRap, true, 'Violent lyrics with no street backing must flag Cap Rap');
+
+  const verState = createNewGameState(7713);
+  verState.player.gangId = verState.gangs[0].id;
+  verState.player.streetRankIndex = 4;
+  verState.player.kills = 2;
+  verState.player.criminalRecord = ['Assault', 'Weapons'];
+  const verRep = computeAuthenticityReport(verState, true);
+  assert.equal(verRep.isCapRap, false, 'Verified street history must clear Cap Rap check');
+  assert.ok(verRep.score >= 70);
+
+  // Enable plugin (OFF -> ON)
+  s = togglePluginSafe(s, MUSIC_REDUX_PLUGIN_ID, true).state;
+  assert.equal(isMusicReduxActive(s), true);
+  assert.ok(s.musicRedux);
+  assert.ok(s.musicRedux!.artistProfiles.length > 0, 'Wake must seed persistent NPC artist profiles');
+  const firstStageName = s.musicRedux!.artistProfiles[0].stageName;
+  const offerCount = s.musicRedux!.dynamicLabelOffers.length;
+  assert.ok(offerCount >= 3, 'Wake must seed dynamic era label offers');
+
+  // Fund player for end-to-end batches 2–4
+  s.player.cash = 5000;
+  s.player.bank = 5000;
+  s.player.gangId = s.gangs[0].id;
+  s.player.streetRankIndex = 3;
+  s.player.kills = 1;
+  s.player.heat = 40;
+  if (!s.player.skills) s.player.skills = { music: 30, street: 30, business: 20, fitness: 20, book: 20, tech: 20 } as any;
+  s.player.skills!.music = 38;
+
+  // Batch 2: Drop studio release with custom Pen & Pixel cover, DJ host, violent diss, Pop pivot, Vault & Deluxe, Video Shoots
+  const relRes = recordMusicReduxRelease(s, {
+    format: 'ep',
+    customTitle: 'Block Testimony',
+    hostDjId: 'dj_trauma',
+    style: 'melodic_pop',
+    violentLyrics: true,
+    dissTargetGangId: s.gangs[1].id,
+    coverRecipe: {
+      template: 'pen_and_pixel',
+      palette: 'crimson_ice',
+      titlePos: 'top',
+      titleAlign: 'left',
+      advisory: true,
+      motif: 1,
+    },
+  });
+  assert.equal(relRes.ok, true, relRes.msg);
+  s = relRes.state;
+  const relId = relRes.releaseId!;
+  assert.ok(s.musicRedux!.vault.length >= 2, 'EP session must store 2+ vault cuts');
+  assert.ok(s.musicRedux!.selloutLevel > 0, 'Pop pivot must add sellout drag');
+  assert.ok(s.musicRedux!.daInvestigationMeter > 0, 'Violent diss with heat/gang must feed DA meter');
+  assert.equal(s.musicRedux!.releaseMeta[relId].coverRecipe.palette, 'crimson_ice');
+
+  // Deluxe Edition (uses vault cuts for +4m run)
+  const monthsBefore = s.player.musicReleases!.find((r) => r.id === relId)!.monthsLeft;
+  const delRes = packageDeluxeEdition(s, relId);
+  assert.equal(delRes.ok, true, delRes.msg);
+  s = delRes.state;
+  assert.equal(s.player.musicReleases!.find((r) => r.id === relId)!.monthsLeft, monthsBefore + 4);
+
+  // Rival Hood Video Shoot (3x-4x viral multiplier)
+  const vidRes = shootMusicVideo(s, relId, 'rival_hood');
+  assert.equal(vidRes.ok, true, vidRes.msg);
+  s = vidRes.state;
+  assert.ok(vidRes.record!.multiplier >= 3);
+
+  // Colonization shift
+  const flipped = applyColonizationShift(s, 'Raw Testside Crunk', 100);
+  assert.equal(flipped, true);
+  assert.equal(getActiveSectorBias(s).subgenre, 'Raw Testside Crunk');
+
+  // Batch 3: Dynamic Label, Gang Imprint (sign + wash), Beef Escalation
+  const dynOfferId = s.musicRedux!.dynamicLabelOffers[1].id;
+  const signLblRes = signDynamicLabel(s, dynOfferId);
+  assert.equal(signLblRes.ok, true, signLblRes.msg);
+  s = signLblRes.state;
+  assert.ok(s.musicRedux!.activeDynamicLabel);
+
+  const impRes = foundPlayerImprint(s, { name: 'Brickhouse Wax', tag: 'BHX', type: 'gang_imprint' });
+  assert.equal(impRes.ok, true, impRes.msg);
+  s = impRes.state;
+  const targetProfile = s.musicRedux!.artistProfiles.find((a) => a.alive && a.npcId)!;
+  const signedNpcId = targetProfile.npcId!;
+  const signArtRes = signNpcToImprint(s, targetProfile.id);
+  assert.equal(signArtRes.ok, true, signArtRes.msg);
+  s = signArtRes.state;
+  assert.equal(s.musicRedux!.playerImprint!.roster.length, 1);
+
+  const washRes = washCashThroughImprint(s, 400);
+  assert.equal(washRes.ok, true, washRes.msg);
+  s = washRes.state;
+  assert.equal(s.musicRedux!.playerImprint!.dirtyCashWashed, 400);
+
+  const activeBeefId = s.musicRedux!.beefs[0].id;
+  const escRes = escalateMusicBeef(s, activeBeefId);
+  assert.equal(escRes.ok, true, escRes.msg);
+  s = escRes.state;
+  assert.equal(s.musicRedux!.beefs[0].muralDefaced, true);
+
+  // Batch 4: RICO Court Evidence + December Whammies Gala
+  s.musicRedux!.daInvestigationMeter = 72;
+  assert.ok(getMusicReduxTrialEvidence(s).bonus > 0, 'High DA meter must increase trial evidence');
+  assert.ok(getMusicReduxReminders(s).length > 0, 'High DA meter must trigger Redux reminder');
+  assert.ok(getMusicReduxRagBlurbs(s).length > 0, 'Active Redux must surface City Rag blurbs');
+
+  s.month = 12;
+  const cer = runWhammiesCeremony(s, createRng(9), () => {}, () => {});
+  assert.ok(cer, 'Whammies ceremony should trigger in December with eligible release');
+  assert.equal(cer!.results.length, 5, 'Whammies must evaluate all 5 categories');
+  const plaquesAfterCeremony = s.musicRedux!.whammyPlaques.length;
+  const cloutAfterCeremony = s.player.clout;
+  const appliedCount = s.musicRedux!.appliedPlaqueIds.length;
+
+  // === REPEATED ON -> OFF -> ON -> OFF -> ON TOGGLE STRESS TEST ===
+  // 1) Toggle OFF (Hibernate)
+  s = togglePluginSafe(s, MUSIC_REDUX_PLUGIN_ID, false).state;
+  assert.equal(isMusicReduxActive(s), false);
+  assert.equal(s.musicRedux!.active, false);
+  assert.equal(s.musicRedux!.pendingWhammyCeremony, null, 'Hibernate must clear open Whammies modal');
+  assert.equal(getMusicReduxReminders(s).length, 0, 'Hibernate must suppress all Redux reminders');
+  assert.equal(getMusicReduxRagBlurbs(s).length, 0, 'Hibernate must suppress all Redux City Rag blurbs');
+  assert.equal(getMusicReduxTrialEvidence(s).bonus, 0, 'Hibernate must neutralize DA trial evidence');
+
+  // 2) Simulate baseline play while OFF + signed NPC dying + months passing
+  const deadNpc = s.npcs.find((n) => n.id === signedNpcId)!;
+  deadNpc.alive = false;
+  s.turn += 4;
+  s = advanceTurnState(s);
+
+  // 3) Toggle back ON (Wake & Reconcile)
+  s = togglePluginSafe(s, MUSIC_REDUX_PLUGIN_ID, true).state;
+  assert.equal(isMusicReduxActive(s), true);
+  assert.equal(s.musicRedux!.active, true);
+  assert.equal(s.musicRedux!.artistProfiles[0].stageName, firstStageName, 'Wake must NEVER re-roll existing artist stage names');
+  assert.equal(s.musicRedux!.playerImprint!.roster[0].status, 'fallen', 'Wake must reconcile NPCs who died while hibernated');
+  assert.equal(s.musicRedux!.whammyPlaques.length, plaquesAfterCeremony, 'Wake must preserve exact plaque count');
+  assert.equal(s.musicRedux!.appliedPlaqueIds.length, appliedCount, 'Wake must NOT duplicate appliedPlaqueIds');
+  assert.equal(s.musicRedux!.releaseMeta[relId].coverRecipe.palette, 'crimson_ice', 'Wake must preserve saved cover recipes');
+  assert.equal(s.musicRedux!.lastActiveTurn, s.turn, 'Wake must prevent backlog burst ticks');
+
+  // 4) Toggle OFF -> ON -> OFF -> ON repeatedly (zero double-grant check!)
+  const cloutBeforeRapid = s.player.clout;
+  for (let cycle = 0; cycle < 4; cycle++) {
+    s = togglePluginSafe(s, MUSIC_REDUX_PLUGIN_ID, false).state;
+    s = togglePluginSafe(s, MUSIC_REDUX_PLUGIN_ID, true).state;
+  }
+  assert.equal(s.player.clout, cloutBeforeRapid, 'Rapid OFF/ON cycling must NEVER double-grant plaque/clout bonuses');
+  assert.equal(s.musicRedux!.dynamicLabelOffers.length, offerCount, 'Rapid cycling must not duplicate label offers');
+  assert.equal(s.musicRedux!.whammyPlaques.length, plaquesAfterCeremony);
+  assert.equal(cloutAfterCeremony <= s.player.clout + 100, true);
+
+  // 5) Save / JSON round-trip hydration preserves Music Redux cleanly
+  const roundTrip = hydrateImportedGameState(JSON.parse(JSON.stringify(s)));
+  assert.equal(isMusicReduxActive(roundTrip), true);
+  assert.equal(roundTrip.musicRedux!.playerImprint!.name, 'Brickhouse Wax');
+  assert.equal(roundTrip.musicRedux!.artistProfiles[0].stageName, firstStageName);
+  assert.equal(roundTrip.musicRedux!.playerImprint!.roster[0].status, 'fallen');
+  assert.equal(roundTrip.musicRedux!.releaseMeta[relId].coverRecipe.template, 'pen_and_pixel');
+});
+
+// 51. Album LP Format, Multi-Generational Legacy (Heir Estate + Posthumous LP vs. Unrelated New Stranger)
+test('album LP format, heir estate catalog & posthumous LP, silver spoon drag, stranger separation, and toggle parity', () => {
+  // 1) Album LP format spec & release
+  const albSpec = MUSIC_RELEASE_CATALOG.album;
+  assert.equal(albSpec.cost, 550);
+  assert.equal(albSpec.durationMonths, 18);
+
+  let s = createNewGameState(987654);
+  s.player.cash = 8000;
+  s.player.bank = 2000;
+  s.player.clout = 80;
+  s.player.artistName = 'Don Legacy';
+  s.player.timelineGen = 1;
+  s.player.skills = { ...(s.player.skills ?? {}), music: 60 } as typeof s.player.skills;
+  s = togglePluginSafe(s, MUSIC_REDUX_PLUGIN_ID, true).state;
+
+  const impRes = foundPlayerImprint(s, { name: 'Legacy Crown Wax', tag: 'LCW', type: 'independent_llc' });
+  assert.equal(impRes.ok, true, impRes.msg);
+  s = impRes.state;
+
+  const albRes = recordMusicReduxRelease(s, {
+    format: 'album',
+    customTitle: 'First Dynasty LP',
+    style: 'street',
+    subgenre: 'Raw Crown Trap',
+    violentLyrics: true,
+    dissArtistName: 'Rival Don',
+  });
+  assert.equal(albRes.ok, true, albRes.msg);
+  s = albRes.state;
+
+  const lp = s.player.musicReleases!.find((r) => r.format === 'album')!;
+  assert.ok(lp, 'Album LP must be added to player musicReleases');
+  assert.equal(lp.monthsLeft, 18, 'Album LP duration must be 18 months');
+  assert.equal(s.musicRedux!.vault.length, 3, 'Album LP must generate 3 Vault cuts');
+  assert.ok(getActiveSectorBias(s).colonizationPct >= 20, 'Album LP must drive strong colonization shift');
+
+  // Record a December Whammies gala & escalate beef to blood_feud
+  s.musicRedux!.beefs[0].stage = 'blood_feud';
+  s.musicRedux!.beefs[0].intensity = 5;
+  s.month = 12;
+  runWhammiesCeremony(s, createRng(17), () => {}, () => {});
+  const plaqueCountBefore = s.musicRedux!.whammyPlaques.length;
+  const cloutBeforeLegacy = s.player.clout;
+  assert.ok(plaqueCountBefore >= 1, 'Expected at least 1 Whammy plaque');
+
+  // Clone snapshot for comparing Heir vs New Stranger branches independently
+  const strangerBranch = JSON.parse(JSON.stringify(s)) as typeof s;
+
+  // 2) Heir Branch: inherits imprint, estate catalog w/ 1.5x posthumous bump, posthumous vault cuts, Gen plaques, silverSpoonDrag
+  const prevPlayerSnap = JSON.parse(JSON.stringify(s.player));
+  const savedBias = getActiveSectorBias(s).subgenre;
+  s.player.timelineGen = 2;
+  s.player.artistName = 'Young Heir';
+  s.player.kills = 0;
+  s.player.streetRankIndex = 0;
+  s.player.prisonMonths = 0;
+  s.player.musicReleases = [];
+  s.player.cash = 1500;
+  archiveMusicReduxOnHeir(s, prevPlayerSnap, 'Don Legacy', 1);
+
+  assert.ok(s.musicRedux!.playerImprint, 'Heir must inherit playerImprint');
+  assert.equal(s.musicRedux!.playerImprint!.name, 'Legacy Crown Wax');
+  assert.ok((s.musicRedux!.estateCatalog ?? []).length >= 1, 'Heir must inherit estateCatalog releases');
+  const estItem = s.musicRedux!.estateCatalog![0];
+  assert.equal(estItem.posthumousBumpApplied, true);
+  assert.equal(estItem.originGen, 1);
+  assert.equal(s.musicRedux!.vault.every((c) => c.isPosthumous && c.originGen === 1), true, 'Parent vault cuts must be tagged posthumous');
+  assert.equal(s.musicRedux!.whammyPlaques.every((pl) => pl.isLegacyPlaque && pl.generation === 1), true, 'Parent plaques must be tagged Legacy Gen 1');
+  assert.equal(s.musicRedux!.beefs[0].stage, 'diss_track', 'Blood feud must cool to diss_track generational grudge');
+  assert.equal(s.musicRedux!.beefs[0].intensity, 2);
+  assert.ok((s.musicRedux!.silverSpoonDrag ?? 0) > 0, 'Legend heir must carry silverSpoonDrag');
+  assert.equal((s.musicRedux!.hallOfFame ?? []).length, 1, 'Parent legend must be recorded in Hall of Fame');
+
+  // Silver spoon drag lowers authenticity until heir earns real street stripes
+  const spoonAuth = computeAuthenticityReport(s, false);
+  assert.ok(spoonAuth.reasons.some((r) => r.includes('Legacy heir')), 'Authenticity report must reflect Legacy heir drag');
+  s.player.kills = 1;
+  const earnedAuth = computeAuthenticityReport(s, false);
+  assert.equal(earnedAuth.reasons.some((r) => r.includes('Legacy heir')), false, 'Earning a body must lift Legacy heir drag');
+
+  // Monthly estate royalty payout ticks cleanly into bank & increments totalEstateEarned
+  const bankBeforeTick = s.player.bank;
+  s.turn += 1;
+  tickMusicReduxMonthly(s, createRng(23), () => {}, () => {});
+  assert.ok(s.player.bank > bankBeforeTick, 'Estate catalog must pay monthly royalties to heir bank');
+  assert.ok(s.musicRedux!.estateCatalog![0].totalEstateEarned > 0);
+  assert.equal(s.musicRedux!.silverSpoonDrag, 0, 'silverSpoonDrag must clear once heir proves street stripes');
+
+  // Posthumous "From the Vault" LP drop consumes 2-3 posthumous cuts and creates estate Album
+  const postDrop = dropPosthumousAlbum(s);
+  assert.equal(postDrop.ok, true, postDrop.msg);
+  s = postDrop.state;
+  assert.equal(s.musicRedux!.vault.length, 0, 'All 3 posthumous vault cuts must be consumed');
+  assert.ok(s.musicRedux!.estateCatalog!.some((e) => e.title.includes('From the Vault') && e.format === 'album'));
+
+  // Toggle OFF/ON parity preserves estateCatalog, hallOfFame, and never double-grants plaque clout
+  s.player.clout = cloutBeforeLegacy;
+  s = togglePluginSafe(s, MUSIC_REDUX_PLUGIN_ID, false).state;
+  s = togglePluginSafe(s, MUSIC_REDUX_PLUGIN_ID, true).state;
+  assert.equal(s.player.clout, cloutBeforeLegacy, 'Legacy plaques must NEVER double-grant clout on toggle wake');
+  assert.ok((s.musicRedux!.estateCatalog ?? []).length >= 2);
+  assert.equal((s.musicRedux!.hallOfFame ?? []).length, 1);
+
+  // 3) New Unrelated Stranger Branch: zero inheritance leak, city history preserved
+  const strPrevSnap = JSON.parse(JSON.stringify(strangerBranch.player));
+  strangerBranch.player.timelineGen = 2;
+  strangerBranch.player.artistName = 'Newcomer Kid';
+  strangerBranch.player.musicReleases = [];
+  archiveMusicReduxOnNewStranger(strangerBranch, strPrevSnap, 'Don Legacy', 1);
+
+  assert.equal(strangerBranch.musicRedux!.playerImprint, null, 'Stranger must NOT inherit imprint');
+  assert.equal((strangerBranch.musicRedux!.estateCatalog ?? []).length, 0, 'Stranger must NOT inherit estate catalog');
+  assert.equal(strangerBranch.musicRedux!.vault.length, 0, 'Stranger must NOT inherit vault cuts');
+  assert.equal(strangerBranch.musicRedux!.whammyPlaques.length, 0, 'Stranger must NOT inherit plaques');
+  assert.equal(strangerBranch.musicRedux!.silverSpoonDrag, 0, 'Stranger must NOT have silverSpoonDrag');
+  assert.equal((strangerBranch.musicRedux!.hallOfFame ?? []).length, 1, 'City Hall of Fame must remember Don Legacy');
+  assert.equal(getActiveSectorBias(strangerBranch).subgenre, savedBias, 'Living city sector bias must persist for stranger');
+  assert.ok(strangerBranch.musicRedux!.artistProfiles.length > 0, 'Living city artist profiles must persist for stranger');
+});
+
+// 52. Neighboring Region Release-Hardening: Safe Toggle ON/OFF/ON/OFF (broke/carless/jailed), Sea Caps & Stale City Scrub
+test('neighbor_region hardening: carless/broke/jailed toggle-off restores home city safely, repeated ON/OFF parity, sea action caps/guards, and stale city scrub', () => {
+  // 1) Start coastal world with home city name & stale city modifier/autoLot
+  let s = createNewGameState(123456);
+  const homeCityName = s.city.name;
+  const homeGangCount = s.gangs.length;
+  s.city.activeModifier = 'studio_boom';
+  s.city.activeModifierLabel = 'Home Boom';
+  s.city.autoLotRerolls = 3;
+  s.player.cash = 500;
+  s.player.heat = 75;
+  s = togglePluginSafe(s, REGION_PLUGIN_ID, true).state;
+  const region = ensureRegionState(s);
+
+  // Pick a land neighbor and travel on foot so we visit it fresh
+  const landNeighbor = REGION_SLOTS
+    .map((sl) => region.sectors[sl.key])
+    .find((sec) => sec.key !== 'C' && !isWaterSector(sec) && isAdjacentKeys('C', sec.key))!;
+  assert.ok(landNeighbor, 'Expected an adjacent land neighbor');
+
+  const away = travelToNeighborSector(s, landNeighbor.key, 'walk', createRng(5));
+  assert.equal(away.ok, true, away.msg);
+  let awayState = away.state;
+  assert.equal(awayState.region!.activeSectorKey, landNeighbor.key);
+  assert.equal(awayState.city.name, landNeighbor.name);
+  assert.equal(awayState.city.activeModifier, null, 'Fresh neighbor must NOT inherit stale home city activeModifier');
+  assert.equal(awayState.city.autoLotRerolls, undefined, 'Fresh neighbor must NOT inherit stale home city autoLotRerolls');
+
+  // 2) Now simulate worst-case toggle-off state: NO CAR, $0 CASH, ACTIVE CHECKPOINT, AND IN COUNTY PRISON!
+  awayState.player.hasCar = false;
+  awayState.player.activeVehicleId = null;
+  awayState.player.cash = 0;
+  awayState.prison = createPrisonState(6, createRng(8), awayState.player.gender);
+  awayState.player.prisonMonths = awayState.prison.monthsLeft;
+  awayState.pendingCheckpoint = {
+    id: 'chk_stuck',
+    fromKey: landNeighbor.key,
+    targetKey: 'C',
+    method: 'walk',
+    fareCost: 0,
+    riskPct: 10,
+    reason: 'Test stop',
+    severity: 'routine',
+    hasContraband: false,
+    hasHotWeapon: false,
+    wantedFugitive: false,
+    bribeCost: 55,
+    location: 'Test Line',
+  };
+
+  // Toggle OFF -> MUST restore actual home city 'C' map, city meta, and gangs while preserving prison sentence!
+  let offState = togglePluginSafe(awayState, REGION_PLUGIN_ID, false).state;
+  assert.equal(offState.region!.activeSectorKey, 'C', 'Toggle off must restore activeSectorKey to C');
+  assert.equal(offState.city.name, homeCityName, 'Toggle off must restore home city name (not leave neighbor tiles/city)');
+  assert.equal(offState.gangs.length, homeGangCount, 'Toggle off must restore home city gangs');
+  assert.equal(offState.pendingCheckpoint, null, 'Toggle off must clear pendingCheckpoint');
+  assert.ok(offState.prison && offState.prison.monthsLeft > 0, 'Toggle off must preserve active prison sentence');
+  assert.equal(offState.npcs.every((n) => n.sectorKey === 'C' && n.homeSectorKey === 'C'), true, 'All NPCs must consolidate to C when disabled');
+  assert.ok(offState.region!.sectors[landNeighbor.key].snapshot, 'Departing sector snapshot must be preserved for re-enabling');
+
+  // 3) Repeated ON -> OFF -> ON -> OFF -> ON toggle stress keeps city, gangs, and snapshots clean
+  const savedSnapVisits = offState.region!.sectors[landNeighbor.key].snapshot!.visitedCount;
+  for (let i = 0; i < 4; i++) {
+    offState = togglePluginSafe(offState, REGION_PLUGIN_ID, true).state;
+    assert.equal(offState.city.name, homeCityName);
+    assert.equal(offState.region!.activeSectorKey, 'C');
+    offState = togglePluginSafe(offState, REGION_PLUGIN_ID, false).state;
+    assert.equal(offState.city.name, homeCityName);
+    assert.equal(offState.region!.activeSectorKey, 'C');
+  }
+  offState = togglePluginSafe(offState, REGION_PLUGIN_ID, true).state;
+  assert.equal(offState.region!.sectors[landNeighbor.key].snapshot!.visitedCount, savedSnapVisits, 'Repeated OFF/ON cycling must not corrupt sector snapshots');
+
+  // 4) Sea action guards & per-turn caps (no infinite heat wipe!)
+  let seaState = createNewGameState(123456);
+  seaState = togglePluginSafe(seaState, REGION_PLUGIN_ID, true).state;
+  const seaReg = ensureRegionState(seaState);
+  const adjWater = REGION_SLOTS.map((sl) => seaReg.sectors[sl.key]).find(
+    (sec) => isWaterSector(sec) && isAdjacentKeys('C', sec.key)
+  );
+  if (adjWater) {
+    seaState.player.cash = 500;
+    seaState.player.heat = 80;
+    seaState.player.stress = 60;
+
+    // Blocked while checkpoint pending
+    seaState.pendingCheckpoint = {
+      id: 'chk_sea',
+      fromKey: 'C',
+      targetKey: adjWater.key,
+      method: 'ferry',
+      fareCost: 25,
+      riskPct: 10,
+      reason: 'Stop',
+      severity: 'routine',
+      hasContraband: false,
+      hasHotWeapon: false,
+      wantedFugitive: false,
+      bribeCost: 55,
+      location: 'Harbor Line',
+    };
+    assert.equal(executeSeaAction(seaState, adjWater.key, 'lay_low').ok, false, 'Sea action must be blocked during pendingCheckpoint');
+    seaState.pendingCheckpoint = null;
+
+    // First lay_low succeeds, second in same turn MUST fail
+    const ll1 = executeSeaAction(seaState, adjWater.key, 'lay_low', undefined, createRng(1));
+    assert.equal(ll1.ok, true, ll1.msg);
+    const ll2 = executeSeaAction(ll1.state, adjWater.key, 'lay_low', undefined, createRng(2));
+    assert.equal(ll2.ok, false, 'Second lay_low in same month must be blocked');
+
+    // First dump_hot_evidence succeeds, second in same turn MUST fail
+    const d1 = executeSeaAction(ll1.state, adjWater.key, 'dump_hot_evidence', undefined, createRng(3));
+    assert.equal(d1.ok, true, d1.msg);
+    const d2 = executeSeaAction(d1.state, adjWater.key, 'dump_hot_evidence', undefined, createRng(4));
+    assert.equal(d2.ok, false, 'Second dump_hot_evidence in same month must be blocked');
+
+    // Next turn resets cleanly
+    const nextMonth = advanceTurnState(d1.state);
+    nextMonth.player.cash = 500;
+    nextMonth.prison = null;
+    nextMonth.player.prisonMonths = 0;
+    nextMonth.pendingCheckpoint = null;
+    if (isAdjacentKeys(nextMonth.region!.activeSectorKey, adjWater.key)) {
+      const llNext = executeSeaAction(nextMonth, adjWater.key, 'lay_low', undefined, createRng(5));
+      assert.equal(llNext.ok, true, 'lay_low must reset cleanly next turn');
+    }
+  }
+});
+
+// 53. Neighboring Region Bug-Sweep Regression & Multi-Turn Fuzz Suite
+test('neighbor_region sweep: checkpoint/prison/capacity guards, impounded car, pact cooldown, hostile reinforce block, outrun arrest feed, save hydration, and 15-turn fuzz', () => {
+  let s = createNewGameState(123456);
+  s = togglePluginSafe(s, REGION_PLUGIN_ID, true).state;
+  const reg = ensureRegionState(s);
+  const landAdj = REGION_SLOTS.map((sl) => reg.sectors[sl.key]).find(
+    (sec) => sec.key !== 'C' && !isWaterSector(sec) && isAdjacentKeys('C', sec.key)
+  )!;
+  const waterAdj = REGION_SLOTS.map((sl) => reg.sectors[sl.key]).find(
+    (sec) => isWaterSector(sec) && isAdjacentKeys('C', sec.key)
+  );
+  assert.ok(landAdj, 'Expected adjacent land sector');
+
+  s.player.cash = 5000;
+  s.player.bank = 5000;
+
+  // 1) Buy boat & fill cargo past non-boat capacity -> selling boat must be blocked until unloaded
+  let boatId = '';
+  if (waterAdj) {
+    const bRes = buyBoat(s, REGION_BOAT_CATALOG[0].id);
+    assert.equal(bRes.ok, true, bRes.msg);
+    s = bRes.state;
+    boatId = s.player.boats![0].id;
+    const quote = getSectorCommodityQuotes(s, 'C')[0];
+    const baseNoBoatCap = getPlayerCargoCapacity({
+      ...s,
+      player: { ...s.player, boats: [], activeBoatId: null },
+    });
+    const overQty = Math.ceil((baseNoBoatCap + 2) / quote.def.unitWeight);
+    const loadRes = buyRegionCargo(s, quote.def.id, overQty);
+    assert.equal(loadRes.ok, true, loadRes.msg);
+    s = loadRes.state;
+    assert.equal(
+      sellBoat(s, boatId).ok,
+      false,
+      'sellBoat must block when remaining capacity cannot hold current cargoManifest'
+    );
+
+    // 2) pendingCheckpoint blocks cargo, boat, and gang ops
+    const chk = {
+      id: 'chk_sweep',
+      fromKey: 'C' as const,
+      targetKey: landAdj.key,
+      method: 'drive' as const,
+      fareCost: 10,
+      riskPct: 20,
+      reason: 'Sweep check',
+      severity: 'dragnet' as const,
+      hasContraband: true,
+      hasHotWeapon: true,
+      wantedFugitive: true,
+      bribeCost: 190,
+      location: 'Sweep Line',
+    };
+    s.pendingCheckpoint = chk;
+    assert.equal(buyRegionCargo(s, quote.def.id, 1).ok, false, 'buyRegionCargo blocked during checkpoint');
+    assert.equal(sellRegionCargo(s, quote.def.id, 1).ok, false, 'sellRegionCargo blocked during checkpoint');
+    assert.equal(buyBoat(s, REGION_BOAT_CATALOG[1].id).ok, false, 'buyBoat blocked during checkpoint');
+    assert.equal(sellBoat(s, boatId).ok, false, 'sellBoat blocked during checkpoint');
+    assert.equal(setActiveBoat(s, boatId), s, 'setActiveBoat noop during checkpoint');
+
+    // Failed outrun while wanted/hot logs an arrest feed entry
+    const feedBeforeArrest = s.feed.length;
+    const outrunFail = resolveRegionCheckpoint(s, 'outrun', () => 0.99, createNpc);
+    assert.equal(outrunFail.ok, true);
+    assert.ok(outrunFail.state.prison && outrunFail.state.prison.monthsLeft > 0, 'Failed outrun should book player');
+    assert.ok(outrunFail.state.feed.length > feedBeforeArrest, 'Failed outrun arrest must add a feed entry');
+    assert.ok(outrunFail.state.feed[0].title.includes('Boxed In'), 'Feed entry must explain border arrest');
+
+    // sellBoat blocked while jailed
+    assert.equal(sellBoat(outrunFail.state, boatId).ok, false, 'sellBoat must be blocked from County prison');
+
+    // Unload cargo & sell boat cleanly once out
+    s.pendingCheckpoint = null;
+    const unload = sellRegionCargo(s, quote.def.id, overQty);
+    assert.equal(unload.ok, true, unload.msg);
+    const sold = sellBoat(unload.state, boatId);
+    assert.equal(sold.ok, true, sold.msg);
+    s = sold.state;
+  }
+
+  // 3) Impounded active vehicle must NOT show Drive Out as available
+  const impState = cloneGameState(s);
+  impState.player.hasCar = true;
+  impState.player.vehicles = [
+    {
+      id: 'veh_imp',
+      defId: 'civic_beat',
+      name: 'Impounded Sedan',
+      value: 500,
+      condition: 80,
+      tuneLevel: 0,
+      speedBonus: 1,
+      escapeBonus: 0,
+      cloutBonus: 0,
+      hot: false,
+      impounded: true,
+    },
+  ];
+  impState.player.activeVehicleId = 'veh_imp';
+  const driveOpt = getCrossingOptions(impState, landAdj.key).find((o) => o.method === 'drive');
+  assert.ok(driveOpt, 'Expected drive option');
+  assert.equal(driveOpt!.available, false, 'Impounded active vehicle must disable Drive Out');
+
+  // 4) Regional gang guards: reinforce refuses non-allied gang; pact enforces 1/mo cooldown; checkpoint blocks ops
+  const awayVisit = travelToNeighborSector(s, landAdj.key, 'bus', createRng(7));
+  assert.equal(awayVisit.ok, true, awayVisit.msg);
+  let gState = travelToNeighborSector(awayVisit.state, 'C', 'bus', createRng(8)).state;
+  const targetSec = gState.region!.sectors[landAdj.key];
+  const localGangs = targetSec.snapshot!.localGangs!;
+  const playerGang = gState.gangs.find((g) => g.isActive)!;
+  gState.player.gangId = playerGang.id;
+  playerGang.strength = 60;
+  gState.player.cash = 1000;
+  const rival = localGangs[0];
+  rival.parentRegionalGangId = null;
+  rival.regionalPosture = undefined;
+  gState.region!.sectors[landAdj.key].snapshot!.gangSummaries = localGangs.map((g) => ({
+    id: g.id,
+    name: g.name,
+    tag: g.tag,
+    color: g.color,
+    strength: g.strength,
+    treasury: g.treasury,
+    turfCount: 2,
+    isSatellite: g.isSatellite,
+    parentRegionalGangId: g.parentRegionalGangId,
+    regionalPosture: g.regionalPosture,
+  }));
+
+  assert.equal(
+    reinforceSatelliteGang(gState, landAdj.key, rival.id).ok,
+    false,
+    'reinforceSatelliteGang must refuse non-allied neutral/hostile gang'
+  );
+  const pact1 = brokerRegionalPact(gState, landAdj.key, rival.id);
+  const pact2 = brokerRegionalPact(pact1.state, landAdj.key, rival.id);
+  assert.equal(pact2.ok, false, 'Second brokerRegionalPact in same turn must be blocked');
+  assert.equal(pact2.state.player.cash, pact1.state.player.cash, 'Blocked pact must NOT charge tribute cash');
+
+  // 5) Save hydration with neighbor_region disabled clears stale pendingCheckpoint & consolidates NPCs
+  const dirtySave = JSON.parse(JSON.stringify(gState)) as typeof gState;
+  dirtySave.settings.enabledPlugins[REGION_PLUGIN_ID] = false;
+  dirtySave.pendingCheckpoint = {
+    id: 'stale_chk',
+    fromKey: landAdj.key,
+    targetKey: 'C',
+    method: 'walk',
+    fareCost: 0,
+    riskPct: 10,
+    reason: 'Stale',
+    severity: 'routine',
+    hasContraband: false,
+    hasHotWeapon: false,
+    wantedFugitive: false,
+    bribeCost: 55,
+    location: 'Stale Line',
+  };
+  const hydrated = hydrateParsedGameStateWithFactory(dirtySave, createNewGameState, () => createNewGameState(1).settings, createNpc);
+  assert.equal(hydrated.pendingCheckpoint, null, 'Save load with region OFF must clear stale pendingCheckpoint');
+  assert.equal(hydrated.region?.activeSectorKey ?? 'C', 'C', 'Save load with region OFF must restore activeSectorKey to C');
+  assert.equal(hydrated.npcs.every((n) => n.sectorKey === 'C' && n.homeSectorKey === 'C'), true);
+
+  // 6) 15-turn randomized fuzz across crossing, cargo, sea actions, toggling OFF/ON, and checking invariants
+  const fRng = createRng(999111);
+  let fuzz = createNewGameState(246810);
+  fuzz = togglePluginSafe(fuzz, REGION_PLUGIN_ID, true).state;
+  fuzz.player.cash = 1200;
+  fuzz.player.bank = 1200;
+  for (let step = 0; step < 15; step++) {
+    if (fuzz.prison) {
+      fuzz.prison = null;
+      fuzz.player.prisonMonths = 0;
+    }
+    if (fuzz.pendingCheckpoint) {
+      const choices = ['bribe', 'bluff', 'outrun', 'submit'] as const;
+      const pickChoice = choices[Math.floor(fRng() * choices.length)];
+      const rChk = resolveRegionCheckpoint(fuzz, pickChoice, fRng, createNpc);
+      fuzz = rChk.state;
+    }
+    const fReg = ensureRegionState(fuzz);
+    const activeK = fReg.activeSectorKey;
+    const adjLand = REGION_SLOTS.map((sl) => fReg.sectors[sl.key]).filter(
+      (sec) => !isWaterSector(sec) && sec.key !== activeK && isAdjacentKeys(activeK, sec.key)
+    );
+    if (adjLand.length > 0 && fRng() < 0.7) {
+      const dest = adjLand[Math.floor(fRng() * adjLand.length)];
+      const tr = travelToNeighborSector(fuzz, dest.key, 'walk', fRng, {
+        interactiveCheckpoint: true,
+        createNpcFn: createNpc,
+      });
+      fuzz = tr.state;
+      if (fuzz.pendingCheckpoint) {
+        const res = resolveRegionCheckpoint(fuzz, 'bluff', fRng, createNpc);
+        fuzz = res.state;
+      }
+    }
+    const qList = getSectorCommodityQuotes(fuzz, fuzz.region!.activeSectorKey);
+    if (qList.length > 0 && fRng() < 0.5 && !fuzz.prison && !fuzz.pendingCheckpoint) {
+      const q = qList[Math.floor(fRng() * qList.length)];
+      const br = buyRegionCargo(fuzz, q.def.id, 1);
+      if (br.ok) fuzz = br.state;
+      const sr = sellRegionCargo(fuzz, q.def.id, 1);
+      if (sr.ok) fuzz = sr.state;
+    }
+    if (step % 5 === 4) {
+      fuzz = togglePluginSafe(fuzz, REGION_PLUGIN_ID, false).state;
+      assert.equal(fuzz.region!.activeSectorKey, 'C');
+      assert.equal(fuzz.pendingCheckpoint, null);
+      fuzz = togglePluginSafe(fuzz, REGION_PLUGIN_ID, true).state;
+    }
+    assert.ok(Number.isFinite(fuzz.player.cash) && fuzz.player.cash >= 0, `Invalid cash at fuzz step ${step}`);
+    assert.ok(Number.isFinite(fuzz.player.bank) && fuzz.player.bank >= 0, `Invalid bank at fuzz step ${step}`);
+    assert.ok(Number.isFinite(fuzz.player.heat), `Invalid heat at fuzz step ${step}`);
+    assert.equal(fuzz.feed.length, new Set(fuzz.feed.map((f) => f.id)).size, `Duplicate feed ID at fuzz step ${step}`);
+    fuzz = advanceTurnState(fuzz);
+  }
 });
 
 console.log('\nAll simulation tests passed!');

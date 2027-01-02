@@ -214,6 +214,7 @@ import {
   brokerRegionalPact,
   buyBoat,
   buyRegionCargo,
+  ensureRegionState,
   getActiveBoat,
   getActiveSectorKey,
   getNpcSectorKey,
@@ -928,6 +929,9 @@ export function createNewGameState(
   ensureHoodCultureFields(seeded);
   stampInitialFamilyLineage(seeded);
   const hydrated = hydrateGangPolitics(seeded, rng);
+  if (isRegionActive(hydrated)) {
+    ensureRegionState(hydrated);
+  }
   hydrated.monthlyLeads = generateMonthlyLeads(hydrated, rng);
   return hydrated;
 }

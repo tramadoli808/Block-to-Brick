@@ -20,6 +20,8 @@ import { firstNameForGender, generateHeritage, inferGenderFromRole, nameFromHeri
 import { defaultSkills, ensureLifeFields } from './lifeSim';
 import { repairLineageState } from './lineage';
 import { ALL_PLUGINS } from './plugins';
+import { ensureMusicReduxState, isMusicReduxActive, wakeAndReconcileMusicRedux } from './musicRedux';
+import { consolidateRegionOnDisable, ensureRegionState, isRegionActive } from './region';
 import { seedAllGangNpcs } from './worldDrama';
 import { createRng, inferBirthMonthFromAge, normalizeBirthMonth, pick } from './utils';
 import type { CreateNpcFn } from './gangOps';
@@ -407,12 +409,37 @@ export function hydrateParsedGameStateWithFactory(
     monthlyLeads: Array.isArray(parsed.monthlyLeads)
       ? parsed.monthlyLeads.filter((l) => l && typeof l === 'object' && typeof l.id === 'string')
       : [],
+    musicRedux: parsed.musicRedux && typeof parsed.musicRedux === 'object' ? parsed.musicRedux : undefined,
   };
   ensureLifeFields(assembled);
   migrateGameState(assembled);
   const seeded = seedAllGangNpcs(assembled, createNpcFn, 3);
   repairLineageState(seeded);
-  return hydrateGangPolitics(seeded, createRng(seed + 421));
+  const politicsReady = hydrateGangPolitics(seeded, createRng(seed + 421));
+  if (Array.isArray(politicsReady.feed) && politicsReady.feed.length > 0) {
+    const seenIds = new Set<string>();
+    politicsReady.feed = politicsReady.feed.map((entry, idx) => {
+      if (!entry || typeof entry.id !== 'string' || !entry.id || seenIds.has(entry.id)) {
+        const repairedId = `${entry?.id || 'f_legacy'}_d${idx}`;
+        seenIds.add(repairedId);
+        return { ...entry, id: repairedId };
+      }
+      seenIds.add(entry.id);
+      return entry;
+    });
+  }
+  if (isMusicReduxActive(politicsReady)) {
+    wakeAndReconcileMusicRedux(politicsReady);
+  } else if (politicsReady.musicRedux) {
+    ensureMusicReduxState(politicsReady);
+    politicsReady.musicRedux.active = false;
+    politicsReady.musicRedux.pendingWhammyCeremony = null;
+  }
+  if (!isRegionActive(politicsReady)) {
+    return consolidateRegionOnDisable(politicsReady, createNpcFn);
+  }
+  ensureRegionState(politicsReady);
+  return politicsReady;
 }
 
 export function loadSavedGameWithFactory(

@@ -10,6 +10,7 @@ import {
 } from './data';
 import { createInjury, getPerceptionBonus, trainMuscleState } from './bodyAndEncounters';
 import { createWeaponInstance, getCarryWeapon, getKarmaPrice, rollConflictLethality } from './economy';
+import { getMusicReduxTrialEvidence } from './musicRedux';
 import { getFocusBailDiscount, getFocusEvidenceReduction } from './focusSlots';
 import { generateHeritage, nameFromHeritage } from './heritage';
 import { recordDeath } from './legacy';
@@ -191,7 +192,12 @@ export function buildTrialFromCrimes(
           ? 5200 + Math.min(12000, baseMonths * 220)
           : 2400 + Math.min(6000, baseMonths * 180);
   const bailAmount = Math.max(600, Math.round((bailBase + p.heat * 18) * getFocusBailDiscount(state)));
-  const evidence = clamp(Math.round(34 + p.heat * 0.48 + evidenceBonus + (options.sting ? 10 : 0) + karmaEvMod - getFocusEvidenceReduction(state)), 20, 96);
+  const lyricEv = getMusicReduxTrialEvidence(state);
+  const evidence = clamp(
+    Math.round(34 + p.heat * 0.48 + evidenceBonus + lyricEv.bonus + (options.sting ? 10 : 0) + karmaEvMod - getFocusEvidenceReduction(state)),
+    20,
+    98
+  );
 
   return {
     id: `${options.idPrefix ?? 'tr'}_${state.turn}`,

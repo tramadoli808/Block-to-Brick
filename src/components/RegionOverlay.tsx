@@ -21,6 +21,7 @@ import {
   type CheckpointChoice,
 } from '../game/region';
 import { getSaturationLabel, getSectorUnlockInfo } from '../game/presenceAndLeads';
+import { canUseTurnAction } from '../game/utils';
 import type {
   GameState,
   PendingCheckpoint,
@@ -179,6 +180,8 @@ interface RegionCrossingSheetProps {
   onBuyBoat?: (boatDefId: string) => void;
   onSetActiveBoat?: (boatId: string) => void;
   onSellBoat?: (boatId: string) => void;
+  regionTipsSeen?: { borders?: boolean; sea?: boolean; toggleNote?: boolean };
+  onDismissRegionTip?: (tip: 'borders' | 'sea' | 'toggleNote') => void;
 }
 
 export const RegionCrossingSheet: React.FC<RegionCrossingSheetProps> = ({
@@ -192,6 +195,8 @@ export const RegionCrossingSheet: React.FC<RegionCrossingSheetProps> = ({
   onBuyBoat,
   onSetActiveBoat,
   onSellBoat,
+  regionTipsSeen,
+  onDismissRegionTip,
 }) => {
   const [tab, setTab] = useState<'cross' | 'cargo' | 'boats'>('cross');
   const region = state.region;
@@ -204,6 +209,7 @@ export const RegionCrossingSheet: React.FC<RegionCrossingSheetProps> = ({
   const hasWater = regionHasWater(state);
   const connector = findConnector(region, active.key, target.key);
   const isJailed = Boolean(state.prison && state.prison.monthsLeft > 0);
+  const tradeLocked = isJailed || Boolean(state.pendingCheckpoint);
   const options = isWater ? [] : getCrossingOptions(state, targetKey);
   const coastalTargets = isWater ? getCoastalLandSectors(region, true) : [];
   const hasHotWeapon = state.player.weapons.some((w) => w.hot);
@@ -244,6 +250,42 @@ export const RegionCrossingSheet: React.FC<RegionCrossingSheetProps> = ({
           <X className="h-3 w-3" />
         </button>
       </div>
+
+      {!isWater && onDismissRegionTip && !regionTipsSeen?.borders && (
+        <div className="mt-2 flex items-start justify-between gap-2 border border-[#d6a754]/55 bg-[#19150d] px-2.5 py-2 text-[10px]">
+          <div className="min-w-0 space-y-0.5">
+            <div className="font-semibold text-[#e8c784]">Beyond City Limits</div>
+            <p className="text-[#c4c1b8]">
+              Your city sits in a 3×3 ring of towns, cities, and open water. Each sector tracks its own heat, economy, gangs, and housing—warrants still follow you.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onDismissRegionTip('borders')}
+            className="shrink-0 border border-[#d6a754]/70 bg-[#2a2110] px-2 py-0.5 text-[10px] font-semibold text-[#f0d08a] hover:bg-[#382c15] whitespace-nowrap"
+          >
+            Got it
+          </button>
+        </div>
+      )}
+
+      {isWater && hasWater && onDismissRegionTip && !regionTipsSeen?.sea && (
+        <div className="mt-2 flex items-start justify-between gap-2 border border-[#6fa2d4]/55 bg-[#101822] px-2.5 py-2 text-[10px]">
+          <div className="min-w-0 space-y-0.5">
+            <div className="font-semibold text-[#9ecbf0]">Harbor &amp; Sea Runs</div>
+            <p className="text-[#c4c1b8]">
+              Private boats dodge bridge checkpoints and cut smuggling risk. Once per month you can Lay Low offshore (-14 Heat, -16 Stress) or Dump Evidence (-18 Heat).
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onDismissRegionTip('sea')}
+            className="shrink-0 border border-[#6fa2d4]/70 bg-[#172434] px-2 py-0.5 text-[10px] font-semibold text-[#c6e2fa] hover:bg-[#1e2f42] whitespace-nowrap"
+          >
+            Got it
+          </button>
+        </div>
+      )}
 
       {showTradeTabs && !isJailed && (
         <div className="mt-1.5 flex items-center gap-3 border-b border-[#262632] text-[10px]">
@@ -373,13 +415,13 @@ export const RegionCrossingSheet: React.FC<RegionCrossingSheetProps> = ({
             <div className="mt-3 flex flex-col gap-1.5">
               <button
                 type="button"
-                disabled={state.player.cash < layLowCost}
+                disabled={state.player.cash < layLowCost || !canUseTurnAction(state, 'sea:lay_low', 1)}
                 onClick={() => onSeaAction(targetKey, 'lay_low')}
                 className="flex items-center justify-between border border-[#262632] bg-[#0a0a0c] px-2.5 py-2 text-left hover:border-[#6fa2d4] disabled:opacity-40"
               >
                 <div>
                   <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#ecebe4]">
-                    <Anchor className="h-3 w-3 text-[#6fa2d4]" /> Lay Low at Sea
+                    <Anchor className="h-3 w-3 text-[#6fa2d4]" /> {canUseTurnAction(state, 'sea:lay_low', 1) ? 'Lay Low at Sea' : 'Lay Low at Sea (Done)'}
                   </div>
                   <div className="text-[10px] text-[#9896a3]">
                     {activeBoat ? `Anchor ${activeBoat.name} · -14 Heat · -16 Stress` : 'Drift past the breakwater · -14 Heat · -16 Stress'}
@@ -390,13 +432,13 @@ export const RegionCrossingSheet: React.FC<RegionCrossingSheetProps> = ({
 
               <button
                 type="button"
-                disabled={state.player.cash < dumpCost}
+                disabled={state.player.cash < dumpCost || !canUseTurnAction(state, 'sea:dump_evidence', 1)}
                 onClick={() => onSeaAction(targetKey, 'dump_hot_evidence')}
                 className="flex items-center justify-between border border-[#262632] bg-[#0a0a0c] px-2.5 py-2 text-left hover:border-[#b23a3a] disabled:opacity-40"
               >
                 <div>
                   <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#ecebe4]">
-                    <Waves className="h-3 w-3 text-[#d96363]" /> Dump Hot Evidence Offshore
+                    <Waves className="h-3 w-3 text-[#d96363]" /> {canUseTurnAction(state, 'sea:dump_evidence', 1) ? 'Dump Hot Evidence Offshore' : 'Dump Evidence (Done)'}
                   </div>
                   <div className="text-[10px] text-[#9896a3]">
                     {hasHotWeapon ? 'Drops a hot weapon into deep water · -18 Heat' : 'Clears loose trace evidence · -18 Heat'}
@@ -515,7 +557,7 @@ export const RegionCrossingSheet: React.FC<RegionCrossingSheetProps> = ({
                 <div className="flex shrink-0 items-center gap-1">
                   <button
                     type="button"
-                    disabled={!canBuy}
+                    disabled={tradeLocked || !canBuy}
                     onClick={() => onBuyCargo(q.def.id, 1)}
                     className="border border-[#262632] bg-[#14141a] px-2 py-1 text-[10px] text-[#ecebe4] hover:border-[#d6a754] disabled:opacity-35 whitespace-nowrap"
                   >
@@ -524,8 +566,9 @@ export const RegionCrossingSheet: React.FC<RegionCrossingSheetProps> = ({
                   {heldQty > 0 && (
                     <button
                       type="button"
+                      disabled={tradeLocked}
                       onClick={() => onSellCargo(q.def.id, heldQty)}
-                      className="border border-[#365a44] bg-[#132018] px-2 py-1 text-[10px] text-[#8fe0ab] hover:border-[#4fb477] whitespace-nowrap"
+                      className="border border-[#365a44] bg-[#132018] px-2 py-1 text-[10px] text-[#8fe0ab] hover:border-[#4fb477] disabled:opacity-35 whitespace-nowrap"
                     >
                       Sell {heldQty}
                     </button>
@@ -561,8 +604,9 @@ export const RegionCrossingSheet: React.FC<RegionCrossingSheetProps> = ({
                       {!isEquipped && onSetActiveBoat && (
                         <button
                           type="button"
+                          disabled={tradeLocked}
                           onClick={() => onSetActiveBoat(b.id)}
-                          className="border border-[#262632] bg-[#0a0a0c] px-2 py-1 text-[10px] text-[#d8d4c8] hover:border-[#6fa2d4] whitespace-nowrap"
+                          className="border border-[#262632] bg-[#0a0a0c] px-2 py-1 text-[10px] text-[#d8d4c8] hover:border-[#6fa2d4] disabled:opacity-35 whitespace-nowrap"
                         >
                           Use
                         </button>
@@ -570,8 +614,9 @@ export const RegionCrossingSheet: React.FC<RegionCrossingSheetProps> = ({
                       {onSellBoat && (
                         <button
                           type="button"
+                          disabled={tradeLocked}
                           onClick={() => onSellBoat(b.id)}
-                          className="border border-[#472525] bg-[#191012] px-2 py-1 text-[10px] text-[#e09393] hover:border-[#b23a3a] whitespace-nowrap"
+                          className="border border-[#472525] bg-[#191012] px-2 py-1 text-[10px] text-[#e09393] hover:border-[#b23a3a] disabled:opacity-35 whitespace-nowrap"
                         >
                           Sell
                         </button>
@@ -601,7 +646,7 @@ export const RegionCrossingSheet: React.FC<RegionCrossingSheetProps> = ({
                   </div>
                   <button
                     type="button"
-                    disabled={owned || !canAfford}
+                    disabled={tradeLocked || owned || !canAfford}
                     onClick={() => onBuyBoat(def.id)}
                     className="shrink-0 border border-[#262632] bg-[#14141a] px-2.5 py-1 text-[10px] text-[#ecebe4] hover:border-[#6fa2d4] disabled:opacity-40 whitespace-nowrap"
                   >

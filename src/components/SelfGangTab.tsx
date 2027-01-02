@@ -27,6 +27,7 @@ import { ensureTrackedNpcStats } from '../game/npcStats';
 import type { Gang, GangId, GameState, Npc, RegionSectorKey } from '../game/types';
 import { canUseTurnAction } from '../game/utils';
 import { ColorWheelPicker } from './ColorWheelPicker';
+import { MusicImprintPanel } from './MusicImprintPanel';
 import { PixelPortrait } from './PixelPortrait';
 
 function PaletteSwatch({ gang, size = 'md' }: { gang: Gang; size?: 'sm' | 'md' }) {
@@ -59,6 +60,8 @@ interface SelfGangTabProps {
   onBrokerPact?: (sectorKey: RegionSectorKey, gangId: GangId) => void;
   onBorderRaid?: (sectorKey: RegionSectorKey, gangId: GangId) => void;
   onOpenRegionSector?: (sectorKey: RegionSectorKey) => void;
+  onSetState?: React.Dispatch<React.SetStateAction<GameState>>;
+  onToast?: (msg: string) => void;
 }
 
 export const SelfGangTab: React.FC<SelfGangTabProps> = ({
@@ -77,6 +80,8 @@ export const SelfGangTab: React.FC<SelfGangTabProps> = ({
   onBrokerPact,
   onBorderRaid,
   onOpenRegionSector,
+  onSetState,
+  onToast,
 }) => {
   const p = state.player;
   const gang = p.gangId ? state.gangs.find((g) => g.id === p.gangId && g.isActive) ?? null : null;
@@ -1143,6 +1148,9 @@ export const SelfGangTab: React.FC<SelfGangTabProps> = ({
           </section>
         );
       })()}
+      {onSetState && (
+        <MusicImprintPanel state={state} onSetState={onSetState} onToast={onToast} context="crews" />
+      )}
     </div>
   );
 };

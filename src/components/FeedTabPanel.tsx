@@ -220,10 +220,15 @@ export const FeedTabPanel: React.FC<FeedTabPanelProps> = React.memo(({
               {filteredFeed.length === 0 ? (
                 <p className="p-5 text-xs text-[#9896a3]">No matching entries yet. Hit + Next Turn to advance the city.</p>
               ) : (
-                filteredFeed.map((e) => {
-                  const speaker = e.speakerId ? npcById.get(e.speakerId) : undefined;
-                  return (
-                    <article key={e.id} className={compact ? 'p-2.5' : 'p-3.5'}>
+                (() => {
+                  const seenFeedKeys = new Map<string, number>();
+                  return filteredFeed.map((e) => {
+                    const count = seenFeedKeys.get(e.id) ?? 0;
+                    seenFeedKeys.set(e.id, count + 1);
+                    const renderKey = count === 0 ? e.id : `${e.id}_dup${count}`;
+                    const speaker = e.speakerId ? npcById.get(e.speakerId) : undefined;
+                    return (
+                    <article key={renderKey} className={compact ? 'p-2.5' : 'p-3.5'}>
                       <div className="flex items-start gap-3">
                         {speaker && (
                           <PixelPortrait
@@ -267,7 +272,7 @@ export const FeedTabPanel: React.FC<FeedTabPanelProps> = React.memo(({
                           {e.deltas.length > 0 && (
                             <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] font-medium tabular-nums">
                               {e.deltas.map((d, i) => (
-                                <span key={`${e.id}_${i}`} className={deltaClass(d.tone)}>
+                                <span key={`${renderKey}_${i}`} className={deltaClass(d.tone)}>
                                   {d.label}
                                 </span>
                               ))}
@@ -276,8 +281,9 @@ export const FeedTabPanel: React.FC<FeedTabPanelProps> = React.memo(({
                         </div>
                       </div>
                     </article>
-                  );
-                })
+                    );
+                  });
+                })()
               )}
             </div>
           </>
