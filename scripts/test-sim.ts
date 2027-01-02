@@ -77,7 +77,22 @@ import { ASSET_REGISTRY } from '../src/game/assetRegistry';
 import { pickCityBiome } from '../src/game/biomeGen';
 import { generateProceduralCity } from '../src/game/cityGenerator';
 import { BIOME_META, GRID_SIZE, JOBS, MUSIC_RELEASE_CATALOG, WEAPON_CATALOG } from '../src/game/data';
-import { ensureLifeFields } from '../src/game/lifeSim';
+import { checkJobEligibility, ensureLifeFields } from '../src/game/lifeSim';
+import { isValidResidentialHomeTile } from '../src/game/cityGenerator';
+import { meetPersonAtVenue } from '../src/game/bodyAndEncounters';
+import {
+  ensureAddictionState,
+  findAvailableBouncers,
+  getNightlifeFrontMetrics,
+  maybeRollInterventionEvent,
+  performClubPatronAction,
+  recordSubstanceUse,
+  resolveInterventionChoice,
+  startDetoxOrRehab,
+  tickNightlifeFrontsMonthly,
+  tickPlayerAddiction,
+  updateNightlifeFrontSettings,
+} from '../src/game/addictionAndNightlife';
 import {
   applyColonizationShift,
   archiveMusicReduxOnHeir,
@@ -6083,6 +6098,169 @@ test('neighbor_region sweep: checkpoint/prison/capacity guards, impounded car, p
     assert.equal(fuzz.feed.length, new Set(fuzz.feed.map((f) => f.id)).size, `Duplicate feed ID at fuzz step ${step}`);
     fuzz = advanceTurnState(fuzz);
   }
+});
+
+// 14. Expanded Universal Addiction, Family Interventions, Strip Clubs/Nightclubs & Stripper Careers
+test('addiction tracks substances/withdrawal/rehab/interventions, clubs generate with variants/front washing, and stripper jobs enforce eligibility & 21+ NPCs', () => {
+  const s = createNewGameState(202701);
+  s.player.cash = 4000;
+  s.player.bank = 4000;
+  s.player.clout = 40;
+  s.player.fresh = 70;
+  s.player.ageYears = 24;
+
+  // 1) Strip Club & Nightclub map POIs, multi-variant assets, and residential exclusion
+  const stripClubs = s.tiles.filter((t) => t.poiType === 'strip_club' || t.landmark === 'strip_club');
+  const nightclubs = s.tiles.filter((t) => t.poiType === 'nightclub' || t.landmark === 'nightclub');
+  assert.ok(stripClubs.length >= 1, 'Expected at least 1 strip_club POI in generated city');
+  assert.ok(nightclubs.length >= 1, 'Expected at least 1 nightclub POI in generated city');
+  for (const club of [...stripClubs, ...nightclubs]) {
+    assert.equal(isValidResidentialHomeTile(club), false, `Club tile ${club.label} must never be valid residential home`);
+    assert.ok(
+      club.assetKey?.startsWith('poi_strip_club') || club.assetKey?.startsWith('poi_nightclub'),
+      `Expected club assetKey on ${club.label}, got ${club.assetKey}`
+    );
+  }
+  assert.ok(ASSET_REGISTRY['poi_strip_club'] && ASSET_REGISTRY['poi_strip_club_02'], 'Expected strip club multi-variant registry keys');
+  assert.ok(ASSET_REGISTRY['poi_nightclub'] && ASSET_REGISTRY['poi_nightclub_02'], 'Expected nightclub multi-variant registry keys');
+
+  // 2) Stripper jobs (genderPref + age 21+) & adult 21+ club NPC generation
+  const fJob = JOBS.find((j) => j.id === 'female_stripper')!;
+  const mJob = JOBS.find((j) => j.id === 'male_stripper')!;
+  assert.ok(fJob && mJob, 'Expected female_stripper and male_stripper in JOBS');
+
+  const youngWoman = cloneGameState(s);
+  youngWoman.player.gender = 'woman';
+  youngWoman.player.ageYears = 19;
+  assert.equal(checkJobEligibility(youngWoman, fJob).ok, false, 'Must be 21+ for female_stripper');
+
+  const adultWoman = cloneGameState(s);
+  adultWoman.player.gender = 'woman';
+  adultWoman.player.ageYears = 22;
+  adultWoman.player.fresh = 55;
+  assert.equal(checkJobEligibility(adultWoman, fJob).ok, true, '22yo woman with 55+ fresh should qualify for female_stripper');
+  assert.equal(checkJobEligibility(adultWoman, mJob).ok, false, 'Woman should not qualify for male_stripper');
+
+  const adultMan = cloneGameState(s);
+  adultMan.player.gender = 'man';
+  adultMan.player.ageYears = 22;
+  adultMan.player.fresh = 55;
+  assert.equal(checkJobEligibility(adultMan, mJob).ok, true, '22yo man with 55+ fresh should qualify for male_stripper');
+  assert.equal(checkJobEligibility(adultMan, fJob).ok, false, 'Man should not qualify for female_stripper');
+
+  const adultNb = cloneGameState(s);
+  adultNb.player.gender = 'non-binary';
+  adultNb.player.ageYears = 22;
+  adultNb.player.fresh = 55;
+  assert.equal(checkJobEligibility(adultNb, fJob).ok, true, 'Non-binary 22yo allowed for female_stripper');
+  assert.equal(checkJobEligibility(adultNb, mJob).ok, true, 'Non-binary 22yo allowed for male_stripper');
+
+  // Execute nightlife career move as female_stripper
+  adultWoman.player.jobId = fJob.id;
+  adultWoman.player.jobTenureMonths = 2;
+  adultWoman.player.jobPerformance = 55;
+  const stageMove = executeCareerMove(adultWoman, 'stage_set');
+  assert.equal(stageMove.ok, true, stageMove.msg);
+  assert.ok(stageMove.state.player.cash > adultWoman.player.cash, 'Stage performance move should pay tip cash');
+
+  // Meet NPC at club guarantees 21+ age
+  const clubTile = stripClubs[0];
+  const meetState = cloneGameState(s);
+  const metRes = meetPersonAtVenue(meetState, clubTile, createNpc);
+  assert.ok(metRes.npc, 'Should meet NPC at strip club');
+  assert.ok(metRes.npc!.age >= 21, `Club NPC must be 21+, got ${metRes.npc!.age}`);
+
+  // 3) Multi-substance addiction, withdrawal, Church Detox, Private Rehab & Interventions
+  const addState = cloneGameState(s);
+  addState.turn = 20;
+  for (let i = 0; i < 4; i++) {
+    recordSubstanceUse(addState, 'lean', { intensity: 1.3, sourceLabel: 'VIP' });
+  }
+  const ad = ensureAddictionState(addState.player);
+  assert.ok((ad.substances.lean?.dependency ?? 0) >= 45, 'Repeated lean use must build lean dependency');
+  assert.ok(ad.overallDependencyScore >= 40, 'Overall dependency score must reflect peak dependency');
+
+  // Roll family intervention
+  let evt = null;
+  for (let seed = 1; seed < 40 && !evt; seed++) {
+    evt = maybeRollInterventionEvent(addState, createRng(seed));
+  }
+  assert.ok(evt && evt.templateId === 'evt_addiction_intervention', 'High dependency with living family should trigger intervention');
+
+  // Bluff promise -> relapse breaks promise & penalizes bond
+  const bluffState = cloneGameState(addState);
+  const speakerBefore = bluffState.npcs.find((n) => n.id === evt!.speakerNpcId)!;
+  const bondBefore = speakerBefore.bond;
+  const bluffMsg = resolveInterventionChoice(bluffState, evt!, 'bluff', createRng(9), []);
+  assert.ok(bluffMsg);
+  const slip = recordSubstanceUse(bluffState, 'alcohol', { intensity: 1, sourceLabel: 'Club' });
+  assert.equal(slip.brokePromise, true, 'Drinking after promising to quit must trigger brokePromise');
+  const speakerAfter = bluffState.npcs.find((n) => n.id === evt!.speakerNpcId)!;
+  assert.ok(speakerAfter.bond < bondBefore, 'Breaking sobriety promise must drop speaker bond');
+
+  // Advance clean month triggers withdrawal shakes
+  const wState = cloneGameState(addState);
+  wState.player.hp = 90;
+  if (wState.player.addiction?.substances.lean) {
+    wState.player.addiction.substances.lean.daysSinceLastUse = 15;
+  }
+  tickPlayerAddiction(wState, createRng(5), () => {});
+  assert.equal(wState.player.addiction?.substances.lean?.withdrawalActive, true, 'Going dry at high dep must trigger withdrawalActive');
+  assert.ok(wState.player.hp < 90, 'Withdrawal must drain HP');
+
+  // Church Detox & Private Rehab -> Sober Clarity
+  const churchRes = startDetoxOrRehab(wState, 'church');
+  assert.equal(churchRes.ok, true, churchRes.msg);
+  assert.ok(
+    (churchRes.state.player.addiction?.substances.lean?.dependency ?? 100) <
+      (wState.player.addiction?.substances.lean?.dependency ?? 0),
+    'Church detox should reduce dependency'
+  );
+
+  const clinicRes = startDetoxOrRehab(wState, 'clinic');
+  assert.equal(clinicRes.ok, true, clinicRes.msg);
+  assert.equal(clinicRes.state.player.addiction?.rehabMonthsLeft, 2);
+  tickPlayerAddiction(clinicRes.state, createRng(10), () => {});
+  tickPlayerAddiction(clinicRes.state, createRng(11), () => {});
+  assert.equal(clinicRes.state.player.addiction?.rehabMonthsLeft, 0);
+  assert.equal(clinicRes.state.player.addiction?.hasSoberClarityPerk, true, 'Finishing 2m rehab grants Sober Clarity perk');
+
+  // 4) Club patron actions + Nightlife Front ownership & washing
+  let clubState = cloneGameState(s);
+  clubState.player.cash = 3500;
+  clubState.player.bank = 6000;
+  clubState.player.tileCol = clubTile.col;
+  clubState.player.tileRow = clubTile.row;
+  const patron1 = performClubPatronAction(clubState, 'make_it_rain', clubTile.id);
+  assert.equal(patron1.ok, true, patron1.msg);
+  clubState = patron1.state;
+  assert.ok(clubState.player.clout > s.player.clout, 'Make It Rain should increase clout');
+
+  // Buy club tile, open Front, set washRate & assign bouncer, wash cash
+  clubState.player.bank = Math.max(clubState.player.bank, clubTile.price + 5000);
+  const buyClub = buyPropertyAction(clubState, clubTile);
+  clubState = buyClub;
+  const ownedClubProp = clubState.properties.find((pr) => pr.tileId === clubTile.id);
+  assert.ok(ownedClubProp, 'Should own club property');
+  assert.equal(ownedClubProp!.frontType, 'strip_club');
+  clubState = togglePropertyFront(clubState, clubTile.id).state;
+  const bouncerList = findAvailableBouncers(clubState);
+  const updRes = updateNightlifeFrontSettings(clubState, clubTile.id, {
+    washRatePct: 80,
+    bouncerNpcId: bouncerList[0]?.id ?? null,
+  });
+  assert.equal(updRes.ok, true, updRes.msg);
+  clubState = updRes.state;
+  const nlProp = clubState.properties.find((pr) => pr.tileId === clubTile.id)!;
+  const nlMetrics = getNightlifeFrontMetrics(clubState, nlProp, clubTile);
+  assert.ok(nlMetrics.washCap > 750, `Expected high nightlife washCap at 80%, got ${nlMetrics.washCap}`);
+  clubState.player.cash = 1200;
+  const washRes = washAtFrontProperty(clubState, clubTile.id);
+  assert.equal(washRes.ok, true, washRes.msg);
+  clubState = washRes.state;
+  assert.ok(clubState.player.bank > updRes.state.player.bank, 'Club front wash should move street cash into bank');
+  assert.ok((clubState.properties.find((pr) => pr.tileId === clubTile.id)?.viceAuditRisk ?? 0) > 0, 'Washing should raise viceAuditRisk');
+  tickNightlifeFrontsMonthly(clubState, createRng(123), () => {});
 });
 
 console.log('\nAll simulation tests passed!');

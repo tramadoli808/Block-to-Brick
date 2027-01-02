@@ -29,6 +29,7 @@ import {
   stripPrisonShanks,
 } from './prisonAndCourt';
 import { maybeRollSpiralEvent } from './hoodCulture';
+import { maybeRollInterventionEvent } from './addictionAndNightlife';
 import type { CreateNpcFn } from './gangOps';
 import type {
   FeedEntry,
@@ -888,6 +889,10 @@ export function rollAutoProgressionEvent(state: GameState, rng: () => number): P
     const spiralEvt = spiralsOn ? maybeRollSpiralEvent(state, rng) : null;
     if (spiralEvt) {
       push(2.7, spiralEvt, 3);
+    }
+    const intervEvt = maybeRollInterventionEvent(state, rng);
+    if (intervEvt) {
+      push(3.4, intervEvt, 4);
     }
 
     // 1. Family member pops up with a favor / bill / celebration

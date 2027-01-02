@@ -376,6 +376,31 @@ const QUESTION_BANK: Record<InterviewFamily, InterviewQuestion[]> = {
       ],
     },
   ],
+  nightlife: [
+    {
+      id: 'nl_crowd',
+      prompt: 'A high-spending VIP booth gets loud and starts crossing house boundaries. How do you play it?',
+      options: [
+        {
+          id: 'a',
+          label: 'Keep poise, enforce house rules firmly, and signal the bouncer cleanly.',
+          baseScore: 2,
+          feedbackPass: 'Manager nodded—knows how to protect the bag and stay safe.',
+        },
+        { id: 'b', label: 'Swing a champagne bottle at their table.', baseScore: -2, feedbackPass: 'Way too much heat for the door.' },
+        { id: 'c', label: 'Ignore it completely for bigger tips.', baseScore: 0, feedbackPass: 'Gets tips, risks house drama.' },
+      ],
+    },
+    {
+      id: 'nl_hustle',
+      prompt: 'Friday night floor is dead at 11:30 PM. What brings money out to the stage?',
+      options: [
+        { id: 'a', label: 'Work the room, lock eye contact with big tables, and hype up bottle intros.', baseScore: 2, feedbackPass: 'Pure showrunner instinct.' },
+        { id: 'b', label: 'Sit in the dressing room scrolling until 1 AM.', baseScore: -2, feedbackPass: 'Dead shift energy.' },
+        { id: 'c', label: 'Ask the DJ to speed up the rotation.', baseScore: 1, feedbackPass: 'Helps tempo stay crisp.' },
+      ],
+    },
+  ],
 };
 
 function makeHeatQuestion(state: GameState): InterviewQuestion {

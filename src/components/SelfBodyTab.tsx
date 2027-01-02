@@ -10,6 +10,11 @@ import {
   getGearRiskLevel,
   getPerceptionBonus,
 } from '../game/bodyAndEncounters';
+import {
+  ALL_SUBSTANCES,
+  SUBSTANCE_META,
+  ensureAddictionState,
+} from '../game/addictionAndNightlife';
 import { MUSCLE_META } from '../game/data';
 import { getKarmaPrice, getMealActionCost, type LifeActivityId } from '../game/engine';
 import { getTotalStashUnits } from '../game/hoodCulture';
@@ -26,6 +31,7 @@ export interface SelfBodyTabProps {
   onSteroidDeal: (source: 'locker' | 'plug') => void;
   onLifeActivity: (act: LifeActivityId) => void;
   onTreatCondition: (condId: HealthConditionId) => void;
+  onDetoxAction: (kind: 'church' | 'clinic') => void;
 }
 
 export const SelfBodyTab: React.FC<SelfBodyTabProps> = React.memo(({
@@ -35,6 +41,7 @@ export const SelfBodyTab: React.FC<SelfBodyTabProps> = React.memo(({
   onSteroidDeal,
   onLifeActivity,
   onTreatCondition,
+  onDetoxAction,
 }) => {
   const b = state.player.body ?? defaultBodyState();
   const injs = state.player.injuries ?? [];
@@ -329,6 +336,101 @@ export const SelfBodyTab: React.FC<SelfBodyTabProps> = React.memo(({
               })}
             </div>
           )}
+
+          {(() => {
+            const ad = ensureAddictionState({
+              ...state.player,
+              conditions: conds,
+            });
+            const activeSubs = ALL_SUBSTANCES.map((k) => ({
+              spec: SUBSTANCE_META[k],
+              st: ad.substances[k],
+            })).filter((x) => x.st && (x.st.dependency > 0 || x.st.tolerance > 0));
+            const canDetox = canUseTurnAction(state, 'body:detox', 1) && (ad.rehabMonthsLeft ?? 0) === 0;
+            const hasRehabCash = state.player.cash + state.player.bank >= 2500 && !state.prison;
+            return (
+              <div className="space-y-2 border-t border-[#262632] pt-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] tabular-nums">
+                  <span className="uppercase tracking-wider text-[#ecebe4]">
+                    Addiction &amp; Recovery · {ad.overallDependencyScore}% Dep
+                  </span>
+                  <span className="text-[#9896a3]">
+                    {ad.hasSoberClarityPerk ? (
+                      <span className="font-semibold text-[#4fb477]">Sober Clarity · </span>
+                    ) : null}
+                    Clean Streak {ad.soberStreakTurns}m
+                  </span>
+                </div>
+
+                {(ad.rehabMonthsLeft ?? 0) > 0 && (
+                  <div className="border border-[#4a7ba7]/70 bg-[#121c26] px-2.5 py-1.5 text-[10px] text-[#8fc1f0] tabular-nums">
+                    Inpatient Rehab Active · {ad.rehabMonthsLeft} month{ad.rehabMonthsLeft === 1 ? '' : 's'} remaining
+                  </div>
+                )}
+
+                {ad.promisedQuitUntilTurn && state.turn <= ad.promisedQuitUntilTurn && (
+                  <div className="border border-[#c8963e]/60 bg-[#1e1810] px-2.5 py-1 text-[10px] text-[#d6a754] tabular-nums">
+                    Sobriety Promise Active ({ad.promisedQuitUntilTurn - state.turn + 1}m left) — one slip breaks trust
+                  </div>
+                )}
+
+                {activeSubs.length === 0 ? (
+                  <p className="text-[10px] text-[#6c6a76]">System clean. No active substance hooks.</p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {activeSubs.map(({ spec, st }) => {
+                      const dep = st?.dependency ?? 0;
+                      const tol = st?.tolerance ?? 0;
+                      const wth = Boolean(st?.withdrawalActive);
+                      return (
+                        <div key={spec.id} className="border border-[#262632] bg-[#0a0a0c] p-2 text-[10px] tabular-nums">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-[#ecebe4]">
+                              {spec.shortLabel}
+                              {wth && <span className="ml-1.5 text-[#d96363]">· Withdrawal</span>}
+                            </span>
+                            <span className="text-[#9896a3]">
+                              Dep {dep}% · Tol {tol}%
+                            </span>
+                          </div>
+                          <div className="mt-1 h-1.5 bg-[#18181f]">
+                            <div
+                              className="h-full"
+                              style={{
+                                width: `${Math.min(100, dep)}%`,
+                                backgroundColor: wth || dep >= 60 ? '#d96363' : dep >= 35 ? '#c8963e' : '#6fa2d4',
+                              }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    disabled={!canDetox || activeSubs.length === 0}
+                    onClick={() => onDetoxAction('church')}
+                    className="h-8 border border-[#4fb477]/70 bg-[#132018] px-2 text-[10px] font-medium text-[#4fb477] hover:border-[#4fb477] disabled:opacity-40"
+                  >
+                    {canUseTurnAction(state, 'body:detox', 1) ? 'Church Detox ($0 · -28%)' : 'Detox Logged (Done)'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!canDetox || !hasRehabCash || activeSubs.length === 0}
+                    onClick={() => onDetoxAction('clinic')}
+                    className="h-8 border border-[#4a7ba7]/70 bg-[#141d26] px-2 text-[10px] font-medium text-[#6fa2d4] hover:border-[#6fa2d4] disabled:opacity-40"
+                  >
+                    {(ad.rehabMonthsLeft ?? 0) > 0
+                      ? `Rehab (${ad.rehabMonthsLeft}m left)`
+                      : 'Private Rehab ($2,500 · 2m)'}
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
 
           <div className="space-y-1.5 border-t border-[#262632] pt-2">
             <div className="flex items-center justify-between">

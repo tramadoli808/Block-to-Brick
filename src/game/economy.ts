@@ -774,7 +774,15 @@ export function togglePropertyFront(
   nPr.isFront = true;
   if (inActive) {
     const nTile = next.tiles.find((t) => t.id === tileId);
-    if (nTile) nTile.isFront = true;
+    if (nTile) {
+      nTile.isFront = true;
+      const pType = nTile.poiType ?? nTile.landmark;
+      if (pType === 'strip_club' || pType === 'nightclub') {
+        nPr.frontType = pType;
+        nPr.washRatePct = nPr.washRatePct ?? 40;
+        nPr.viceAuditRisk = nPr.viceAuditRisk ?? 0;
+      }
+    }
   } else if (next.region?.sectors[propKey]?.snapshot) {
     const patch = next.region.sectors[propKey].snapshot!.tilePatches.find((pt) => pt.id === tileId);
     if (patch) patch.isFront = true;

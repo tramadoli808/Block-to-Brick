@@ -513,6 +513,8 @@ function getPoiAwningColor(poi: PoiType | null, isFront: boolean): string | null
     case 'diner': return '#b84b3e';
     case 'barber': return '#9c3a44';
     case 'bar': return '#644899';
+    case 'strip_club': return '#a8246e';
+    case 'nightclub': return '#1c6396';
     case 'liquor': return '#8f3f67';
     case 'corner': return '#3c8559';
     case 'pawn': return '#a87d32';
@@ -577,6 +579,8 @@ export function getPixelBuildingSprite(key: PixelBuildingKey): PixelBuildingResu
   const isMansion = key.poi === 'mansion' || key.assetKey.includes('mansion');
   const isDiner = key.poi === 'diner' || key.assetKey.includes('restaurant_diner');
   const isBar = key.poi === 'bar' || key.assetKey.includes('bar_lounge');
+  const isStripClub = key.poi === 'strip_club' || key.assetKey.includes('strip_club');
+  const isNightclub = key.poi === 'nightclub' || key.assetKey.includes('nightclub');
   const isLiquor = key.poi === 'liquor' || key.assetKey.includes('liquor_store');
   const isLaundromat = key.poi === 'laundromat' || key.assetKey.includes('laundromat');
   const isAutoShop = key.poi === 'autoshop' || key.assetKey.includes('autoshop');
@@ -2083,6 +2087,98 @@ export function getPixelBuildingSprite(key: PixelBuildingKey): PixelBuildingResu
         setPx(data, w, h, bx, by - 1, isLitTime ? '#ff4f64' : '#9c3643');
         if (isLitTime) emitWindowGlow(bx, by - 1, '#ff4f64', 180, 66);
       }
+    }
+  } else if (isStripClub) {
+    // 4 Architectural Strip Club Variants (Velvet Lounge, Club Onyx, Neon Peach, Showgirl Palace)
+    const variantIdx = (key.variant & 3) ^ (key.assetKey.endsWith('_02') ? 2 : 0);
+    const pinkNeon = variantIdx === 2 ? '#ff84b8' : variantIdx === 1 ? '#ff47a3' : '#e040fb';
+    const goldTrim = variantIdx === 1 || variantIdx === 3 ? '#ffd66b' : '#ff6eb4';
+    if (isNear) {
+      // Velvet rope stanchions flanking entrance
+      for (const sx of [cx - 8, cx - 3]) {
+        setPx(data, w, h, sx, baseBotY - 1, goldTrim);
+        setPx(data, w, h, sx, baseBotY - 2, '#b8254d');
+      }
+      // Corner blade neon or chasing marquee crown depending on variant
+      if (variantIdx === 0 || variantIdx === 2) {
+        for (let zy = 2; zy <= 8; zy++) {
+          setPx(data, w, h, cx - 1, baseBotY - zy, isLitTime ? (zy % 2 === 0 ? pinkNeon : goldTrim) : '#75315c');
+          if (isLitTime && zy % 2 === 0) emitWindowGlow(cx - 1, baseBotY - zy, pinkNeon, 185, 68);
+        }
+        if (variantIdx === 2) {
+          // Twin side-alley VIP lamp
+          setPx(data, w, h, cx + 4, baseBotY - 4, isLitTime ? '#ff84b8' : '#7a3e58');
+          if (isLitTime) emitWindowGlow(cx + 4, baseBotY - 4, '#ff84b8', 150, 48);
+        }
+      } else {
+        // Chasing bulb rooftop marquee crown
+        const sy = flagAnchorRoofY - 1;
+        for (let dx = -5; dx <= 4; dx++) {
+          setPx(data, w, h, cx + dx, sy, '#241422');
+          const bulb = (dx & 1) === 0 ? pinkNeon : goldTrim;
+          setPx(data, w, h, cx + dx, sy - 1, isLitTime ? bulb : '#7d3965');
+          if (variantIdx === 3) {
+            setPx(data, w, h, cx + dx, sy - 2, isLitTime ? ((dx & 1) === 0 ? goldTrim : pinkNeon) : '#592647');
+          }
+          if (isLitTime && dx % 2 === 0) emitWindowGlow(cx + dx, sy - 1, bulb, 190, 72);
+        }
+        highestRoofY = Math.min(highestRoofY, sy - (variantIdx === 3 ? 3 : 2));
+      }
+    } else if (isLitTime) {
+      emitWindowGlow(cx - 1, baseBotY - 4, pinkNeon, 175, 58);
+    }
+  } else if (isNightclub) {
+    // 4 Architectural Nightclub Variants (Warehouse Rave, Glass Cube, Afterhours, Skyline Rooftop)
+    const variantIdx = (key.variant & 3) ^ (key.assetKey.endsWith('_02') ? 1 : 0);
+    const cyanNeon = variantIdx === 2 ? '#ffb85c' : '#00e5ff';
+    const uvNeon = variantIdx === 0 ? '#9d5cff' : '#7c4dff';
+    if (isNear) {
+      // Velvet queue stanchions
+      for (const sx of [cx - 9, cx - 5, cx - 2]) {
+        setPx(data, w, h, sx, baseBotY - 1, '#c8d1de');
+      }
+      if (variantIdx === 0) {
+        // Rooftop laser sky-beams & rave vents
+        const sy = flagAnchorRoofY - 1;
+        for (let step = 0; step < 6; step++) {
+          setPx(data, w, h, cx - 3 - step, sy - step, isLitTime ? (step % 2 === 0 ? cyanNeon : '#7ef3ff') : '#2a4a5e');
+          setPx(data, w, h, cx + 2 + step, sy - step, isLitTime ? (step % 2 === 0 ? uvNeon : '#b894ff') : '#382a5e');
+        }
+        if (isLitTime) {
+          emitWindowGlow(cx - 4, sy - 3, cyanNeon, 175, 68);
+          emitWindowGlow(cx + 3, sy - 3, uvNeon, 175, 68);
+        }
+        highestRoofY = Math.min(highestRoofY, sy - 6);
+      } else if (variantIdx === 1) {
+        // Ultraviolet glass cube parapet light band
+        for (let d = 2; d <= halfSpan - 2; d++) {
+          const lx = cx - 1 - d;
+          const ly = flagAnchorRoofY + Math.floor(d * 0.5);
+          setPx(data, w, h, lx, ly, isLitTime ? (d % 2 === 0 ? cyanNeon : uvNeon) : '#2e3e5c');
+          if (isLitTime && d % 3 === 0) emitWindowGlow(lx, ly, cyanNeon, 165, 58);
+        }
+      } else if (variantIdx === 2) {
+        // Afterhours glowing sunken entrance + dual roof beacons
+        for (let d = 3; d <= 8; d++) {
+          setPx(data, w, h, cx - 1 - d, baseBotY - Math.floor(d * 0.5) - 1, isLitTime ? '#ffb85c' : '#5e4326');
+        }
+        for (const rx of [cx - 3, cx + 3]) {
+          setPx(data, w, h, rx, flagAnchorRoofY - 1, '#323a4a');
+          setPx(data, w, h, rx, flagAnchorRoofY - 2, isLitTime ? '#00e5ff' : '#2a566b');
+          if (isLitTime) emitWindowGlow(rx, flagAnchorRoofY - 2, '#00e5ff', 175, 60);
+        }
+      } else {
+        // Skyline twin vertical neon spine blades
+        for (let zy = 2; zy <= Math.max(6, wallH - 1); zy++) {
+          setPx(data, w, h, cx - 1, baseBotY - zy, isLitTime ? cyanNeon : '#28586e');
+          setPx(data, w, h, cx + 1, baseBotY - zy, isLitTime ? uvNeon : '#422c73');
+          if (isLitTime && zy % 3 === 0) {
+            emitWindowGlow(cx, baseBotY - zy, cyanNeon, 175, 66);
+          }
+        }
+      }
+    } else if (isLitTime) {
+      emitWindowGlow(cx, flagAnchorRoofY - 1, cyanNeon, 175, 56);
     }
   } else if (isBarber) {
     // Classic red-white-blue rotating barber pole accent on front spine

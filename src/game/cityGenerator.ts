@@ -302,6 +302,7 @@ export function getTurfValueScore(tile: Tile): number {
   if (tile.isWater || tile.isRoad) return 0;
   let score = tile.footTraffic * 0.35 + tile.rep * 0.55 + Math.round((tile.rent || 0) * 0.25);
   if (tile.poiType === 'stash_house' || tile.poiType === 'warehouse' || tile.poiType === 'dock') score += 32;
+  else if (tile.poiType === 'strip_club' || tile.poiType === 'nightclub') score += 30;
   else if (tile.poiType === 'liquor' || tile.poiType === 'bar' || tile.poiType === 'corner' || tile.poiType === 'pawn') score += 24;
   else if (tile.poiType === 'strip_mall' || tile.poiType === 'autoshop' || tile.poiType === 'studio' || tile.poiType === 'factory') score += 28;
   else if (tile.poiType === 'diner' || tile.poiType === 'laundromat' || tile.poiType === 'gas_station') score += 18;
@@ -341,6 +342,10 @@ export function isValidResidentialHomeTile(tile: Tile | undefined | null): boole
   if (!tile) return false;
   if (!tile.isWalkable || tile.isRoad || tile.isWater || tile.rail || tile.railStopFacing) return false;
   if (NON_RESIDENTIAL_HOME_ASSET_KEYS.has(tile.assetKey)) return false;
+  const poi = tile.poiType ?? tile.landmark;
+  if (poi === 'strip_club' || poi === 'nightclub' || poi === 'precinct' || poi === 'bank' || poi === 'courthouse' || poi === 'clinic') {
+    return false;
+  }
   const z = tile.zoneType ?? tile.zone;
   if (OPEN_TERRAIN_ZONES.has(z) && tile.poiType !== 'home' && tile.landmark !== 'home' && tile.owner !== 'player') {
     return false;
@@ -521,6 +526,8 @@ const POI_ASSET_MAP: Record<PoiType, { assetKey: string; label: string; height: 
   diner: { assetKey: 'poi_restaurant_diner', label: 'Diner & Grill', height: 15, price: 18500, rent: 860, owner: 'city', isIndoor: true },
   liquor: { assetKey: 'poi_liquor_store', label: 'Corner Liquor & Lotto', height: 14, price: 13500, rent: 640, owner: null, isIndoor: true },
   bar: { assetKey: 'poi_bar_lounge', label: 'Midnight Lounge & Bar', height: 16, price: 21000, rent: 980, owner: null, isIndoor: true },
+  strip_club: { assetKey: 'poi_strip_club', label: 'The Velvet Room', height: 17, price: 45000, rent: 1950, owner: null, isIndoor: true },
+  nightclub: { assetKey: 'poi_nightclub', label: 'Pulse Ultra-Lounge', height: 22, price: 65000, rent: 2650, owner: null, isIndoor: true },
   gas_station: { assetKey: 'poi_gas_station', label: 'Metro Gas & Mini-Mart', height: 11, price: 17500, rent: 820, owner: null, isIndoor: true },
   strip_mall: { assetKey: 'poi_strip_mall', label: 'Avenue Strip Mall', height: 14, price: 28000, rent: 1320, owner: null, isIndoor: true },
   transit_hub: { assetKey: 'poi_transit_hub', label: 'Central Train Station', height: 14, price: 0, rent: 0, owner: 'city', isIndoor: true },
@@ -2729,6 +2736,8 @@ export function generateProceduralCity(
     { poi: 'pawn', zones: ['commercial', 'hood'] },
     { poi: 'liquor', zones: ['hood', 'commercial', 'projects'] },
     { poi: 'bar', zones: ['commercial', 'downtown'] },
+    { poi: 'strip_club', zones: ['commercial', 'industrial', 'hood'] },
+    { poi: 'nightclub', zones: ['downtown', 'commercial', 'waterfront'] },
     { poi: 'gas_station', zones: ['commercial', 'industrial'] },
     { poi: 'strip_mall', zones: ['commercial'] },
     { poi: 'stash_house', zones: ['projects', 'industrial', 'hood'] },
@@ -2743,6 +2752,8 @@ export function generateProceduralCity(
     { poi: 'mansion', zones: ['suburbs'] },
     { poi: 'park', zones: ['park', 'suburbs'] },
     // Secondary district flavor POIs
+    { poi: 'strip_club', zones: ['waterfront', 'commercial'] },
+    { poi: 'nightclub', zones: ['commercial', 'downtown'] },
     { poi: 'diner', zones: ['downtown', 'projects'] },
     { poi: 'liquor', zones: ['projects', 'waterfront'] },
     { poi: 'corner', zones: ['hood', 'commercial'] },
@@ -2963,7 +2974,19 @@ export function generateProceduralCity(
         });
       } else if (poi) {
         const meta = POI_ASSET_MAP[poi];
-        assetKey = meta.assetKey;
+        const variantPick = Math.abs(c * 7 + r * 13 + citySeed) & 3;
+        const STRIP_CLUB_NAMES = ['The Velvet Room', 'Club Onyx', 'Neon Peach Cabaret', 'Showgirl Palace'];
+        const NIGHTCLUB_NAMES = ['Warehouse 9 Rave', 'Pulse Ultra-Lounge', 'The Afterhours', 'Skyline Club'];
+        assetKey =
+          poi === 'strip_club'
+            ? variantPick % 2 === 1
+              ? 'poi_strip_club_02'
+              : 'poi_strip_club'
+            : poi === 'nightclub'
+              ? variantPick % 2 === 1
+                ? 'poi_nightclub_02'
+                : 'poi_nightclub'
+              : meta.assetKey;
         const shortDist = dDef.name.split(' ')[0];
         const stopCustomLabel = railStopLabelGrid[i];
         label =
@@ -2971,18 +2994,27 @@ export function generateProceduralCity(
             ? stopCustomLabel
             : poi === 'home'
               ? homeAptLabel
-              : poi === 'diner'
-                ? `${shortDist} Diner`
-                : poi === 'park'
-                  ? `${shortDist} Park`
-                  : poi === 'court'
-                    ? `${shortDist} Court`
-                    : poi === 'transit_hub'
-                      ? `${shortDist} Station`
-                      : poi === 'rail_stop'
-                        ? `${shortDist} Stop`
-                        : meta.label;
-        height = meta.height;
+              : poi === 'strip_club'
+                ? STRIP_CLUB_NAMES[variantPick]
+                : poi === 'nightclub'
+                  ? NIGHTCLUB_NAMES[variantPick]
+                  : poi === 'diner'
+                    ? `${shortDist} Diner`
+                    : poi === 'park'
+                      ? `${shortDist} Park`
+                      : poi === 'court'
+                        ? `${shortDist} Court`
+                        : poi === 'transit_hub'
+                          ? `${shortDist} Station`
+                          : poi === 'rail_stop'
+                            ? `${shortDist} Stop`
+                            : meta.label;
+        height =
+          poi === 'nightclub' && variantPick === 0
+            ? 16
+            : poi === 'strip_club' && variantPick === 3
+              ? 20
+              : meta.height;
         price = meta.price;
         rent = meta.rent;
         owner = meta.owner;

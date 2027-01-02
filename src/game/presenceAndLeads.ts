@@ -1,4 +1,5 @@
 import { defaultSkills } from './lifeSim';
+import { getNightlifeFrontMetrics } from './addictionAndNightlife';
 import { getActiveBoat, getActiveSectorKey, getSectorCommodityQuote, isRegionActive, isWaterSector, REGION_COMMODITIES, REGION_SLOTS } from './region';
 import { canUseTurnAction, clamp, cloneGameState, recordTurnAction, uid } from './utils';
 import type {
@@ -246,16 +247,23 @@ export function washAtFrontProperty(
   if (!isPlayerAtTile(prev, tile)) {
     return { state: prev, ok: false, msg: 'Go to this Front block first to run the register.' };
   }
-  const cap = getFrontWashCap(prev);
+  const nl = getNightlifeFrontMetrics(prev, pr, tile);
+  const isNightlifeFront = nl.frontType === 'strip_club' || nl.frontType === 'nightclub';
+  const cap = isNightlifeFront ? nl.washCap : getFrontWashCap(prev);
   const amount = Math.min(prev.player.cash, cap);
   if (amount <= 0) return { state: prev, ok: false, msg: 'No street cash on hand to wash.' };
 
   const next = cloneGameState(prev);
   const nPr = next.properties.find((x) => x.tileId === tileId && (x.sectorKey ?? 'C') === activeKey)!;
   nPr.lastWashTurn = next.turn;
+  if (isNightlifeFront) {
+    nPr.frontType = nl.frontType;
+    const riskAdd = Math.max(3, Math.round((nl.washRatePct - 10) * 0.35 * (nl.bouncer ? 0.78 : 1)));
+    nPr.viceAuditRisk = clamp((nPr.viceAuditRisk ?? 0) + riskAdd, 0, 100);
+  }
   next.player.cash -= amount;
   next.player.bank += amount;
-  const heatDrop = Math.min(10, Math.max(3, Math.round(amount / 45)));
+  const heatDrop = Math.min(12, Math.max(3, Math.round(amount / (isNightlifeFront ? 65 : 45))));
   next.player.heat = clamp(next.player.heat - heatDrop, 0, 100);
   if (!next.player.skills) next.player.skills = defaultSkills();
   next.player.skills.business = clamp((next.player.skills.business ?? 8) + 1, 0, 100);

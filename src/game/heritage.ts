@@ -75,10 +75,10 @@ export function blendSkinFromHeritage(heritage: HeritageMixEntry[], rng: () => n
 
 export function inferGenderFromRole(role: string, rng: () => number): Gender {
   const r = role.toLowerCase();
-  if (/(mother|mom|mama|sister|grandma|grandmother|aunty|aunt|wife|girlfriend|daughter|niece)/.test(r)) {
+  if (/(mother|mom|mama|sister|grandma|grandmother|aunty|aunt|wife|girlfriend|daughter|niece|female stripper|bottle girl|showgirl)/.test(r)) {
     return 'woman';
   }
-  if (/(father|dad|pops|brother|grandpa|grandfather|uncle|husband|boyfriend|son|nephew)/.test(r)) {
+  if (/(father|dad|pops|brother|grandpa|grandfather|uncle|husband|boyfriend|son|nephew|male stripper)/.test(r)) {
     return 'man';
   }
   const roll = rng();

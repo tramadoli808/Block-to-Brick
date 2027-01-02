@@ -596,8 +596,12 @@ export const JOBS: JobDef[] = [
   { id: 'mechanic', title: 'Auto Mechanic', pay: 2950, cloutReq: 15, maxHeat: 65, suit: false, glasses: false, tileLandmark: 'autoshop', vibe: 'Wrenches & clean bays', reqEdu: 'trade', tier: 2, interviewFamily: 'trade', workMode: 'local' },
   { id: 'driver', title: 'Courier Driver', pay: 3100, cloutReq: 25, maxHeat: 60, suit: false, glasses: false, tileLandmark: 'transit_hub', vibe: 'Routes across four zones', tier: 2, interviewFamily: 'trade', workMode: 'local' },
   { id: 'bartender', title: 'Bartender', pay: 3200, cloutReq: 18, maxHeat: 65, suit: false, glasses: false, tileLandmark: 'bar', vibe: 'Late pours & loud tips', tier: 2, interviewFamily: 'general', workMode: 'local' },
+  { id: 'female_stripper', title: 'Stripper (Cabaret Stage)', pay: 3550, cloutReq: 12, maxHeat: 88, suit: false, glasses: false, tileLandmark: 'strip_club', vibe: 'Neon stage & stacked cash tips', tier: 2, interviewFamily: 'nightlife', workMode: 'portable', genderPref: 'woman' },
+  { id: 'male_stripper', title: 'Male Stripper (Revue)', pay: 3450, cloutReq: 12, maxHeat: 88, suit: false, glasses: false, tileLandmark: 'strip_club', vibe: 'Ladies night & private bookings', tier: 2, interviewFamily: 'nightlife', workMode: 'portable', genderPref: 'man' },
+  { id: 'club_bouncer', title: 'Nightclub Bouncer', pay: 2750, cloutReq: 14, maxHeat: 76, suit: false, glasses: false, tileLandmark: 'nightclub', vibe: 'Velvet rope & heavy hands', reqSkill: { key: 'street', min: 15 }, tier: 2, interviewFamily: 'combat', workMode: 'local' },
+  { id: 'vip_host', title: 'VIP Bottle Host', pay: 3150, cloutReq: 24, maxHeat: 70, suit: false, glasses: false, tileLandmark: 'nightclub', vibe: 'Sparklers & high-roller tables', tier: 2, interviewFamily: 'nightlife', workMode: 'local' },
   { id: 'master_barber', title: 'Master Barber', pay: 3350, cloutReq: 22, maxHeat: 65, suit: false, glasses: false, tileLandmark: 'barber', vibe: 'Full chair & regulars', tier: 2, interviewFamily: 'general', workMode: 'local' },
-  { id: 'dj', title: 'Club DJ', pay: 3650, cloutReq: 28, maxHeat: 62, suit: false, glasses: false, tileLandmark: 'bar', vibe: 'Late decks & crowd control', reqSkill: { key: 'music', min: 15 }, tier: 2, interviewFamily: 'music', workMode: 'portable' },
+  { id: 'dj', title: 'Club DJ', pay: 3650, cloutReq: 28, maxHeat: 62, suit: false, glasses: false, tileLandmark: 'nightclub', vibe: 'Late decks & crowd control', reqSkill: { key: 'music', min: 15 }, tier: 2, interviewFamily: 'music', workMode: 'portable' },
   { id: 'dock_foreman', title: 'Dock Foreman', pay: 3750, cloutReq: 28, maxHeat: 58, suit: false, glasses: false, tileLandmark: 'dock', vibe: 'Container manifests & grit', tier: 2, interviewFamily: 'trade', workMode: 'local' },
   { id: 'emt', title: 'EMT / Medic', pay: 3900, cloutReq: 20, maxHeat: 45, suit: false, glasses: false, tileLandmark: 'clinic', vibe: 'Sirens & emergency runs', reqEdu: 'trade', cleanRecord: true, tier: 2, interviewFamily: 'general', workMode: 'local' },
   { id: 'boxer', title: 'Pro Boxer', pay: 4400, cloutReq: 35, maxHeat: 68, suit: false, glasses: false, tileLandmark: 'gym', vibe: 'Fight purses & sparring camps', reqSkill: { key: 'street', min: 20 }, tier: 2, interviewFamily: 'combat', workMode: 'portable' },
@@ -1026,7 +1030,7 @@ export interface CareerMoveSpec {
 }
 
 export const CAREER_FAMILY_MOVES: Record<
-  'kitchen' | 'combat' | 'music' | 'tech' | 'law' | 'trade' | 'business' | 'general',
+  'kitchen' | 'combat' | 'music' | 'tech' | 'law' | 'trade' | 'business' | 'general' | 'nightlife',
   [CareerMoveSpec, CareerMoveSpec]
 > = {
   kitchen: [
@@ -1056,6 +1060,10 @@ export const CAREER_FAMILY_MOVES: Record<
   business: [
     { id: 'close', label: 'Close Client Account', detail: '+commission bank · +biz · +perf' },
     { id: 'audit', label: 'Clean Book Audit', detail: '-heat · +karma · +perf' },
+  ],
+  nightlife: [
+    { id: 'stage_set', label: 'Headline Main Floor', detail: '+$180+ tip cash · +clout · +perf' },
+    { id: 'vip_private', label: 'VIP Private Booking', detail: '+$320+ cash · drunk/rowdy patron risk' },
   ],
   general: [
     { id: 'hustle_shift', label: 'Cover Peak Shift', detail: '+tips cash · +clout · +perf' },

@@ -16,6 +16,7 @@ import { getActiveSectorKey, isNpcInActiveSector, isRecordInActiveSector, isRegi
 import { computeEmpireOverhead, getLegalSpec } from './empire';
 import { killNpc } from './mortality';
 import { ensureHoodCultureFields } from './hoodCulture';
+import { ensureAddictionState, tickNightlifeFrontsMonthly, tickPlayerAddiction } from './addictionAndNightlife';
 import { nieceNephewRoleLabel, repairLineageState } from './lineage';
 import {
   canUseTurnAction,
@@ -44,6 +45,8 @@ const NON_RESIDENTIAL_POIS = new Set([
   'dock',
   'factory',
   'warehouse',
+  'strip_club',
+  'nightclub',
 ]);
 
 export function defaultSkills(): Record<SkillKey, number> {
@@ -57,6 +60,7 @@ export function ensureLifeFields(state: GameState): void {
   if (p.enrolled === undefined) p.enrolled = null;
   if (!Array.isArray(p.criminalRecord)) p.criminalRecord = [];
   if (!Array.isArray(p.conditions)) p.conditions = [];
+  ensureAddictionState(p);
   if (p.loanDebt === undefined) p.loanDebt = 0;
   if (p.debtMonths === undefined) p.debtMonths = 0;
   if (p.evictionStrikes === undefined) p.evictionStrikes = 0;
@@ -209,6 +213,12 @@ export function checkJobEligibility(state: GameState, job: JobDef): { ok: boolea
   if (!meetsEducation(p.education ?? 'none', job.reqEdu)) {
     const label = EDUCATION_PROGRAMS.find((e) => e.id === job.reqEdu)?.label ?? job.reqEdu;
     return { ok: false, reason: `Needs ${label}` };
+  }
+  if (job.genderPref && p.gender !== 'non-binary' && p.gender !== job.genderPref) {
+    return { ok: false, reason: job.genderPref === 'man' ? 'Men / NB Revue Only' : 'Women / NB Stage Only' };
+  }
+  if (job.tileLandmark === 'strip_club' && p.ageYears < 21) {
+    return { ok: false, reason: 'Must be 21+' };
   }
   if (job.reqSkill && (p.skills?.[job.reqSkill.key] ?? 0) < job.reqSkill.min) {
     const meta = SKILL_META.find((s) => s.key === job.reqSkill!.key);
@@ -1260,6 +1270,10 @@ export function tickAgingBillsAndHealth(
       });
     }
   }
+
+  // 7. Expanded Universal Addiction & Rehab Tick + Nightlife Front Audits
+  tickPlayerAddiction(state, rng, addFeed);
+  tickNightlifeFrontsMonthly(state, rng, addFeed);
 }
 
 export function enrollProgram(

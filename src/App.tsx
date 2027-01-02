@@ -128,6 +128,15 @@ import {
   triggerStreetEncounterState,
 } from './game/bodyAndEncounters';
 import {
+  findAvailableBouncers,
+  getNightlifeFrontMetrics,
+  isClubTile,
+  performClubPatronAction,
+  startDetoxOrRehab,
+  updateNightlifeFrontSettings,
+  type NightlifePatronActionId,
+} from './game/addictionAndNightlife';
+import {
   exportGangPoliticsJson,
   foundPlayerGang,
   getGangPoliticsSummary,
@@ -1519,6 +1528,13 @@ export default function App() {
     playSfx(res.outcome === 'er' || res.outcome === 'fatal' ? 'hit' : res.ok ? 'milestone' : 'click', state.settings.muted);
   };
 
+  const handleDetoxAction = (kind: 'church' | 'clinic') => {
+    const res = startDetoxOrRehab(state, kind);
+    setState(res.state);
+    setToast(res.msg);
+    playSfx(res.ok ? 'milestone' : 'click', state.settings.muted);
+  };
+
   const handleTriggerEncounter = () => {
     if (state.prison) {
       setToast('Locked in county.');
@@ -2647,6 +2663,7 @@ export default function App() {
   const stableTrainMuscle = useStableCallback(handleTrainMuscle);
   const stableSteroidDeal = useStableCallback(handleSteroidDeal);
   const stableTreatCondition = useStableCallback(handleTreatCondition);
+  const stableDetoxAction = useStableCallback(handleDetoxAction);
 
   /* ---------------- SPLASH SCREEN ---------------- */
 
@@ -3903,23 +3920,83 @@ export default function App() {
                   >
                     {prop.isFront ? 'Business Front Active (-3 heat/mo · 0% deposit fee)' : 'Convert to Business Front ($180)'}
                   </button>
-                  {prop.isFront && (
-                    <button
-                      type="button"
-                      disabled={prop.lastWashTurn === state.turn || state.player.cash <= 0}
-                      onClick={() => {
-                        const r = washAtFrontProperty(state, selectedTile.id);
-                        setState(r.state);
-                        setToast(r.msg);
-                        playSfx(r.ok ? 'coin' : 'click', state.settings.muted);
-                      }}
-                      className="col-span-2 h-8 border border-[#4fb477] bg-[#132018] px-2 text-[10px] font-medium text-[#ecebe4] hover:border-[#ecebe4] disabled:opacity-40 tabular-nums"
-                    >
-                      {prop.lastWashTurn === state.turn
-                        ? 'Front Register Washed (Done)'
-                        : `Wash Cash at Front (0% fee · up to $${getFrontWashCap(state)})`}
-                    </button>
-                  )}
+                  {prop.isFront && (() => {
+                    const isClub = isClubTile(selectedTile);
+                    const nl = isClub ? getNightlifeFrontMetrics(state, prop, selectedTile) : null;
+                    const washCap = nl ? nl.washCap : getFrontWashCap(state);
+                    const bouncers = nl ? findAvailableBouncers(state) : [];
+                    return (
+                      <>
+                        {nl && (
+                          <div className="col-span-2 space-y-1.5 border border-[#7c5cbf]/50 bg-[#14101d] p-2 text-[10px]">
+                            <div className="flex items-center justify-between gap-2 tabular-nums">
+                              <span className="font-semibold text-[#e0b3ff]">Nightlife Front Ledger</span>
+                              <span className={nl.viceRisk >= 60 ? 'font-semibold text-[#d96363]' : 'text-[#9896a3]'}>
+                                Vice/IRS Risk {nl.viceRisk}% · Sec {nl.securityRating}/5
+                              </span>
+                            </div>
+                            <label className="block space-y-1">
+                              <div className="flex items-center justify-between text-[#9896a3] tabular-nums">
+                                <span>Register Wash Rate</span>
+                                <span className="text-[#ecebe4]">{nl.washRatePct}% (Cap ${washCap})</span>
+                              </div>
+                              <input
+                                type="range"
+                                min={15}
+                                max={85}
+                                step={5}
+                                value={nl.washRatePct}
+                                onChange={(e) => {
+                                  const res = updateNightlifeFrontSettings(state, selectedTile.id, {
+                                    washRatePct: Number(e.target.value),
+                                  });
+                                  setState(res.state);
+                                }}
+                                className="h-1.5 w-full accent-[#b04be0]"
+                              />
+                            </label>
+                            <div className="flex items-center gap-1.5">
+                              <span className="shrink-0 text-[#9896a3]">Door Muscle:</span>
+                              <select
+                                aria-label="Club Bouncer"
+                                value={prop.bouncerNpcId ?? ''}
+                                onChange={(e) => {
+                                  const res = updateNightlifeFrontSettings(state, selectedTile.id, {
+                                    bouncerNpcId: e.target.value || null,
+                                  });
+                                  setState(res.state);
+                                  setToast(res.msg);
+                                }}
+                                className="h-6 min-w-0 flex-1 border border-[#262632] bg-[#0a0a0c] px-1.5 text-[10px] text-[#ecebe4]"
+                              >
+                                <option value="">Unstaffed Door (Brawl Risk)</option>
+                                {bouncers.map((bn) => (
+                                  <option key={bn.id} value={bn.id}>
+                                    {bn.name} ({bn.role})
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          disabled={prop.lastWashTurn === state.turn || state.player.cash <= 0}
+                          onClick={() => {
+                            const r = washAtFrontProperty(state, selectedTile.id);
+                            setState(r.state);
+                            setToast(r.msg);
+                            playSfx(r.ok ? 'coin' : 'click', state.settings.muted);
+                          }}
+                          className="col-span-2 h-8 border border-[#4fb477] bg-[#132018] px-2 text-[10px] font-medium text-[#ecebe4] hover:border-[#ecebe4] disabled:opacity-40 tabular-nums"
+                        >
+                          {prop.lastWashTurn === state.turn
+                            ? 'Front Register Washed (Done)'
+                            : `Wash Cash at Front (0% fee · up to $${washCap})`}
+                        </button>
+                      </>
+                    );
+                  })()}
                   <button
                     type="button"
                     onClick={() => handleSellProperty(selectedTile.id)}
@@ -4656,6 +4733,52 @@ export default function App() {
                   {canUseTurnAction(state, 'poi:bar', 1) ? 'Midnight Lounge Pour ($45)' : 'Lounge Pour (Done)'}
                 </button>
               )}
+
+              {(activePoi === 'strip_club' || activePoi === 'nightclub') && (() => {
+                const patronUsed = getTurnActionCount(state, 'nightlife:patron');
+                const patronLeft = Math.max(0, 2 - patronUsed);
+                const clubOps: Array<[NightlifePatronActionId, string, string, number]> =
+                  activePoi === 'strip_club'
+                    ? [
+                        ['vip_lap', 'VIP Room ($85)', '-28 stress · +6 clout', 85],
+                        ['make_it_rain', 'Make It Rain ($260)', '+14 clout · +6 fresh', 260],
+                        ['lean_cup_vip', 'VIP Double Cup ($140)', '-34 stress · +2 music', 140],
+                      ]
+                    : [
+                        ['dance_floor', 'Hit Floor ($25)', '-18 stress · +4 clout', 25],
+                        ['bottle_service', 'Bottle Service ($210)', '+12 clout · +6 song buzz', 210],
+                        ['network_promoters', 'Network Booth ($95)', '+9 clout · +2 biz/+2 mus', 95],
+                      ];
+                return (
+                  <div className="col-span-2 space-y-1.5 border border-[#b04be0]/50 bg-[#170f1d] p-2">
+                    <div className="flex items-center justify-between text-[10px] tabular-nums">
+                      <span className="font-semibold text-[#eb99ff]">
+                        {activePoi === 'strip_club' ? 'Cabaret & VIP Floor' : 'Nightclub & VIP Booth'}
+                      </span>
+                      <span className="text-[#9896a3]">{patronLeft}/2 nights left</span>
+                    </div>
+                    <div className="grid grid-cols-1 gap-1">
+                      {clubOps.map(([actId, label, sub, cost]) => (
+                        <button
+                          key={actId}
+                          type="button"
+                          disabled={patronLeft <= 0 || state.player.cash < cost || Boolean(state.prison)}
+                          onClick={() => {
+                            const r = performClubPatronAction(state, actId, selectedTile.id);
+                            setState(r.state);
+                            setToast(r.msg);
+                            playSfx(r.ok ? 'coin' : 'click', state.settings.muted);
+                          }}
+                          className="flex h-8 items-center justify-between border border-[#b04be0]/40 bg-[#0d0912] px-2 text-left text-[10px] hover:border-[#eb99ff] disabled:opacity-40"
+                        >
+                          <span className="font-medium text-[#ecebe4]">{label}</span>
+                          <span className="text-[9px] text-[#9896a3] tabular-nums">{sub}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
 
               {activePoi === 'gas_station' && (
                 <button
@@ -5778,6 +5901,7 @@ export default function App() {
                       onSteroidDeal={stableSteroidDeal}
                       onLifeActivity={stableLifeActivity}
                       onTreatCondition={stableTreatCondition}
+                      onDetoxAction={stableDetoxAction}
                     />
                   )}
 

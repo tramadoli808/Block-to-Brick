@@ -42,6 +42,8 @@ export type LandmarkType =
   | 'factory'
   | 'dock'
   | 'strip_mall'
+  | 'strip_club'
+  | 'nightclub'
   | 'transit_hub'
   | 'rail_stop'
   | null;
@@ -256,6 +258,28 @@ export type HealthConditionId =
   | 'ptsd'
   | 'addiction'
   | 'hypertension';
+
+export type SubstanceType = 'alcohol' | 'lean' | 'painkillers' | 'weed' | 'uppers';
+
+export interface SubstanceStatus {
+  tolerance: number; // 0..100
+  dependency: number; // 0..100
+  daysSinceLastUse: number;
+  withdrawalActive: boolean;
+}
+
+export interface PlayerAddictionState {
+  substances: Partial<Record<SubstanceType, SubstanceStatus>>;
+  overallDependencyScore: number; // 0..100
+  lastInterventionTurn?: number;
+  interventionsCount?: number;
+  soberStreakTurns: number;
+  hasSoberClarityPerk?: boolean;
+  rehabMonthsLeft?: number;
+  rehabKind?: 'clinic' | 'church';
+  promisedQuitUntilTurn?: number;
+  promisedNpcId?: string | null;
+}
 
 export interface HealthCondition {
   id: HealthConditionId;
@@ -1189,6 +1213,14 @@ export interface PropertyRecord {
   damageReason?: string;
   /** Last turn dirty street cash was washed on-block at this Front. */
   lastWashTurn?: number;
+  /** Optional nightlife front classification when strip_club or nightclub. */
+  frontType?: 'standard' | 'strip_club' | 'nightclub';
+  /** Configured dirty-cash wash aggressiveness percentage (15..85). */
+  washRatePct?: number;
+  /** Vice/IRS audit risk gauge (0..100) for nightlife fronts. */
+  viceAuditRisk?: number;
+  /** Crew/contact NPC assigned as head bouncer at this venue. */
+  bouncerNpcId?: string | null;
 }
 
 export interface RacketRecord {
@@ -1350,7 +1382,7 @@ export interface AlertPopupItem {
 
 export type JobTier = 1 | 2 | 3 | 4;
 export type JobWorkMode = 'local' | 'portable';
-export type InterviewFamily = 'general' | 'trade' | 'tech' | 'business' | 'music' | 'law' | 'combat' | 'kitchen';
+export type InterviewFamily = 'general' | 'trade' | 'tech' | 'business' | 'music' | 'law' | 'combat' | 'kitchen' | 'nightlife';
 
 export interface JobDef {
   id: string;
@@ -1368,6 +1400,7 @@ export interface JobDef {
   tier?: JobTier;
   interviewFamily?: InterviewFamily;
   workMode?: JobWorkMode;
+  genderPref?: 'man' | 'woman';
 }
 
 export interface PlayerState {
@@ -1507,6 +1540,8 @@ export interface PlayerState {
   jobSectorKey?: RegionSectorKey | null;
   /** Consecutive months spent outside jobSectorKey while holding a local job (3m safe pause). */
   jobAwayMonths?: number;
+  /** Expanded universal substance addiction & recovery tracking. */
+  addiction?: PlayerAddictionState;
 }
 
 export interface SectorLeaseRecord {

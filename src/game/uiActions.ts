@@ -1,5 +1,5 @@
 import { createInjury, defaultBodyState, getPerceptionBonus } from './bodyAndEncounters';
-import { getFallbackHomeTileId, getPoiTile } from './cityGenerator';
+import { getFallbackHomeTileId, getPoiTile, isValidResidentialHomeTile } from './cityGenerator';
 import { HAIR_COLORS, STREET_RANKS, ZONE_META } from './data';
 import { damageActiveVehicle, damageCarryWeapon, getCarryWeapon, markActiveVehicleHot, markCarryWeaponHot, rollConflictLethality } from './economy';
 import { recordDeath } from './legacy';
@@ -267,6 +267,9 @@ export function buyPropertyAction(
   const t = next.tiles.find((x) => x.id === tile.id);
   if (t) t.owner = 'player';
   const activeKey = getActiveSectorKey(next);
+  const poi = tile.poiType ?? tile.landmark;
+  const frontType: 'standard' | 'strip_club' | 'nightclub' =
+    poi === 'strip_club' ? 'strip_club' : poi === 'nightclub' ? 'nightclub' : 'standard';
   next.properties.push({
     tileId: tile.id,
     sectorKey: activeKey,
@@ -277,8 +280,11 @@ export function buyPropertyAction(
     upgradeLevel: 0,
     isFront: false,
     acquiredTurn: next.turn,
+    frontType,
+    washRatePct: frontType === 'standard' ? undefined : 40,
+    viceAuditRisk: frontType === 'standard' ? undefined : 0,
   });
-  const wasUnhoused = !hasPermanentHome(prev) || prev.player.housingStatus === 'motel';
+  const wasUnhoused = (!hasPermanentHome(prev) || prev.player.housingStatus === 'motel') && isValidResidentialHomeTile(tile);
   if (wasUnhoused) {
     next.tiles.forEach((x) => { x.isHome = x.id === tile.id; });
     next.player.homeTileId = tile.id;

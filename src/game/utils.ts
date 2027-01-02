@@ -113,6 +113,7 @@ export function cloneGameState(prev: GameState, opts: CloneGameStateOptions = {}
       criminalRecord: p.criminalRecord ? [...p.criminalRecord] : p.criminalRecord,
       recentCrimes: p.recentCrimes ? { ...p.recentCrimes } : p.recentCrimes,
       conditions: p.conditions ? p.conditions.map((c) => ({ ...c })) : p.conditions,
+      addiction: p.addiction ? structuredClone(p.addiction) : p.addiction,
       activeMission: p.activeMission ? { ...p.activeMission } : p.activeMission,
     },
     npcs: prev.npcs.map((n) => ({

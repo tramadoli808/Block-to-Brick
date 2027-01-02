@@ -9,6 +9,7 @@ import { ensureTrackedNpcStats, shiftNpcStats } from './npcStats';
 import { buildTrialFromCrimes, recordPlayerCrime } from './prisonAndCourt';
 import { getActiveSectorKey, isNpcInActiveSector, isRecordInActiveSector, isRegionActive } from './region';
 import { getPlayerArtistName } from './careers';
+import { recordSubstanceUse } from './addictionAndNightlife';
 import type {
   DrugStashMap,
   DrugTierId,
@@ -676,10 +677,18 @@ export function useFromDrugStash(
   if (tier === 'hard') p.hp = clamp(p.hp - 5, 1, p.maxHp);
   if (tier !== 'herb') p.food = clamp(p.food - 5, 0, 100);
 
+  const subMap: Record<DrugTierId, 'weed' | 'lean' | 'uppers'> = {
+    herb: 'weed',
+    pills: 'lean',
+    hard: 'uppers',
+  };
+  const subRes = recordSubstanceUse(next, subMap[tier], { intensity: 1.0, sourceLabel: 'Personal Stash' });
   let hookedMsg = '';
   const hasAddiction = (p.conditions ?? []).some((c) => c.id === 'addiction');
   if (!hasAddiction && ((tier !== 'herb' && p.drugTolerance >= 32) || p.drugTolerance >= 58) && rng() < 0.48) {
     addHealthCondition(next, 'addiction');
+    hookedMsg = ' Developed Vice Dependency!';
+  } else if (subRes.newlyHooked) {
     hookedMsg = ' Developed Vice Dependency!';
   }
 

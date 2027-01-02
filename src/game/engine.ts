@@ -78,6 +78,7 @@ import { resolvePregnancyEvent, tickPregnancies, tickWorldNpcPregnancies } from 
 import { ALL_PLUGINS, isPluginActive, runTurnPlugins } from './plugins';
 import { tickNpcMortality, tickPlayerLethalRisks } from './mortality';
 import { resolveWorldDramaChoice, seedAllGangNpcs, setGangTreaty, tickLivingGangWars } from './worldDrama';
+import { recordSubstanceUse, resolveInterventionChoice } from './addictionAndNightlife';
 import {
   CATACLYSM_KINDS,
   CATACLYSMS_PLUGIN_ID,
@@ -589,6 +590,8 @@ export function generateInitialNpcs(
   const laundryId = findPoi('laundromat', homeId);
   const autoId = findPoi('autoshop', homeId);
   const studioId = findPoi('studio', homeId);
+  const stripClubId = findPoi('strip_club', studioId);
+  const nightclubId = findPoi('nightclub', studioId);
   const pickGang = (idx: number) => (gangs.length > 0 ? gangs[idx % gangs.length] : undefined);
   const gA = pickGang(0);
   const gB = pickGang(1);
@@ -637,6 +640,9 @@ export function generateInitialNpcs(
   npcs.push(createNpc('npc_crew_contact', `${gB?.name ?? 'Crew'} Scout`, 'homie', gB?.id ?? null, laundryId, 24, 24, rng));
   npcs.push(createNpc('npc_coworker_1', 'Shop Contact', 'coworker', null, autoId, 28, 16, rng, { glasses: true }));
   npcs.push(createNpc('npc_partner_pot', 'Local Singer', 'homie', null, studioId, 20, 28, rng));
+  npcs.push(createNpc('npc_nightlife_1', 'Female Stripper', 'homie', null, stripClubId, 23 + Math.floor(rng() * 5), 22, rng, { gender: 'woman' }));
+  npcs.push(createNpc('npc_nightlife_2', rng() < 0.55 ? 'Male Stripper' : 'Club Bouncer', 'homie', null, rng() < 0.55 ? stripClubId : nightclubId, 24 + Math.floor(rng() * 6), 18, rng, { gender: 'man' }));
+  npcs.push(createNpc('npc_nightlife_3', 'Nightclub Promoter', 'coworker', null, nightclubId, 25 + Math.floor(rng() * 6), 20, rng));
   npcs.push(
     createNpc('npc_rival_1', `${gD?.name ?? 'Rival'} Enforcer`, 'rival', gD?.id ?? null, gDTile, 23, -34, rng, {
       grudge: 'beef',
@@ -1501,6 +1507,7 @@ export function executeLifeActivity(prev: GameState, act: LifeActivityId): GameS
       p.cash -= 40;
       p.stress = clamp(p.stress - 24, 0, 100);
       p.clout += 6;
+      recordSubstanceUse(next, 'alcohol', { intensity: 0.75, sourceLabel: 'Night Out Downtown' });
       title = 'Night Out Downtown';
       body = 'Loud bass, warm lights, and fresh faces across the lounge.';
       deltas.push({ label: '-$40', tone: 'neg' }, { label: '-24 stress', tone: 'pos' }, { label: '+6 clout', tone: 'gold' });
@@ -3455,6 +3462,11 @@ export function resolveEventChoiceState(prev: GameState, choiceId: string): Game
       const spiralBody = resolveSpiralEventChoice(next, evt, choiceId, rng, deltas);
       if (spiralBody !== null) {
         body = spiralBody;
+        break;
+      }
+      const intervBody = resolveInterventionChoice(next, evt, choiceId, rng, deltas);
+      if (intervBody !== null) {
+        body = intervBody;
         break;
       }
       const autoBody = resolveWorldDramaChoice(next, evt, choiceId, rng, deltas);

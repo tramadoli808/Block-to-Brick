@@ -41,6 +41,8 @@ const PULSE_ACTIONS: Array<[LifeActivityId, string, string, (s: GameState) => bo
 ];
 
 const QUICK_MAP_STOPS = [
+  ['strip_club', 'Strip Club'],
+  ['nightclub', 'Nightclub'],
   ['stash_house', 'Stash House'],
   ['autoshop', 'Auto Shop'],
   ['laundromat', 'Laundromat'],

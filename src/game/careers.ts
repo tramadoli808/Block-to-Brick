@@ -12,6 +12,7 @@ import { defaultSkills } from './lifeSim';
 import { getActiveSectorKind } from './presenceAndLeads';
 import { getActiveSectorKey, isRegionActive } from './region';
 import { applyColonizationShift, getReleaseMeta, isMusicReduxActive } from './musicRedux';
+import { recordSubstanceUse } from './addictionAndNightlife';
 import type {
   GameState,
   InterviewFamily,
@@ -395,6 +396,43 @@ export function executeCareerMove(
       body = `Signed a multi-quarter client retainer and locked in $${comm} commission.`;
       toast = `Account closed +$${comm} bank`;
       deltas.push({ label: `+$${comm} bank`, tone: 'pos' }, { label: '+3 biz', tone: 'blue' }, { label: '+9 perf', tone: 'blue' });
+    }
+  } else if (fam === 'nightlife') {
+    const isStripper = job.id === 'female_stripper' || job.id === 'male_stripper';
+    const str = computeStrength(p.body, p.injuries ?? []);
+    if (moveId === 'vip_private') {
+      const tips = Math.round(290 + p.fresh * 2.2 + p.clout * 1.6 + (job.id === 'male_stripper' ? str * 1.5 : 40));
+      p.cash += tips;
+      p.clout += 6;
+      p.stress = clamp(p.stress + 8, 0, 100);
+      p.jobPerformance = clamp(perf + 8, 0, 100);
+      title = isStripper ? `${job.title}: VIP Champagne Room` : 'High-Roller VIP Bottle Turn';
+      body = `Worked a private high-roller booking in the back room and stacked $${tips} cash tips straight in your bag.`;
+      toast = `VIP booking +$${tips} cash`;
+      deltas.push({ label: `+$${tips}`, tone: 'pos' }, { label: '+6 clout', tone: 'gold' }, { label: '+8 perf', tone: 'blue' });
+      // VIP patron / backstage drink temptation hazard
+      if (rng() < 0.28) {
+        recordSubstanceUse(next, rng() < 0.5 ? 'alcohol' : 'lean', { intensity: 0.7, sourceLabel: job.title });
+        body += ' Patrons poured heavy cups backstage while counting fifties.';
+        deltas.push({ label: 'drink habit', tone: 'heat' });
+      }
+      if (rng() < 0.14) {
+        p.hp = clamp(p.hp - 6, 5, p.maxHp);
+        p.heat = clamp(p.heat + 5, 0, 100);
+        body += ' Had to stiff-arm a sloppy patron till bouncers dragged them out (-6 HP).';
+        deltas.push({ label: '-6 hp', tone: 'neg' });
+      }
+    } else {
+      const tips = Math.round(175 + p.fresh * 1.7 + p.clout * 1.2 + perf * 0.9);
+      p.cash += tips;
+      p.clout += 5;
+      p.fresh = clamp(p.fresh + 3, 0, 100);
+      p.stress = clamp(p.stress + 5, 0, 100);
+      p.jobPerformance = clamp(perf + 7, 0, 100);
+      title = isStripper ? `${job.title}: Main Stage Set` : `${job.title}: Packed Floor Shift`;
+      body = `Commanded the spotlight under neon lights all night and walked with $${tips} folded in your duffel.`;
+      toast = `Main floor tips +$${tips} cash`;
+      deltas.push({ label: `+$${tips}`, tone: 'pos' }, { label: '+5 clout', tone: 'gold' }, { label: '+7 perf', tone: 'blue' });
     }
   } else {
     if (moveId === 'regulars') {

@@ -1690,6 +1690,8 @@ export function meetPersonAtVenue(
     mansion: { role: 'Suburbs Neighbor', group: 'homie' },
     liquor: { role: 'Night Counter Regular', group: 'homie' },
     bar: { role: 'Midnight Bartender', group: 'homie' },
+    strip_club: { role: 'Female Stripper', group: 'homie' },
+    nightclub: { role: 'VIP Bottle Host', group: 'homie' },
     gas_station: { role: 'Night Attendant', group: 'coworker' },
     stash_house: { role: 'Back-Alley Plug', group: 'homie' },
     factory: { role: 'Plant Shift Foreman', group: 'coworker' },
@@ -1710,9 +1712,41 @@ export function meetPersonAtVenue(
             : { role: 'Block Regular', group: 'homie' };
   }
 
-  const g: Gender = meta.role.includes('Waitress') ? (rng() < 0.85 ? 'woman' : 'man') : rng() < 0.48 ? 'man' : rng() < 0.96 ? 'woman' : 'non-binary';
-  const metAge = rng() < 0.28 ? 15 + Math.floor(rng() * 3) : 18 + Math.floor(rng() * 20);
+  const isAdultVenue = tile?.landmark === 'strip_club' || tile?.landmark === 'nightclub' || tile?.poiType === 'strip_club' || tile?.poiType === 'nightclub';
+  const g: Gender =
+    tile?.landmark === 'strip_club'
+      ? rng() < 0.62
+        ? 'woman'
+        : rng() < 0.94
+          ? 'man'
+          : 'non-binary'
+      : meta.role.includes('Waitress')
+        ? rng() < 0.85
+          ? 'woman'
+          : 'man'
+        : rng() < 0.48
+          ? 'man'
+          : rng() < 0.96
+            ? 'woman'
+            : 'non-binary';
+  const metAge = isAdultVenue
+    ? 21 + Math.floor(rng() * 13)
+    : rng() < 0.28
+      ? 15 + Math.floor(rng() * 3)
+      : 18 + Math.floor(rng() * 20);
   let displayRole = meta.role.includes('Waitress') && g === 'man' ? 'Diner Regular' : meta.role;
+  if (tile?.landmark === 'strip_club') {
+    displayRole =
+      rng() < 0.22
+        ? 'Club Bouncer'
+        : g === 'man'
+          ? 'Male Stripper'
+          : g === 'woman'
+            ? 'Female Stripper'
+            : 'Exotic Entertainer';
+  } else if (tile?.landmark === 'nightclub') {
+    displayRole = rng() < 0.35 ? 'Club Bouncer' : rng() < 0.68 ? 'Nightclub Promoter' : 'VIP Bottle Host';
+  }
   if (metAge < 18) {
     if (displayRole === 'Clinic Nurse') displayRole = 'Clinic Regular';
     else if (displayRole === 'Bank Teller') displayRole = 'Lobby Regular';
