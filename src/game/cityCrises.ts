@@ -241,10 +241,29 @@ export function clearCityCrisis(prev: GameState): GameState {
 }
 
 export function clearCataclysmIfDisabled(prev: GameState): GameState {
-  if (!prev.city.activeCrisis || !isCataclysmKind(prev.city.activeCrisis.kind)) return prev;
+  const hasActiveCataclysm = Boolean(prev.city.activeCrisis && isCataclysmKind(prev.city.activeCrisis.kind));
+  const hasSectorCataclysm = Boolean(
+    prev.region &&
+      Object.values(prev.region.sectors).some(
+        (sec) =>
+          isCataclysmKind(sec.crisisHint) ||
+          isCataclysmKind(sec.snapshot?.city.activeCrisis?.kind)
+      )
+  );
+  if (!hasActiveCataclysm && !hasSectorCataclysm) return prev;
   const next = cloneGameState(prev);
-  next.city.activeCrisis = null;
-  next.city.chaosScore = Math.min(next.city.chaosScore ?? 14, 32);
+  if (next.city.activeCrisis && isCataclysmKind(next.city.activeCrisis.kind)) {
+    next.city.activeCrisis = null;
+    next.city.chaosScore = Math.min(next.city.chaosScore ?? 14, 32);
+  }
+  if (next.region) {
+    for (const sec of Object.values(next.region.sectors)) {
+      if (isCataclysmKind(sec.crisisHint)) sec.crisisHint = null;
+      if (sec.snapshot?.city.activeCrisis && isCataclysmKind(sec.snapshot.city.activeCrisis.kind)) {
+        sec.snapshot.city.activeCrisis = null;
+      }
+    }
+  }
   return next;
 }
 

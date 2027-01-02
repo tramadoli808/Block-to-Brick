@@ -1934,6 +1934,9 @@ export function finalizeSectorArrival(
   const region = ensureRegionState(next);
   const leaving = { ...region.sectors[fromKey] };
   const target = { ...region.sectors[targetKey] };
+  const preservedGlobalCrisis =
+    next.city.activeCrisis?.kind === 'asteroid' ? { ...next.city.activeCrisis } : null;
+  const preservedLastCataclysmTurn = next.city.lastCataclysmTurn;
 
   // Refresh primaryHomeInfo from the valid home we are leaving (and purge any bogus non-residential entry)
   const leavingHomeTile = next.player.homeTileId
@@ -1979,7 +1982,8 @@ export function finalizeSectorArrival(
   leaving.economy = next.city.economy;
   leaving.policeSweepActive = next.city.policeSweepActive;
   leaving.playerHeat = next.player.heat;
-  leaving.crisisHint = next.city.activeCrisis?.kind ?? null;
+  leaving.crisisHint =
+    next.city.activeCrisis?.kind === 'asteroid' ? null : (next.city.activeCrisis?.kind ?? null);
   leaving.lastVisitedTurn = next.turn;
   region.sectors[fromKey] = leaving;
 
@@ -2032,18 +2036,20 @@ export function finalizeSectorArrival(
       }
       t.isHome = Boolean(sectorHomeId && t.id === sectorHomeId);
     }
-    const syncedCrisis = target.crisisHint
-      ? target.snapshot.city.activeCrisis?.kind === target.crisisHint
-        ? target.snapshot.city.activeCrisis
-        : {
-            kind: target.crisisHint,
-            title: `${target.name} ${target.crisisHint === 'crackdown' ? 'Crackdown' : target.crisisHint === 'blackout' ? 'Blackout' : 'Unrest'}`,
-            summary: 'Regional pressure gripped the streets.',
-            monthsLeft: 2,
-            intensity: 1 as const,
-            startedTurn: next.turn,
-          }
-      : null;
+    const syncedCrisis = preservedGlobalCrisis
+      ? preservedGlobalCrisis
+      : target.crisisHint
+        ? target.snapshot.city.activeCrisis?.kind === target.crisisHint
+          ? target.snapshot.city.activeCrisis
+          : {
+              kind: target.crisisHint,
+              title: `${target.name} ${target.crisisHint === 'crackdown' ? 'Crackdown' : target.crisisHint === 'blackout' ? 'Blackout' : 'Unrest'}`,
+              summary: 'Regional pressure gripped the streets.',
+              monthsLeft: 2,
+              intensity: 1 as const,
+              startedTurn: next.turn,
+            }
+        : null;
 
     next.city = {
       ...target.snapshot.city,
@@ -2054,6 +2060,7 @@ export function finalizeSectorArrival(
       economy: target.economy,
       heatLevel: target.heatLevel,
       policeSweepActive: target.policeSweepActive,
+      lastCataclysmTurn: preservedLastCataclysmTurn ?? target.snapshot.city.lastCataclysmTurn,
       activeCrisis: syncedCrisis,
     };
   } else {
@@ -2076,20 +2083,22 @@ export function finalizeSectorArrival(
       activeModifier: null,
       activeModifierLabel: null,
       chaosScore: 0,
-      lastCataclysmTurn: undefined,
+      lastCataclysmTurn: preservedLastCataclysmTurn,
       autoLot: undefined,
       autoLotTurn: undefined,
       autoLotRerolls: undefined,
-      activeCrisis: target.crisisHint
-        ? {
-            kind: target.crisisHint,
-            title: `${target.name} ${target.crisisHint === 'crackdown' ? 'Crackdown' : target.crisisHint === 'blackout' ? 'Blackout' : 'Unrest'}`,
-            summary: 'Regional tension spilled into this grid.',
-            monthsLeft: 2,
-            intensity: 1,
-            startedTurn: next.turn,
-          }
-        : null,
+      activeCrisis: preservedGlobalCrisis
+        ? preservedGlobalCrisis
+        : target.crisisHint
+          ? {
+              kind: target.crisisHint,
+              title: `${target.name} ${target.crisisHint === 'crackdown' ? 'Crackdown' : target.crisisHint === 'blackout' ? 'Blackout' : 'Unrest'}`,
+              summary: 'Regional tension spilled into this grid.',
+              monthsLeft: 2,
+              intensity: 1,
+              startedTurn: next.turn,
+            }
+          : null,
     };
   }
 

@@ -4064,10 +4064,50 @@ test('39. Ultra-rare cataclysms plugin, EMP lockouts, drama events & asteroid ex
     assert.ok(outcome && outcome.length > 0, `Drama template ${templateId} must resolve with message`);
   }
 
-  // 8) Asteroid 2-month omen -> unavoidable extinction wipeout
+  // 7b) Exact price gates match UI: Sandbag ($45) & Flip Radios ($50), plus Crisis Frequency warning toast
+  let priceCheck = createNewGameState(9192);
+  priceCheck.settings.crisisFrequency = 'off';
+  const freqWarn = togglePluginSafe(priceCheck, CATACLYSMS_PLUGIN_ID, true);
+  assert.ok((freqWarn.toast ?? '').includes('Crisis Frequency'), 'Enabling cataclysms while Crisis Frequency is Off should warn player');
+
+  let tsState = triggerManualCrisis(freqWarn.state, 'tsunami');
+  tsState.player.cash = 44;
+  assert.equal(getTurnActionCount(executeLifeActivity(tsState, 'sandbag_block'), 'life:sandbag_block'), 0, 'Sandbag must fail under $45');
+  tsState.player.cash = 45;
+  assert.equal(getTurnActionCount(executeLifeActivity(tsState, 'sandbag_block'), 'life:sandbag_block'), 1, 'Sandbag must succeed at exact $45');
+
+  let empState = triggerManualCrisis(freqWarn.state, 'solar_emp');
+  empState.player.cash = 49;
+  assert.equal(getTurnActionCount(executeLifeActivity(empState, 'flip_radios'), 'life:flip_radios'), 0, 'Flip Radios must fail under $50');
+  empState.player.cash = 50;
+  assert.equal(getTurnActionCount(executeLifeActivity(empState, 'flip_radios'), 'life:flip_radios'), 1, 'Flip Radios must succeed at exact $50');
+
+  // 8) Asteroid persists across neighbor border crossings along with lastCataclysmTurn cooldown, then extinguishes on impact
   s = triggerManualCrisis(s, 'asteroid');
   assert.equal(s.city.activeCrisis?.kind, 'asteroid');
   assert.equal(s.city.activeCrisis?.monthsLeft, 2, 'Asteroid must start with 2-month countdown');
+  const astCooldownTurn = s.city.lastCataclysmTurn;
+  const adjLand = REGION_SLOTS.map((sl) => s.region!.sectors[sl.key]).find(
+    (sec) => sec.key !== 'C' && !isWaterSector(sec) && isAdjacentKeys('C', sec.key)
+  );
+  if (adjLand) {
+    s.player.cash = Math.max(s.player.cash, 200);
+    const crossed = travelToNeighborSector(s, adjLand.key, 'bus', createRng(41));
+    assert.equal(crossed.ok, true, crossed.msg);
+    assert.equal(crossed.state.city.activeCrisis?.kind, 'asteroid', 'Crossing a border must NOT erase active Extinction Asteroid');
+    assert.equal(crossed.state.city.lastCataclysmTurn, astCooldownTurn, 'Crossing a border must preserve lastCataclysmTurn cooldown');
+
+    // Disabling cataclysms mid-crisis clears active Asteroid AND any sector cataclysm hints
+    const disabledAst = togglePluginSafe(crossed.state, CATACLYSMS_PLUGIN_ID, false).state;
+    assert.equal(disabledAst.city.activeCrisis, null, 'Disabling cataclysms after crossing must clear active Asteroid');
+    assert.equal(
+      Object.values(disabledAst.region!.sectors).some((sec) => isCataclysmKind(sec.crisisHint) || isCataclysmKind(sec.snapshot?.city.activeCrisis?.kind)),
+      false,
+      'Disabling cataclysms must clear any cataclysm hints/snapshots in neighboring sectors'
+    );
+    s = crossed.state;
+  }
+
   s = executeLifeActivity(s, 'end_days_party');
   assert.ok(getTurnActionCount(s, 'life:end_days_party') >= 1, 'end_days_party should record turn action');
   s = executeLifeActivity(s, 'settle_scores');

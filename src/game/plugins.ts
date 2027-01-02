@@ -1801,6 +1801,12 @@ export function togglePluginSafe(
   next.settings.enabledPlugins = { ...next.settings.enabledPlugins, [pluginId]: nextEnabled };
   if (nextEnabled) {
     if (plugin?.onEnable) next = plugin.onEnable(next, helpers);
+    if (pluginId === CATACLYSMS_PLUGIN_ID && next.settings.crisisFrequency === 'off') {
+      return {
+        state: next,
+        toast: `${plugin?.name ?? 'Rare Cataclysms'} enabled (set Crisis Frequency above Off to allow natural spawns).`,
+      };
+    }
     return { state: next, toast: plugin ? `${plugin.name} enabled.` : undefined };
   }
 

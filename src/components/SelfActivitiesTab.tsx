@@ -118,7 +118,7 @@ export const SelfActivitiesTab: React.FC<SelfActivitiesTabProps> = ({
     }
     if (ck === 'tsunami') {
       ops.push(
-        ['sandbag_block', 'Sandbag Waterfront ($55)', 'Shields flooded blocks · +karma', state.player.cash >= 55],
+        ['sandbag_block', 'Sandbag Waterfront ($45)', 'Shields flooded blocks · +karma', state.player.cash >= 45],
         ['salvage_flood', 'Salvage Flooded Freight', 'Pull cargo & cash from surge', true],
         ['rescue_locals', 'Rescue Stranded Locals', '+karma · +clout · fatigue risk', true]
       );
@@ -135,7 +135,7 @@ export const SelfActivitiesTab: React.FC<SelfActivitiesTabProps> = ({
     } else if (ck === 'solar_emp') {
       ops.push(
         ['crack_atm', 'Crack Dead ATM', 'Pry cash from offline vault · +heat', true],
-        ['flip_radios', 'Flip Hand-Crank Radios ($45)', 'High demand during blackout', state.player.cash >= 45],
+        ['flip_radios', 'Flip Hand-Crank Radios ($50)', 'High demand during blackout', state.player.cash >= 50],
         ['sell_generators', 'Flip Generators ($70)', canGenFlip ? '+$110–190 net profit' : 'Requires $70 cash', canGenFlip]
       );
     } else if (ck === 'asteroid') {
